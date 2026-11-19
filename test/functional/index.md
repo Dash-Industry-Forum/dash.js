@@ -31,3 +31,19 @@ To execute the functional tests run the following steps:
 3. `npm run test-functional-mocha` to execute the tests.
 4. The results will be available after the test execution in `test/functional-karma/results`
 
+# Dodge timing test
+For the opt-in traffic analysis defense module Dodge: 
+`test/dodge/defense-timing.js` checks that members of an anonymity set send their requests at the same times, not
+only with the same sizes. It plays members made from one source by rewriting decode times (holes in the video or
+the audio, a shorter presentation, segments of different sizes appended at a buffer directive or through a quality
+override) from a local, rate-controlled origin (`lib/dodge-timing/origin.cjs`, a karma middleware that the stream
+file turns on) and compares the sessions request-by-request against a calibration pair and an undefended positive
+control. Run it alone, one browser at a time, after `npm run build`:
+
+```
+DODGE_TIMING_CACHE=/path/to/cache npx karma start test/functional/config/karma.functional.conf.cjs \
+    --configfile=local-timing --streamsfile=dodge-timing
+```
+
+The origin downloads the content it needs (about 34 MB of Akamai's Big Buck Bunny) into the cache on first use.
+`DODGE_TIMING_OUT`, if set, is a directory where it writes each session's full record for analysis.

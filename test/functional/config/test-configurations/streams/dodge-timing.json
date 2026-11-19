@@ -1,0 +1,194 @@
+{
+    "testfiles": {
+        "included": [
+            "dodge/defense-timing"
+        ]
+    },
+    "dodgeTimingOrigin": {},
+    "testvectors": [
+        {
+            "name": "Holes in the video or the audio, and a shorter member that trails, at 100 Mbit/s",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "base",
+                "rate": "c100",
+                "durationS": 64,
+                "reference": "reference",
+                "members": [
+                    "video-holes",
+                    "audio-holes",
+                    "short"
+                ],
+                "repetitions": 2,
+                "plainControl": "video-holes",
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        }
+                    }
+                }
+            }
+        },
+        {
+            "name": "Members that append different amounts, or through a quality override, at 100 Mbit/s and dash.js's poll",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "append",
+                "rate": "c100",
+                "durationS": 64,
+                "reference": "low",
+                "members": [
+                    "high",
+                    "override"
+                ],
+                "repetitions": 3,
+                "compareSendTimes": false,
+                "memberSettings": {
+                    "low": {
+                        "streaming": {
+                            "abr": {
+                                "initialBitrate": {
+                                    "video": 1100
+                                }
+                            }
+                        }
+                    },
+                    "high": {
+                        "streaming": {
+                            "abr": {
+                                "initialBitrate": {
+                                    "video": 5000
+                                }
+                            }
+                        }
+                    },
+                    "override": {
+                        "streaming": {
+                            "abr": {
+                                "initialBitrate": {
+                                    "video": 5000
+                                }
+                            }
+                        }
+                    }
+                },
+                "compareBufferDirectives": true
+            }
+        },
+        {
+            "name": "Switches with prefetching under a rate that falls and recovers",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "abr",
+                "rate": "step",
+                "durationS": 64,
+                "reference": "reference",
+                "members": [
+                    "video-holes"
+                ],
+                "repetitions": 2,
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        },
+                        "abr": {
+                            "autoSwitchBitrate": {
+                                "video": true
+                            }
+                        },
+                        "lastBitrateCachingInfo": {
+                            "enabled": false
+                        },
+                        "lastMediaSettingsCachingInfo": {
+                            "enabled": false
+                        }
+                    }
+                }
+            }
+        },
+        {
+            "name": "A shorter member that trails while a longer one switches, under a rate that falls after the shorter's last segment",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "abr",
+                "rate": "late-drop",
+                "durationS": 64,
+                "reference": "reference",
+                "members": [
+                    "short"
+                ],
+                "repetitions": 2,
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        },
+                        "abr": {
+                            "autoSwitchBitrate": {
+                                "video": true
+                            },
+                            "initialBitrate": {
+                                "video": 5000
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        {
+            "name": "A shorter member that trails while a longer one switches, with SELECT on every other cycle group, under a rate that falls after the shorter's last segment",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "select-abr",
+                "rate": "late-drop",
+                "durationS": 64,
+                "reference": "reference",
+                "members": [
+                    "short"
+                ],
+                "repetitions": 2,
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        },
+                        "abr": {
+                            "autoSwitchBitrate": {
+                                "video": true
+                            },
+                            "initialBitrate": {
+                                "video": 5000
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    ]
+}

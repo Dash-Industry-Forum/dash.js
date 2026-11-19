@@ -19,6 +19,8 @@ module.exports = async function (config) {
     const excludedTestfiles = _getExcludedTestfiles(streamsConfiguration)
     const customContextFile = testConfiguration.customContextFile ? testConfiguration.customContextFile : 'test/functional/view/index.html';
     const testvectors = streamsConfiguration.testvectors
+    // A stream file can ask for the local, rate-controlled origin the defense-timing test plays from.
+    const dodgeTimingOrigin = streamsConfiguration.dodgeTimingOrigin || null
 
     if (testConfiguration && testConfiguration.type && testConfiguration.type === 'lambdatest') {
         testConfiguration = _adjustConfigurationForLambdatest(testConfiguration)
@@ -43,7 +45,11 @@ module.exports = async function (config) {
             '@*/karma-*', // default scoped plugins
             require('./launchers/karma-webos-launcher.cjs'),
             require('./launchers/karma-tizen-launcher.cjs')
-        ],
+        ].concat(dodgeTimingOrigin ? [require('../lib/dodge-timing/origin.cjs')] : []),
+
+        beforeMiddleware: dodgeTimingOrigin ? ['dodge-timing-origin'] : [],
+
+        dodgeTimingOrigin,
 
         // list of files / patterns to load in the browser
         // https://github.com/webpack-contrib/karma-webpack#alternative-usage
