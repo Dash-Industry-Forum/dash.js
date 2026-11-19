@@ -15,7 +15,7 @@ describe('DodgeScheduleControllerOverride', function () {
         releaseDodgeContexts();
     });
 
-    function makeOverride({ parentResult, isTrailing, hasDashHandler = true, isDefended = false, scheduleWaitBase = 100, scheduleWaitRandom = 50, isStalled = null }) {
+    function makeOverride({ parentResult, isTrailing, hasDashHandler = true, isDefended = false, scheduleWaitBase = 100, scheduleWaitRandom = 50, isStalled = null, mediaSourceState = 'open', attached = true }) {
         const parentShouldClearStub = sinon.stub().returns(parentResult);
         const parentStartScheduleTimerStub = sinon.stub();
         const getIsTrailingStub = sinon.stub().returns(isTrailing);
@@ -25,7 +25,9 @@ describe('DodgeScheduleControllerOverride', function () {
             _shouldClearScheduleTimer: parentShouldClearStub,
             startScheduleTimer: parentStartScheduleTimerStub,
         };
-        const dashHandler = hasDashHandler ? { getIsTrailing: getIsTrailingStub, getIsDefended: getIsDefendedStub } : undefined;
+        const dashHandler = hasDashHandler
+            ? { getIsTrailing: getIsTrailingStub, getIsDefended: getIsDefendedStub }
+            : undefined;
         const settings = {
             get: () => ({ dodge: { scheduleWaitBase, scheduleWaitRandom } })
         };
@@ -34,7 +36,9 @@ describe('DodgeScheduleControllerOverride', function () {
         // logger the factory creates) is isolated. Stub getLogger on that
         // singleton to return a spy we can assert against.
         const context = createDodgeContext();
-        const loggerSpy = { fatal: sinon.spy(), error: sinon.spy(), warn: sinon.spy(), info: sinon.spy(), debug: sinon.spy() };
+        const loggerSpy = {
+            fatal: sinon.spy(), error: sinon.spy(), warn: sinon.spy(), info: sinon.spy(), debug: sinon.spy()
+        };
         sinon.stub(Debug(context).getInstance(), 'getLogger').returns(loggerSpy);
 
         // The override reads the stall through the DodgeHandler the player
@@ -45,15 +49,26 @@ describe('DodgeScheduleControllerOverride', function () {
             context._dodgeHandler = { isStalled: isStalledStub };
         }
 
+        // The buffer controller's sink holds a SourceBuffer, which its MediaSource lists while the buffer is
+        // attached; `attached: false` stands for one removed during a teardown, whose `buffered` would throw.
         const updateBufferLevelStub = sinon.stub();
-        const bufferController = { updateBufferLevel: updateBufferLevelStub };
+        const sourceBuffer = {};
+        const mediaSource = { readyState: mediaSourceState, sourceBuffers: attached ? [{}, sourceBuffer] : [{}] };
+        const bufferController = {
+            updateBufferLevel: updateBufferLevelStub,
+            getMediaSource: () => mediaSource,
+            getBuffer: () => ({ getBuffer: () => sourceBuffer })
+        };
 
         const override = DodgeScheduleControllerOverride.call(
             { context, parent, factory: {} },
             { dashHandler, settings, bufferController, streamInfo: { id: 'stream-1' }, type: 'text' }
         );
 
-        return { override, parentShouldClearStub, parentStartScheduleTimerStub, getIsTrailingStub, getIsDefendedStub, isStalledStub, updateBufferLevelStub, loggerSpy };
+        return {
+            override, parentShouldClearStub, parentStartScheduleTimerStub, getIsTrailingStub, getIsDefendedStub,
+            isStalledStub, updateBufferLevelStub, loggerSpy
+        };
     }
 
     describe('_shouldClearScheduleTimer', function () {
@@ -90,7 +105,8 @@ describe('DodgeScheduleControllerOverride', function () {
         // because StreamProcessor restarts the timer for text on every fragment
         // completion, before it reads anything DodgeHandler can null.
         it('a stalled stream clears the timer even when the parent would keep it', function () {
-            const { override, isStalledStub } = makeOverride({ parentResult: false, isTrailing: false, isStalled: true });
+            const { override, isStalledStub } =
+                makeOverride({ parentResult: false, isTrailing: false, isStalled: true });
             expect(override._shouldClearScheduleTimer()).to.be.true; // jshint ignore:line
             expect(isStalledStub.calledWith('stream-1', 'text')).to.be.true; // jshint ignore:line
         });
@@ -114,7 +130,8 @@ describe('DodgeScheduleControllerOverride', function () {
     describe('startScheduleTimer', function () {
 
         it('not defended: passes value through to parent unchanged', function () {
-            const { override, parentStartScheduleTimerStub } = makeOverride({ parentResult: false, isTrailing: false, isDefended: false });
+            const { override, parentStartScheduleTimerStub } =
+                makeOverride({ parentResult: false, isTrailing: false, isDefended: false });
             override.startScheduleTimer(0);
             expect(parentStartScheduleTimerStub.calledOnce).to.be.true; // jshint ignore:line
             expect(parentStartScheduleTimerStub.firstCall.args[0]).to.equal(0);
@@ -250,39 +267,73 @@ describe('DodgeScheduleControllerOverride', function () {
         });
     });
 
-    describe('refreshing the buffer level during the trailing phase', function () {
+    describe('refreshing the buffer level on every tick of a defended stream', function () {
 
         // The mock buffer only reaches the scheduler through
         // BUFFER_LEVEL_UPDATED, which BufferController fires from
-        // _updateBufferLevel().
+        // _updateBufferLevel(). Outside the trailing phase the element's
+        // timeupdate refreshes it too, but up to a quarter second late, so a
+        // tick refreshed only while trailing starts its burst sooner than one
+        // during playback, and the end of a member's real content shows.
         it('refreshes the buffer level during the trailing phase', function () {
-            const { override, updateBufferLevelStub } = makeOverride({ parentResult: true, isTrailing: true, isDefended: true });
+            const { override, updateBufferLevelStub } =
+                makeOverride({ parentResult: true, isTrailing: true, isDefended: true });
             expect(override._shouldClearScheduleTimer()).to.be.false; // jshint ignore:line
             expect(updateBufferLevelStub.calledOnce).to.be.true; // jshint ignore:line
         });
 
         it('refreshes on every tick of the phase, not only the first', function () {
-            const { override, updateBufferLevelStub } = makeOverride({ parentResult: true, isTrailing: true, isDefended: true });
+            const { override, updateBufferLevelStub } =
+                makeOverride({ parentResult: true, isTrailing: true, isDefended: true });
             override._shouldClearScheduleTimer();
             override._shouldClearScheduleTimer();
             override._shouldClearScheduleTimer();
             expect(updateBufferLevelStub.callCount).to.equal(3);
         });
 
-        it('leaves the buffer level alone during ordinary defended playback', function () {
-            const { override, updateBufferLevelStub } = makeOverride({ parentResult: false, isTrailing: false, isDefended: true });
+        it('refreshes the buffer level during ordinary defended playback', function () {
+            const { override, updateBufferLevelStub } =
+                makeOverride({ parentResult: false, isTrailing: false, isDefended: true });
+            override._shouldClearScheduleTimer();
+            expect(updateBufferLevelStub.calledOnce).to.be.true; // jshint ignore:line
+        });
+
+        it('refreshes the level before the parent decides', function () {
+            const { override, updateBufferLevelStub, parentShouldClearStub } =
+                makeOverride({ parentResult: false, isTrailing: false, isDefended: true });
+            override._shouldClearScheduleTimer();
+            expect(updateBufferLevelStub.calledBefore(parentShouldClearStub)).to.be.true; // jshint ignore:line
+        });
+
+        it('does not read a SourceBuffer its MediaSource no longer holds', function () {
+            const { override, updateBufferLevelStub } =
+                makeOverride({ parentResult: false, isTrailing: false, isDefended: true, attached: false });
             override._shouldClearScheduleTimer();
             expect(updateBufferLevelStub.called).to.be.false; // jshint ignore:line
         });
 
+        it('does not read the buffer of a closed MediaSource', function () {
+            const { override, updateBufferLevelStub } = makeOverride({ parentResult: true, isTrailing: true, isDefended: true, mediaSourceState: 'closed' });
+            override._shouldClearScheduleTimer();
+            expect(updateBufferLevelStub.called).to.be.false; // jshint ignore:line
+        });
+
+        it('reads the buffer of an ended MediaSource, whose SourceBuffers stay attached', function () {
+            const { override, updateBufferLevelStub } = makeOverride({ parentResult: true, isTrailing: true, isDefended: true, mediaSourceState: 'ended' });
+            override._shouldClearScheduleTimer();
+            expect(updateBufferLevelStub.calledOnce).to.be.true; // jshint ignore:line
+        });
+
         it('leaves the buffer level alone when no defense is active', function () {
-            const { override, updateBufferLevelStub } = makeOverride({ parentResult: false, isTrailing: false, isDefended: false });
+            const { override, updateBufferLevelStub } =
+                makeOverride({ parentResult: false, isTrailing: false, isDefended: false });
             override._shouldClearScheduleTimer();
             expect(updateBufferLevelStub.called).to.be.false; // jshint ignore:line
         });
 
         it('does not refresh a stalled stream, which is finished', function () {
-            const { override, updateBufferLevelStub } = makeOverride({ parentResult: true, isTrailing: true, isDefended: true, isStalled: true });
+            const { override, updateBufferLevelStub } =
+                makeOverride({ parentResult: true, isTrailing: true, isDefended: true, isStalled: true });
             expect(override._shouldClearScheduleTimer()).to.be.true; // jshint ignore:line
             expect(updateBufferLevelStub.called).to.be.false; // jshint ignore:line
         });

@@ -507,7 +507,7 @@ function markAssemblyGroups(data, from, to, target) {
  * @param {Object} [logger] - Optional logger for rejection messages.
  * @returns {boolean} True on success.
  */
-function computeDataCycleFull(data, isProgressiveBatch, label, logger) {
+function computeDataCycleFull(data, isProgressiveBatch, label, logger, carry = null) {
     for (let i = 0; i < data.length; i++) {
         data[i].full = false;
     }
@@ -540,7 +540,8 @@ function computeDataCycleFull(data, isProgressiveBatch, label, logger) {
                 for (let k = 0; k < cycle.buffer.length; k++) {
                     if (!pendingIndices.has(cycle.buffer[k])) {
                         if (logger) {
-                            logger.error('Extended manifest rejected: defended stream info with label ' + label + ', data cycle at index ' + i + ', buffer array references segment index ' + cycle.buffer[k] + ' which has not appeared in the stream');
+                            logger.error('Extended manifest rejected: defended stream info with label ' + label + ', data cycle at index ' + i + ', buffer array references segment index ' + cycle.buffer[k] + ' which has not appeared in the' +
+                                (isProgressiveBatch ? ' batch; a segment\'s last cycle must be in the batch that releases it' : ' stream'));
                         }
                         return false;
                     }
@@ -550,6 +551,9 @@ function computeDataCycleFull(data, isProgressiveBatch, label, logger) {
 
             markAssemblyGroups(data, _earliestPending(pendingSince, target), i, target);
 
+            if (carry) {
+                target.forEach((idx) => carry.flushed.add(idx));
+            }
             if (cycle.buffer === true) {
                 pendingIndices.clear();
                 pendingSince.clear();
@@ -562,7 +566,13 @@ function computeDataCycleFull(data, isProgressiveBatch, label, logger) {
         }
     }
 
-    // Every index the run introduces MUST be flushed before the run ends.
+    // A progressive run may leave indices for a later batch (`carry`). The
+    // caller tracks them and finalizeStream refuses a stream that never  flushes
+    // one. Any other run MUST flush every index it introduces before it ends.
+    if (carry) {
+        pendingIndices.forEach((idx) => carry.pending.add(idx));
+        return true;
+    }
     if (pendingIndices.size > 0) {
         if (logger) {
             logger.error('Extended manifest rejected: defended stream info with label ' + label + ', ' +
@@ -574,6 +584,74 @@ function computeDataCycleFull(data, isProgressiveBatch, label, logger) {
         return false;
     }
 
+    return true;
+}
+
+/**
+ * The buffer directives of a run of data cycles: the position of each in order,
+ * and for each segment index the ordinal of the buffer directive that releases it.
+ * @param {Array} data - Data cycles.
+ * @returns {{buffDirectives: number[], releasedBy: Map<number, number>}}
+ */
+function releaseBursts(data) {
+    const buffDirectives = [];
+    const releasedBy = new Map();
+    const pending = new Set();
+    for (let i = 0; i < data.length; i++) {
+        const cycle = data[i];
+        if (!cycle.padding) {
+            pending.add(Number(cycle.index));
+        }
+        const hasBufferDirective = cycle.buffer === true || (Array.isArray(cycle.buffer) && cycle.buffer.length > 0);
+        if (!hasBufferDirective) {
+            continue;
+        }
+        const burst = buffDirectives.length;
+        buffDirectives.push(i);
+        const target = cycle.buffer === true ? Array.from(pending) : cycle.buffer.map(Number);
+        for (let k = 0; k < target.length; k++) {
+            if (!releasedBy.has(target[k])) {
+                releasedBy.set(target[k], burst);
+            }
+            pending.delete(target[k]);
+        }
+    }
+    return { buffDirectives, releasedBy };
+}
+
+/**
+ * For a stream that declares `prefetchBursts`: check that no real cycle comes
+ * more than that many bursts before the buffer directive that releases its
+ * segment. Such a stream resumes that many bursts back (getResumeCycleIndex),
+ * so a piece fetched earlier would be left behind and its segment assembled
+ * incomplete. A segment not yet released (a progressive stream's pending
+ * index) is checked when its buffer directive arrives.
+ * @param {Array} data - Data cycles, the whole stream so far.
+ * @param {number} prefetchBursts - The stream's declared prefetch.
+ * @param {string} label - Stream label, for messages.
+ * @param {Object} [logger] - Optional logger for rejection messages.
+ * @returns {boolean}
+ */
+function checkPrefetchBursts(data, prefetchBursts, label, logger) {
+    const { releasedBy } = releaseBursts(data);
+    let burst = 0;
+    for (let i = 0; i < data.length; i++) {
+        const cycle = data[i];
+        if (!cycle.padding) {
+            const release = releasedBy.get(Number(cycle.index));
+            if (release !== undefined && burst < release - prefetchBursts) {
+                if (logger) {
+                    logger.error('Extended manifest rejected: defended stream info with label ' + label + ', data cycle at index ' + i +
+                        ' fetches segment ' + cycle.index + ' ' + (release - burst) + ' bursts before the buffer directive that ' +
+                        'releases it, more than the stream\'s prefetchBursts of ' + prefetchBursts);
+                }
+                return false;
+            }
+        }
+        if (cycle.buffer === true || (Array.isArray(cycle.buffer) && cycle.buffer.length > 0)) {
+            burst++;
+        }
+    }
     return true;
 }
 
@@ -599,7 +677,17 @@ function checkDataCycles(stream, logger) {
 
     stream.maxNoPad = computeMaxNoPad(data);
 
-    if (!computeDataCycleFull(data, !!stream['progressive'], stream['label'], logger)) {
+    const carry = stream['progressive'] ? { pending: new Set(), flushed: new Set() } : null;
+    if (!computeDataCycleFull(data, !!stream['progressive'], stream['label'], logger, carry)) {
+        return false;
+    }
+    if (carry) {
+        // Segment indices a later batch must flush (see appendDataCycles).
+        stream.pendingIndices = carry.pending;
+    }
+
+    if (stream['prefetchBursts'] !== undefined &&
+            !checkPrefetchBursts(data, stream['prefetchBursts'], stream['label'], logger)) {
         return false;
     }
 
@@ -752,6 +840,21 @@ function isValidExtendedManifest(manifest, logger) {
             stream['progressive'] = progressive;
         }
 
+        // prefetchBursts is optional: how many bursts before the buffer directive
+        // that releases a segment the stream may fetch a piece of it. Without it,
+        // a resume walks back from the segment's earliest piece to the start of
+        // its cycle group; with it, the resume goes back that many bursts
+        // before the burst releasing the segment (getResumeCycleIndex).
+        if (stream['prefetchBursts'] === null) {
+            delete stream['prefetchBursts'];
+        } else if (stream['prefetchBursts'] !== undefined && (typeof stream['prefetchBursts'] !== 'number' ||
+                !Number.isInteger(stream['prefetchBursts']) || stream['prefetchBursts'] < 0)) {
+            if (logger) {
+                logger.error('Extended manifest rejected: defended stream info with label ' + stream['label'] + ', prefetchBursts must be a non-negative integer');
+            }
+            return false;
+        }
+
         // init is optional for self-initialized streams (no init segment needed)
         // data is optional for init-only streams (e.g. non-fragmented text)
         // At least one of init or data must be non-empty.
@@ -817,6 +920,163 @@ export function getCycleIndexBySegmentIndex(stream, segmentIndex) {
     }
 
     return -1;
+}
+
+/**
+ * Position a resume should start from to obtain `segmentIndex`: the start of
+ * the burst (group of cycles that share a buffer directive) containing the
+ * segment's first piece, or as specified by prefetchBursts.
+ *
+ * @param {Object} stream - A defended stream with a `data` array.
+ * @param {number} segmentIndex
+ * @returns {number}
+ */
+export function getResumeCycleIndex(stream, segmentIndex) {
+    const data = stream['data'] || [];
+    if (stream['prefetchBursts'] !== undefined) {
+        const { buffDirectives, releasedBy } = releaseBursts(data);
+        const release = releasedBy.get(Number(segmentIndex));
+        if (release === undefined) {
+            return -1;
+        }
+        const burst = Math.max(0, release - stream['prefetchBursts']);
+        return burst === 0 ? 0 : buffDirectives[burst - 1] + 1;
+    }
+    let at = -1;
+    for (let i = 0; i < data.length; i++) {
+        if (!data[i].padding && Number(data[i].index) >= segmentIndex) {
+            at = i;
+            break;
+        }
+    }
+    if (at < 0 || getCycleIndexBySegmentIndex(stream, segmentIndex) < 0) {
+        return -1;
+    }
+    let i = at - 1;
+    while (i >= 0 && !(data[i].buffer === true || (Array.isArray(data[i].buffer) && data[i].buffer.length > 0))) {
+        i--;
+    }
+    return i + 1;
+}
+
+/**
+ * Position of the buffer directive that releases `segmentIndex`, or -1 when no
+ * directive does. Read off buffer directives only, so the same for every member
+ * of an anonymity set (getResumeCycleIndex).
+ *
+ * @param {Object} stream - A defended stream with a `data` array.
+ * @param {number} segmentIndex
+ * @returns {number}
+ */
+export function getReleaseCycleIndex(stream, segmentIndex) {
+    const { buffDirectives, releasedBy } = releaseBursts(stream['data'] || []);
+    const burst = releasedBy.get(Number(segmentIndex));
+
+    return burst === undefined ? -1 : buffDirectives[burst];
+}
+
+/**
+ * How many bytes a cycle's range asks for, or null when the range does not say
+ * (no range, which fetches the whole segment, or one without an end).
+ *
+ * @param {Object} cycle - A data cycle.
+ * @returns {number|null}
+ */
+export function getCycleBytes(cycle) {
+    const bounds = _cycleRangeBounds(cycle && cycle.range);
+    
+    return bounds && isFinite(bounds.end) ? bounds.end - bounds.start + 1 : null;
+}
+
+/**
+ * The lowest segment whose buffer directive has not gone out before `position`:
+ * what a representation switch with the cursor at `position` resumes for. The
+ * cursor's own request may still be in flight, so a buffer directive at
+ * `position` counts as not gone out. Read off buffer directives only,
+ * so the same for every member of an anonymity set at the same cursor
+ * (getResumeCycleIndex).
+ *
+ * @param {Object} stream - A defended stream with a `data` array.
+ * @param {number} position
+ * @returns {number}
+ */
+export function getReleasedFloor(stream, position) {
+    const data = stream['data'] || [];
+    const { buffDirectives, releasedBy } = releaseBursts(data);
+    let floor = Infinity;
+    let top = -1;
+    for (let i = 0; i < data.length; i++) {
+        if (data[i].padding) {
+            continue;
+        }
+        const idx = Number(data[i].index);
+        top = Math.max(top, idx);
+        const release = releasedBy.get(idx);
+        if (release === undefined || buffDirectives[release] >= position) {
+            floor = Math.min(floor, idx);
+        }
+    }
+    return floor === Infinity ? top + 1 : floor;
+}
+
+/**
+ * How many bursts end before `position`. Read off buffer directives only, so
+ * the same for every member of an anonymity set.
+ * @param {Object} stream - A defended stream with a `data` array.
+ * @param {number} position
+ * @returns {number}
+ */
+export function getBurstOrdinal(stream, position) {
+    const { buffDirectives } = releaseBursts(stream['data'] || []);
+    let n = 0;
+    while (n < buffDirectives.length && buffDirectives[n] < position) {
+        n++;
+    }
+    return n;
+}
+
+/**
+ * Position of the first cycle of burst `burst`, or -1 past the last one.
+ * @param {Object} stream - A defended stream with a `data` array.
+ * @param {number} burst
+ * @returns {number}
+ */
+export function getBurstStart(stream, burst) {
+    const data = stream['data'] || [];
+    if (burst <= 0) {
+        return data.length > 0 ? 0 : -1;
+    }
+    const { buffDirectives } = releaseBursts(data);
+    if (burst > buffDirectives.length || buffDirectives[burst - 1] + 1 >= data.length) {
+        return -1;
+    }
+    return buffDirectives[burst - 1] + 1;
+}
+
+/**
+ * The lowest segment with a real cycle at or after `position`: when a
+ * representation switch made with the cursor at `position` occurs, the
+ * resume will download padding cycles until this floor is reached.
+ *
+ * @param {Object} stream - A defended stream with a `data` array.
+ * @param {number} position
+ * @returns {number}
+ */
+export function getIncompleteFloor(stream, position) {
+    const data = stream['data'] || [];
+    let floor = Infinity;
+    let top = -1;
+    for (let i = 0; i < data.length; i++) {
+        if (data[i].padding) {
+            continue;
+        }
+        const idx = Number(data[i].index);
+        top = Math.max(top, idx);
+        if (i >= position) {
+            floor = Math.min(floor, idx);
+        }
+    }
+    return floor === Infinity ? top + 1 : floor;
 }
 
 /**
@@ -932,11 +1192,10 @@ function DefenseRegistry() {
      *  - Every cycle is structurally validated; on any failure, the stream is
      *    left untouched and false is returned.
      *  - `full` flags are computed over the batch alone, starting from an empty
-     *    pending set. Every non-padding segment index the batch introduces MUST
-     *    be flushed (buffered) within the batch, and any selective buffer array
-     *    may only reference indices introduced by the batch. A batch is a
-     *    complete buffer window. A batch that leaves an index unflushed,
-     *    or references an index from an earlier batch, is rejected.
+     *    pending set, and any selective buffer array may only reference indices
+     *    the batch names, so a segment's last cycle must be in the batch that
+     *    releases it. An index the batch leaves unflushed is carried
+     *    (`stream.pendingIndices`) for a later batch to flush.
      *
      * On success, the cycles are appended (with correct `full` flags), maxNoPad
      * is recomputed, and true is returned. Because getDefendedStreamInfo returns
@@ -977,13 +1236,22 @@ function DefenseRegistry() {
             batch.push(clone);
         }
 
-        // Self-contained batch: full computed over the batch alone, every
-        // introduced index required to be flushed within the batch.
-        if (!computeDataCycleFull(batch, true, stream['label'], logger)) {
+        // full is computed over the batch alone. An index may be left for a
+        // later batch to flush, but its last cycle must be in the batch that
+        // flushes it.
+        const carry = { pending: new Set(), flushed: new Set() };
+        if (!computeDataCycleFull(batch, true, stream['label'], logger, carry)) {
             return false;
         }
 
         if (!checkRangeContiguity(batch, stream['label'], false, logger)) {
+            return false;
+        }
+
+        // A buffer directive in this batch can release a segment an earlier batch
+        // started, so the distance is checked over the stream as it is extended.
+        if (stream['prefetchBursts'] !== undefined &&
+                !checkPrefetchBursts(stream['data'].concat(batch), stream['prefetchBursts'], stream['label'], logger)) {
             return false;
         }
 
@@ -992,6 +1260,10 @@ function DefenseRegistry() {
             stream['data'].push(batch[i]);
         }
         stream.maxNoPad = computeMaxNoPad(stream['data']);
+        const pending = new Set(stream.pendingIndices || []);
+        carry.flushed.forEach((idx) => pending.delete(idx));
+        carry.pending.forEach((idx) => pending.add(idx));
+        stream.pendingIndices = pending;
         return true;
     }
 
@@ -1022,6 +1294,12 @@ function DefenseRegistry() {
         }
         if (!stream['progressive']) {
             logger.error('finalizeStream: stream ' + label + ' is not progressive (already finalized or never progressive)');
+            return false;
+        }
+
+        if (stream.pendingIndices && stream.pendingIndices.size > 0) {
+            logger.error('finalizeStream: stream ' + label + ' leaves segment index(es) ' +
+                Array.from(stream.pendingIndices).join(', ') + ' unbuffered; every segment index must be flushed');
             return false;
         }
 

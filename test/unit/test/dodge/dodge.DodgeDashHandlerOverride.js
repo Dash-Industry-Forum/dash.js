@@ -3,6 +3,7 @@ import DefenseRegistry from '../../../../src/dodge/DefenseRegistry.js';
 import Debug from '../../../../src/core/Debug.js';
 import EventBus from '../../../../src/core/EventBus.js';
 import Events from '../../../../src/core/events/Events.js';
+import MediaPlayerEvents from '../../../../src/streaming/MediaPlayerEvents.js';
 import DodgeEvents from '../../../../src/dodge/events/DodgeEvents.js';
 import Settings from '../../../../src/core/Settings.js';
 import URLUtils from '../../../../src/streaming/utils/URLUtils.js';
@@ -148,6 +149,7 @@ describe('DodgeDashHandlerOverride', function () {
                 playbackController: {
                     getTimeSinceStreamEnd: sinon.stub().returns(0),
                     getStreamEndTime: sinon.stub().returns(100),
+                    getTime: sinon.stub().returns(0),
                 },
                 settings,
             }
@@ -246,6 +248,10 @@ describe('DodgeDashHandlerOverride', function () {
         it('getIsTrailing() with no defended stream info, returns false', function () {
             expect(override.getIsTrailing()).to.be.false; // jshint ignore:line
         });
+
+        it('hasUnrequestedCycles() with no defended stream info, returns false', function () {
+            expect(override.hasUnrequestedCycles()).to.be.false; // jshint ignore:line
+        });
     });
 
     // Progressive manifests
@@ -267,6 +273,13 @@ describe('DodgeDashHandlerOverride', function () {
             const second = override.getNextSegmentRequest({}, rep); // off end, progressive -> stall
             expect(second).to.be.null; // jshint ignore:line
             expect(mockParent.getNextSegmentRequest.called).to.be.false; // jshint ignore:line
+        });
+
+        // A progressive stream's end is settled by finalizeStream, which the
+        // isLastSegmentRequested guard already waits for.
+        it('hasUnrequestedCycles() is false while progressive, with cycles left in the generated data', function () {
+            addProgressive([{ index: 0, buffer: true }, { index: 1, buffer: true }]);
+            expect(override.hasUnrequestedCycles()).to.be.false; // jshint ignore:line
         });
 
         it('isLastSegmentRequested returns false while progressive, even at the last generated cycle', function () {
@@ -509,15 +522,17 @@ describe('DodgeDashHandlerOverride', function () {
         });
 
         it('getSegmentRequestForTime() stalls without advancing the cycle when URL resolution fails', function () {
-            segmentsController.getSegmentByTime.callsFake((r, time) => {
-                const seg = makeSegment(r, Math.floor(time / 4));
+            // A seek resumes through the cycle path, which looks segments up by index.
+            segmentsController.getSegmentByTime.callsFake((r, time) => makeSegment(r, Math.floor(time / 4)));
+            segmentsController.getSegmentByIndex.callsFake((r, idx) => {
+                const seg = makeSegment(r, idx);
                 seg.media = 'seg-relative.m4s';
                 return seg;
             });
             expect(override.getSegmentRequestForTime({}, rep, 0)).to.be.null; // jshint ignore:line
 
             // Recover: re-serve the same cycle (index 0).
-            segmentsController.getSegmentByTime.callsFake((r, time) => makeSegment(r, Math.floor(time / 4)));
+            segmentsController.getSegmentByIndex.callsFake((r, idx) => makeSegment(r, idx));
             const retry = override.getSegmentRequestForTime({}, rep, 0);
             expect(retry).to.exist; // jshint ignore:line
             expect(retry.index).to.equal(0);
@@ -554,11 +569,15 @@ describe('DodgeDashHandlerOverride', function () {
 
         it('getSegmentRequestForTime() in non-trailing state returns cycle request', function () {
             segmentsController.getSegmentByTime.callsFake((r, time) => makeSegment(r, Math.floor(time / 4)));
-            // time = 4, segment index 1, first cycle with index 1 is cycle 1
+            // time = 4 is segment 1, released by the same buffer directive as segment 0
+            // (cycle 1), so the seek starts that burst over: segment 0 as
+            // padding, then segment 1.
             const request = override.getSegmentRequestForTime({}, rep, 4);
             expect(mockParent.getSegmentRequestForTime.called).to.be.false; // jshint ignore:line
             expect(request).to.exist; // jshint ignore:line
-            expect(request.index).to.equal(1);
+            expect([request.index, request.padding]).to.deep.equal([0, true]);
+            const next = override.getNextSegmentRequest({}, rep);
+            expect([next.index, next.padding]).to.deep.equal([1, false]);
         });
 
         it('getSegmentRequestForTime() returns null when no segment exists for the requested time', function () {
@@ -580,6 +599,15 @@ describe('DodgeDashHandlerOverride', function () {
             override.getNextSegmentRequest({}, rep); // cycle 0
             override.getNextSegmentRequest({}, rep); // cycle 1
             expect(override.getIsTrailing()).to.be.true; // jshint ignore:line
+        });
+
+        it('hasUnrequestedCycles() is true until the last cycle, trailing padding included, is requested', function () {
+            expect(override.hasUnrequestedCycles()).to.be.true; // jshint ignore:line
+            override.getNextSegmentRequest({}, rep); // cycle 0
+            override.getNextSegmentRequest({}, rep); // cycle 1, last content cycle
+            expect(override.hasUnrequestedCycles()).to.be.true; // jshint ignore:line
+            override.getNextSegmentRequest({}, rep); // cycle 2, trailing padding
+            expect(override.hasUnrequestedCycles()).to.be.false; // jshint ignore:line
         });
 
         it('isLastSegmentRequested() returns false when cycles remain', function () {
@@ -893,7 +921,7 @@ describe('DodgeDashHandlerOverride', function () {
                     label: 'rep0',
                     init: [{ range: '0-855', buffer: true }],
                     data: [
-                        { index: 0 },
+                        { index: 0, buffer: true },
                         { index: 1, quality: 'rep_low', buffer: true },
                     ]
                 }]
@@ -952,7 +980,7 @@ describe('DodgeDashHandlerOverride', function () {
                     label: 'rep0',
                     init: [{ range: '0-855', buffer: true }],
                     data: [
-                        { index: 0 },
+                        { index: 0, buffer: true },
                         { index: 1, quality: 'rep_low', buffer: true },
                     ]
                 }]
@@ -972,7 +1000,7 @@ describe('DodgeDashHandlerOverride', function () {
                     label: 'rep0',
                     init: [{ range: '0-855', buffer: true }],
                     data: [
-                        { index: 0 },
+                        { index: 0, buffer: true },
                         { index: 1, quality: 'rep_low', buffer: true },
                     ]
                 }]
@@ -1056,6 +1084,7 @@ describe('DodgeDashHandlerOverride', function () {
             paddingOverride = DodgeDashHandlerOverride.call(
                 { context: paddingContext, parent: paddingParent, factory: {} },
                 {
+                    eventBus: EventBus(paddingContext).getInstance(),
                     adapter: { getVoRepresentations: sinon.stub().returns([]) },
                     debug: Debug(paddingContext).getInstance(),
                     settings: Settings(paddingContext).getInstance(),
@@ -1134,6 +1163,7 @@ describe('DodgeDashHandlerOverride', function () {
             const localOverride = DodgeDashHandlerOverride.call(
                 { context: ctx, parent: localParent, factory: {} },
                 {
+                    eventBus: EventBus(ctx).getInstance(),
                     adapter: { getVoRepresentations: sinon.stub().returns([]) },
                     debug: Debug(ctx).getInstance(),
                     settings: Settings(ctx).getInstance(),
@@ -1204,6 +1234,7 @@ describe('DodgeDashHandlerOverride', function () {
             const localOverride = DodgeDashHandlerOverride.call(
                 { context: ctx, parent: localParent, factory: {} },
                 {
+                    eventBus: EventBus(ctx).getInstance(),
                     adapter: { getVoRepresentations: sinon.stub().returns([]) },
                     debug: Debug(ctx).getInstance(),
                     settings: Settings(ctx).getInstance(),
@@ -1260,6 +1291,7 @@ describe('DodgeDashHandlerOverride', function () {
             const localOverride = DodgeDashHandlerOverride.call(
                 { context: ctx, parent: localParent, factory: {} },
                 {
+                    eventBus: EventBus(ctx).getInstance(),
                     adapter: { getVoRepresentations: sinon.stub().returns([]) },
                     debug: Debug(ctx).getInstance(),
                     settings: Settings(ctx).getInstance(),
@@ -1317,6 +1349,7 @@ describe('DodgeDashHandlerOverride', function () {
             const localOverride = DodgeDashHandlerOverride.call(
                 { context: ctx, parent: localParent, factory: {} },
                 {
+                    eventBus: EventBus(ctx).getInstance(),
                     adapter: { getVoRepresentations: sinon.stub().returns([]) },
                     debug: Debug(ctx).getInstance(),
                     settings: Settings(ctx).getInstance(),
@@ -1745,7 +1778,9 @@ describe('DodgeDashHandlerOverride', function () {
             const request = override.getSegmentRequestForTime({}, audioRep, 4);
             expect(mockParent.getSegmentRequestForTime.called).to.be.false; // jshint ignore:line
             expect(request).to.exist; // jshint ignore:line
-            expect(request.index).to.equal(1);
+            // Segment 1's burst also carries segment 0, fetched as padding.
+            expect([request.index, request.padding]).to.deep.equal([0, true]);
+            expect(override.getNextSegmentRequest({}, audioRep).index).to.equal(1);
         });
 
         it('audio stream with no defended stream info (no extended manifest loaded): getNextSegmentRequest() delegates to parent', function () {
@@ -1838,7 +1873,9 @@ describe('DodgeDashHandlerOverride', function () {
             const request = override.getSegmentRequestForTime({}, textRep, 4);
             expect(mockParent.getSegmentRequestForTime.called).to.be.false; // jshint ignore:line
             expect(request).to.exist; // jshint ignore:line
-            expect(request.index).to.equal(1);
+            // Segment 1's burst also carries segment 0, fetched as padding.
+            expect([request.index, request.padding]).to.deep.equal([0, true]);
+            expect(override.getNextSegmentRequest({}, textRep).index).to.equal(1);
         });
 
         it('fragmented text stream with no defended stream info (no extended manifest): getNextSegmentRequest() delegates to parent', function () {
@@ -1948,14 +1985,16 @@ describe('DodgeDashHandlerOverride', function () {
     // getSegmentRequestForTime during trailing phase
 
     describe('getSegmentRequestForTime during trailing phase', function () {
-        let trailingOverride, timeSinceStreamEndStub;
+        let trailingOverride, timeSinceStreamEndStub, streamEndTimeStub;
 
         beforeEach(function () {
             timeSinceStreamEndStub = sinon.stub().returns(1); // stream has ended
+            streamEndTimeStub = sinon.stub().returns(100);
 
             trailingOverride = DodgeDashHandlerOverride.call(
                 { context, parent: mockParent, factory: {} },
                 {
+                    eventBus,
                     adapter: { getVoRepresentations: sinon.stub().returns([]) },
                     debug: Debug(context).getInstance(),
                     settings: Settings(context).getInstance(),
@@ -1968,7 +2007,7 @@ describe('DodgeDashHandlerOverride', function () {
                     timelineConverter: objectsHelper.getDummyTimelineConverter(),
                     playbackController: {
                         getTimeSinceStreamEnd: timeSinceStreamEndStub,
-                        getStreamEndTime: sinon.stub().returns(100),
+                        getStreamEndTime: streamEndTimeStub,
                     },
                 }
             );
@@ -1979,6 +2018,17 @@ describe('DodgeDashHandlerOverride', function () {
             // Advance to trailing: maxNoPad = 1, consume cycles 0 and 1.
             trailingOverride.getNextSegmentRequest({}, rep); // cycle 0, lastCycleIndex = 0
             trailingOverride.getNextSegmentRequest({}, rep); // cycle 1, lastCycleIndex = 1 = maxNoPad, trailing
+        });
+
+        it('a seek to the stream end after every cycle was requested returns null, not a replay', function () {
+            trailingOverride.getNextSegmentRequest({}, rep); // cycle 2, the last one
+            timeSinceStreamEndStub.returns(0);
+            streamEndTimeStub.returns(8);
+            trailingOverride.updateDefendedStreamInfo(rep);
+            // segment 1, within one segment of the end at 8
+            const request = trailingOverride.getSegmentRequestForTime({}, rep, 7);
+            expect(request).to.be.null; // jshint ignore:line
+            expect(mockParent.getSegmentRequestForTime.called).to.be.false; // jshint ignore:line
         });
 
         it('seek near stream end during trailing returns next padding cycle, not vanilla parent request', function () {
@@ -2098,7 +2148,8 @@ describe('DodgeDashHandlerOverride', function () {
                     {
                         label: 'rep_high',
                         init: [{ buffer: false }, { buffer: true }],
-                        data: highData || [{ index: 0, buffer: true }, { index: 1, buffer: true }, { index: 2, buffer: true }]
+                        data: highData ||
+                            [{ index: 0, buffer: true }, { index: 1, buffer: true }, { index: 2, buffer: true }]
                     }
                 ]
             });
@@ -2147,7 +2198,7 @@ describe('DodgeDashHandlerOverride', function () {
             expect(next.representation.id).to.equal('rep_high');
         });
 
-        it('resumes at the first non-padding cycle for that segment index', function () {
+        it('resumes at the start of the burst releasing that segment index, decoys included', function () {
             addTwoRepresentations([
                 { index: 0, buffer: true },
                 { index: 1, padding: true },
@@ -2159,9 +2210,491 @@ describe('DodgeDashHandlerOverride', function () {
 
             const repHigh = representationFor('rep_high');
             override.updateDefendedStreamInfo(repHigh);
-            const next = override.getNextSegmentRequest({}, repHigh);
-            expect(next.index).to.equal(1);
-            expect(next.padding).to.be.false; // jshint ignore:line
+            const first = override.getNextSegmentRequest({}, repHigh);
+            expect([first.index, first.padding]).to.deep.equal([1, true]);
+            const second = override.getNextSegmentRequest({}, repHigh);
+            expect([second.index, second.padding]).to.deep.equal([1, false]);
+        });
+
+        it('resumes at the start of the window holding that segment index', function () {
+            addTwoRepresentations([
+                { index: 0, buffer: true },
+                { index: 2 },
+                { index: 1 },
+                { index: 2, buffer: true }
+            ]);
+            const repLow = representationFor('rep_low');
+            playLowThrough(repLow, 1);
+
+            const repHigh = representationFor('rep_high');
+            override.updateDefendedStreamInfo(repHigh);
+            const order = [];
+            for (let i = 0; i < 3; i++) {
+                order.push(override.getNextSegmentRequest({}, repHigh).index);
+            }
+            expect(order).to.deep.equal([2, 1, 2]);
+        });
+
+        const LOOKAHEAD = [
+            { index: 0 }, { index: 1 }, { index: 0, buffer: [0] },
+            { index: 2 }, { index: 1, buffer: [1] },
+            { index: 3 }, { index: 2, buffer: [2] },
+            { index: 3, buffer: [3] }
+        ];
+
+        function addLookahead(highData) {
+            defenseController.addExtendedManifest({
+                start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
+                streams: [
+                    { label: 'rep_low', init: [{ buffer: true }], data: LOOKAHEAD },
+                    { label: 'rep_high', init: [{ buffer: true }], data: highData || LOOKAHEAD }
+                ]
+            });
+        }
+
+        function playLowCycles(repLow, n) {
+            override.updateDefendedStreamInfo(repLow);
+            override.getInitRequest({}, repLow);
+            for (let i = 0; i < n; i++) {
+                override.getNextSegmentRequest({}, repLow);
+            }
+        }
+
+        it('resumes a carry-forward plan at the start of the group holding the earliest piece it needs, older segments as padding', function () {
+            addLookahead();
+            const repLow = representationFor('rep_low');
+            // Through cycle 3 (segment 2's early piece): segment 0 is released,
+            // segment 1 is not, though the last real cycle named segment 2.
+            playLowCycles(repLow, 4);
+
+            const repHigh = representationFor('rep_high');
+            override.updateDefendedStreamInfo(repHigh);
+            const got = [];
+            for (let r = override.getNextSegmentRequest({}, repHigh); r;
+                r = override.getNextSegmentRequest({}, repHigh)) {
+                got.push([r.index, r.padding]);
+            }
+            // Segment 1's earliest piece is cycle 1, in the group that starts at
+            // cycle 0: every cycle from there, segment 0's as padding.
+            expect(got).to.deep.equal(
+                [[0, true], [1, false], [0, true], [2, false], [1, false], [3, false], [2, false], [3, false]]);
+        });
+
+        it('fetches an older segment\'s cycles as padding, its handover included', function () {
+            // A window of two whose buffer directives is on a piece of segment 0. A seek
+            // to segment 1 starts the window over and fetches segment 0 as padding.
+            addLookahead([
+                { index: 1 }, { index: 0 }, { index: 0, full: true, buffer: [0, 1] },
+                { index: 2, buffer: [2] }
+            ]);
+            const repHigh = representationFor('rep_high');
+            override.updateDefendedStreamInfo(repHigh);
+            override.getInitRequest({}, repHigh);
+            segmentsController.getSegmentByTime.callsFake((r, time) => makeSegment(r, Math.floor(time / 4)));
+            const first = override.getSegmentRequestForTime({}, repHigh, 4); // segment 1
+            const got = [[first.index, first.padding, first.full, first.buffer]];
+            for (let r = override.getNextSegmentRequest({}, repHigh); r;
+                r = override.getNextSegmentRequest({}, repHigh)) {
+                got.push([r.index, r.padding, r.full, r.buffer]);
+            }
+            // `full` is the registry's: each segment's last real cycle assembles it.
+            expect(got).to.deep.equal([
+                [1, false, true, false],
+                [0, true, false, false],
+                [0, true, false, [0, 1]],
+                [2, false, true, [2]]
+            ]);
+        });
+
+        it('marks the cycles of a segment the player already has as demoted, and the one that completes it (R2.16)', function () {
+            addLookahead([
+                { index: 1 }, { index: 0 }, { index: 0, full: true, buffer: [0, 1] },
+                { index: 2, buffer: [2] }
+            ]);
+            const repHigh = representationFor('rep_high');
+            override.updateDefendedStreamInfo(repHigh);
+            override.getInitRequest({}, repHigh);
+            segmentsController.getSegmentByTime.callsFake((r, time) => makeSegment(r, Math.floor(time / 4)));
+            const first = override.getSegmentRequestForTime({}, repHigh, 4);
+            const got = [[first.index, !!first.demoted, !!first.demotedFull]];
+            for (let r = override.getNextSegmentRequest({}, repHigh); r;
+                r = override.getNextSegmentRequest({}, repHigh)) {
+                got.push([r.index, !!r.demoted, !!r.demotedFull]);
+            }
+            expect(got).to.deep.equal([[1, false, false], [0, true, false], [0, true, true], [2, false, false]]);
+        });
+
+        it('a seek resumes a carry-forward plan at the start of the group holding the segment\'s earliest piece', function () {
+            addLookahead();
+            const repHigh = representationFor('rep_high');
+            override.updateDefendedStreamInfo(repHigh);
+            override.getInitRequest({}, repHigh);
+            segmentsController.getSegmentByTime.callsFake((r, time) => makeSegment(r, Math.floor(time / 4)));
+            const first = override.getSegmentRequestForTime({}, repHigh, 8); // segment 2
+            const got = [first.index];
+            for (let r = override.getNextSegmentRequest({}, repHigh); r;
+                r = override.getNextSegmentRequest({}, repHigh)) {
+                got.push(r.index);
+            }
+            // Segment 2's earliest piece is cycle 3, whose group starts there;
+            // segment 1 (cycle 4) is fetched as padding rather than skipped.
+            expect(got).to.deep.equal([2, 1, 3, 2, 3]);
+        });
+
+        // Two members of an anonymity set: the same request sizes in the same
+        // order and the same buffer directives, with real and decoy requests in
+        // different places within each group.
+        const MEMBER_A = [
+            { index: 0 }, { index: 0 }, { index: 0, buffer: [0] },
+            { index: 5, padding: true }, { index: 1 }, { index: 1, buffer: [1] },
+            { index: 2 }, { index: 2, padding: true }, { index: 2, buffer: [2] },
+            { index: 3, buffer: [3] }
+        ];
+        const MEMBER_B = [
+            { index: 0 }, { index: 0 }, { index: 0, buffer: [0] },
+            { index: 1 }, { index: 7, padding: true }, { index: 1, buffer: [1] },
+            { index: 2 }, { index: 2 }, { index: 2, buffer: [2] },
+            { index: 3, buffer: [3] }
+        ];
+
+        function membersAfter(resume) {
+            const out = [];
+            for (const member of [MEMBER_A, MEMBER_B]) {
+                defenseController.reset();
+                defenseController.addExtendedManifest({
+                    start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
+                    streams: [
+                        { label: 'rep_low', init: [{ buffer: true }], data: member },
+                        { label: 'rep_high', init: [{ buffer: true }], data: member }
+                    ]
+                });
+                override.reset();
+                const sent = [];
+                for (let r = resume(); r; r = override.getNextSegmentRequest({}, representationFor('rep_high'))) {
+                    sent.push(JSON.stringify(r.buffer));
+                }
+                out.push(sent);
+            }
+            return out;
+        }
+
+        it('two members of a set send the same requests after a seek', function () {
+            segmentsController.getSegmentByTime.callsFake((r, time) => makeSegment(r, Math.floor(time / 4)));
+            for (const t of [0, 4, 8, 12]) {
+                const [a, b] = membersAfter(() => {
+                    const repHigh = representationFor('rep_high');
+                    override.updateDefendedStreamInfo(repHigh);
+                    override.getInitRequest({}, repHigh);
+                    return override.getSegmentRequestForTime({}, repHigh, t);
+                });
+                expect(a, 'seek to ' + t).to.deep.equal(b);
+            }
+        });
+
+        it('two members of a set send the same requests after a representation switch', function () {
+            for (const n of [1, 3, 4, 6, 8]) {
+                const [a, b] = membersAfter(() => {
+                    const repLow = representationFor('rep_low');
+                    playLowCycles(repLow, n);
+                    const repHigh = representationFor('rep_high');
+                    override.updateDefendedStreamInfo(repHigh);
+                    return override.getNextSegmentRequest({}, repHigh);
+                });
+                expect(a, 'switch after ' + n + ' cycles').to.deep.equal(b);
+            }
+        });
+
+        // In a progressive stream, the buffer directive releasing the segment can
+        // be in a batch the generator has not appended. The resume point is not
+        // known until it is, so the handler waits rather than guessing one.
+        it('waits for the next batch when a progressive stream has no cycle of the segment yet', function () {
+            defenseController.addExtendedManifest({
+                start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
+                streams: [
+                    { label: 'rep_low', init: [{ buffer: true }], data: LOOKAHEAD },
+                    { label: 'rep_high', init: [{ buffer: true }], progressive: true,
+                        data: [{ index: 0 }, { index: 0, buffer: [0] }] }
+                ]
+            });
+            const repLow = representationFor('rep_low');
+            playLowCycles(repLow, 4); // segment 1 not yet released
+            const repHigh = representationFor('rep_high');
+            override.updateDefendedStreamInfo(repHigh);
+            expect(override.getNextSegmentRequest({}, repHigh)).to.be.null; // jshint ignore:line
+            expect(defenseController.appendDataCycles('rep_high', null, [{ index: 1 }, { index: 1, buffer: [1] }])).to.be.true; // jshint ignore:line
+            const first = override.getNextSegmentRequest({}, repHigh);
+            expect([first.index, first.padding]).to.deep.equal([1, false]);
+        });
+
+        // A member shorter than its set's longest pads the rest of the session
+        // with trailing bursts. A switch there has no segment left to resume
+        // for, and restarting the stream would both replay the video and name
+        // the member; it resumes by burst count instead, which during content
+        // is the same place the segment rule finds.
+        const LONG = [
+            { index: 0 }, { index: 0, buffer: true }, { index: 1 }, { index: 1, buffer: true },
+            { index: 2 }, { index: 2, buffer: true }, { index: 3 }, { index: 3, buffer: true }
+        ];
+        const SHORT = [
+            { index: 0 }, { index: 0, buffer: true }, { index: 1 }, { index: 1, buffer: true },
+            { index: 1, padding: true }, { index: 1, padding: true, buffer: true },
+            { index: 1, padding: true }, { index: 1, padding: true, buffer: true }
+        ];
+
+        it('two members of a set send the same requests after a switch in one member\'s trailing padding', function () {
+            for (const n of [1, 3, 4, 5, 6, 7]) {
+                const sent = [];
+                for (const member of [LONG, SHORT]) {
+                    defenseController.reset();
+                    defenseController.addExtendedManifest({
+                        start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
+                        streams: [
+                            { label: 'rep_low', init: [{ buffer: true }], data: member },
+                            { label: 'rep_high', init: [{ buffer: true }], data: member }
+                        ]
+                    });
+                    override.reset();
+                    playLowCycles(representationFor('rep_low'), n);
+                    const repHigh = representationFor('rep_high');
+                    override.updateDefendedStreamInfo(repHigh);
+                    const got = [];
+                    for (let r = override.getNextSegmentRequest({}, repHigh); r;
+                        r = override.getNextSegmentRequest({}, repHigh)) {
+                        got.push(JSON.stringify(r.buffer));
+                    }
+                    sent.push(got);
+                }
+                expect(sent[0], 'switch after ' + n + ' cycles').to.deep.equal(sent[1]);
+                if (n >= 3) {
+                    // Past the first burst: resumed there, not restarted from the top.
+                    expect(sent[1].length, 'switch after ' + n + ' cycles').to.be.below(8);
+                }
+            }
+        });
+
+        const CARRY_A = [
+            { index: 0 }, { index: 1 }, { index: 0, buffer: [0] },
+            { index: 5, padding: true }, { index: 2 }, { index: 1, buffer: [1] },
+            { index: 2 }, { index: 3 }, { index: 2, buffer: [2] },
+            { index: 3, buffer: [3] }
+        ];
+        const CARRY_B = [
+            { index: 0 }, { index: 0 }, { index: 0, buffer: [0] },
+            { index: 1 }, { index: 7, padding: true }, { index: 1, buffer: [1] },
+            { index: 2 }, { index: 2 }, { index: 2, buffer: [2] },
+            { index: 3, buffer: [3] }
+        ];
+
+        function carryMembersAfter(resume, prefetchBursts) {
+            const out = [];
+            for (const member of [CARRY_A, CARRY_B]) {
+                defenseController.reset();
+                defenseController.addExtendedManifest({
+                    start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
+                    streams: ['rep_low', 'rep_mid', 'rep_high'].map(label =>
+                        ({ label, init: [{ buffer: true }], data: member, prefetchBursts }))
+                });
+                override.reset();
+                const sent = [];
+                for (let r = resume(); r; r = override.getNextSegmentRequest({}, representationFor('rep_high'))) {
+                    sent.push(JSON.stringify(r.buffer));
+                }
+                out.push(sent);
+            }
+            return out;
+        }
+
+        it('two members that declare their prefetch send the same requests after a seek or a switch', function () {
+            segmentsController.getSegmentByTime.callsFake((r, time) => makeSegment(r, Math.floor(time / 4)));
+            const seek = (t) => () => {
+                const repHigh = representationFor('rep_high');
+                override.updateDefendedStreamInfo(repHigh);
+                override.getInitRequest({}, repHigh);
+                return override.getSegmentRequestForTime({}, repHigh, t);
+            };
+            const switchAfter = (n) => () => {
+                playLowCycles(representationFor('rep_low'), n);
+                const repHigh = representationFor('rep_high');
+                override.updateDefendedStreamInfo(repHigh);
+                return override.getNextSegmentRequest({}, repHigh);
+            };
+            for (const t of [0, 4, 8, 12]) {
+                const [a, b] = carryMembersAfter(seek(t), 1);
+                expect(a, 'seek to ' + t).to.deep.equal(b);
+            }
+            for (const n of [1, 3, 4, 6, 8]) {
+                const [a, b] = carryMembersAfter(switchAfter(n), 1);
+                expect(a, 'switch after ' + n + ' cycles').to.deep.equal(b);
+            }
+            // Undeclared, the walk back tells them apart: what the field is for.
+            const [a, b] = carryMembersAfter(seek(8), undefined);
+            expect(a).to.not.deep.equal(b);
+        });
+
+        const WINDOWS = [
+            { index: 0 }, { index: 1 }, { index: 2 }, { index: 3, buffer: [0, 1, 2, 3] },
+            { index: 4 }, { index: 5 }, { index: 6 }, { index: 7, buffer: [4, 5, 6, 7] }
+        ];
+
+        function addWindows() {
+            defenseController.addExtendedManifest({
+                start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
+                streams: [
+                    { label: 'rep_low', init: [{ buffer: true }], data: WINDOWS },
+                    { label: 'rep_high', init: [{ buffer: true }], data: WINDOWS }
+                ]
+            });
+        }
+
+        it('after a switch, a request for a segment already buffered resumes at the first window not buffered', function () {
+            addWindows();
+            playLowCycles(representationFor('rep_low'), 6); // window 0 buffered, window 1 under way
+            const repHigh = representationFor('rep_high');
+            override.updateDefendedStreamInfo(repHigh);
+            override.getInitRequest({}, repHigh);
+            segmentsController.getSegmentByTime.callsFake((r, time) => makeSegment(r, Math.floor(time / 4)));
+            const first = override.getSegmentRequestForTime({}, repHigh, 8); // segment 2, buffered at rep_low
+            // Window 1 from its start; segment 4 was complete at rep_low and the switch
+            // released it, so it goes out as padding.
+            expect([first.index, first.padding]).to.deep.equal([4, true]);
+            const second = override.getNextSegmentRequest({}, repHigh);
+            expect([second.index, second.padding]).to.deep.equal([5, false]);
+        });
+
+        it('a switch with the cursor on an answered buffer directive resumes at the next window', function () {
+            addWindows();
+            context._dodgeHandler = { getLastCompletedCycle: sinon.stub().returns(3) };
+            playLowCycles(representationFor('rep_low'), 4); // cursor on window 0's handover
+            const repHigh = representationFor('rep_high');
+            override.updateDefendedStreamInfo(repHigh);
+            override.getInitRequest({}, repHigh);
+            segmentsController.getSegmentByTime.callsFake((r, time) => makeSegment(r, Math.floor(time / 4)));
+            const first = override.getSegmentRequestForTime({}, repHigh, 8); // segment 2
+            expect([first.index, first.padding]).to.deep.equal([4, false]);
+            expect(context._dodgeHandler.getLastCompletedCycle.calledWith(sinon.match.any, sinon.match.any, 'rep_low')).to.be.true; // jshint ignore:line
+        });
+
+        it('requests carry their cycle position', function () {
+            addWindows();
+            const repLow = representationFor('rep_low');
+            override.updateDefendedStreamInfo(repLow);
+            override.getInitRequest({}, repLow);
+            expect([0, 1].map(() => override.getNextSegmentRequest({}, repLow).cyclePosition)).to.deep.equal([0, 1]);
+        });
+
+        it('after a seek, a request for a segment already handed over is fetched again from its window', function () {
+            addWindows();
+            playLowCycles(representationFor('rep_low'), 6);
+            const repHigh = representationFor('rep_high');
+            override.updateDefendedStreamInfo(repHigh);
+            override.getInitRequest({}, repHigh);
+            segmentsController.getSegmentByTime.callsFake((r, time) => makeSegment(r, Math.floor(time / 4)));
+            eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { seekTime: 8 });
+            const first = override.getSegmentRequestForTime({}, repHigh, 8);
+            expect([first.index, first.padding]).to.deep.equal([0, true]);
+        });
+
+        // A buffer directive per segment and one burst of prefetch declared.
+        const PER_SLOT = [
+            { index: 0 }, { index: 0, buffer: [0] }, { index: 1 }, { index: 1, buffer: [1] },
+            { index: 2 }, { index: 2, buffer: [2] }, { index: 3 }, { index: 3, buffer: [3] },
+            { index: 4 }, { index: 4, buffer: [4] }
+        ];
+        const AFTER_SEGMENT_2 = [[2, true], [2, true], [3, false], [3, false], [4, false], [4, false]];
+
+        function addThreeRungs() {
+            defenseController.addExtendedManifest({
+                start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
+                streams: ['rep_low', 'rep_mid', 'rep_high'].map(label =>
+                    ({ label, init: [{ buffer: true }], data: PER_SLOT, prefetchBursts: 1 }))
+            });
+        }
+
+        function drain(representation) {
+            const got = [];
+            for (let r = override.getNextSegmentRequest({}, representation); r;
+                r = override.getNextSegmentRequest({}, representation)) {
+                got.push([r.index, r.padding]);
+            }
+            return got;
+        }
+
+        it('a second switch before any real request resumes where the first did', function () {
+            for (const sent of [0, 1, 2]) {
+                defenseController.reset();
+                override.reset();
+                addThreeRungs();
+                playLowCycles(representationFor('rep_low'), 7); // segments 0 to 2 handed over, 3 under way
+                const repMid = representationFor('rep_mid');
+                override.updateDefendedStreamInfo(repMid);
+                override.getInitRequest({}, repMid);
+                for (let i = 0; i < sent; i++) {
+                    expect(override.getNextSegmentRequest({}, repMid).padding, 'padding sent ' + i).to.be.true; // jshint ignore:line
+                }
+                const repHigh = representationFor('rep_high');
+                override.updateDefendedStreamInfo(repHigh);
+                override.getInitRequest({}, repHigh);
+                // Segment 2's burst as padding, as the first switch sent it, then
+                // segment 3 on: neither the title from segment 0 nor segment 2 again.
+                expect(drain(repHigh), sent + ' padding cycles sent between the switches').to.deep.equal(AFTER_SEGMENT_2);
+            }
+        });
+
+        it('a switch after a seek, before any real request, resumes where the seek did', function () {
+            addThreeRungs();
+            segmentsController.getSegmentByTime.callsFake((r, time) => makeSegment(r, Math.floor(time / 4)));
+            const repMid = representationFor('rep_mid');
+            override.updateDefendedStreamInfo(repMid);
+            override.getInitRequest({}, repMid);
+            eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { seekTime: 12 });
+            const first = override.getSegmentRequestForTime({}, repMid, 12); // segment 3
+            expect([first.index, first.padding]).to.deep.equal([2, true]);
+            const repHigh = representationFor('rep_high');
+            override.updateDefendedStreamInfo(repHigh);
+            override.getInitRequest({}, repHigh);
+            expect(drain(repHigh)).to.deep.equal(AFTER_SEGMENT_2);
+        });
+
+        it('two members send the same requests after two switches with no real request between them', function () {
+            const twoSwitches = (n) => () => {
+                playLowCycles(representationFor('rep_low'), n);
+                const repMid = representationFor('rep_mid');
+                override.updateDefendedStreamInfo(repMid);
+                override.getInitRequest({}, repMid);
+                const repHigh = representationFor('rep_high');
+                override.updateDefendedStreamInfo(repHigh);
+                return override.getNextSegmentRequest({}, repHigh);
+            };
+            for (const n of [1, 3, 4, 6, 8]) {
+                const [a, b] = carryMembersAfter(twoSwitches(n), 1);
+                expect(a, 'switches after ' + n + ' cycles').to.deep.equal(b);
+            }
+        });
+
+        it('two members of a set send the same requests after two switches in one member\'s trailing padding', function () {
+            for (const n of [5, 6, 7]) {
+                const sent = [];
+                for (const member of [LONG, SHORT]) {
+                    defenseController.reset();
+                    defenseController.addExtendedManifest({
+                        start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
+                        streams: ['rep_low', 'rep_mid', 'rep_high'].map(label => ({ label, init: [{ buffer: true }], data: member }))
+                    });
+                    override.reset();
+                    playLowCycles(representationFor('rep_low'), n);
+                    override.updateDefendedStreamInfo(representationFor('rep_mid'));
+                    const repHigh = representationFor('rep_high');
+                    override.updateDefendedStreamInfo(repHigh);
+                    const got = [];
+                    for (let r = override.getNextSegmentRequest({}, repHigh); r;
+                        r = override.getNextSegmentRequest({}, repHigh)) {
+                        got.push(JSON.stringify(r.buffer));
+                    }
+                    sent.push(got);
+                }
+                expect(sent[0], 'switches after ' + n + ' cycles').to.deep.equal(sent[1]);
+                expect(sent[1].length, 'switches after ' + n + ' cycles').to.be.below(8);
+            }
         });
 
         it('starts over when the new representation has no cycle for that segment index', function () {
@@ -2402,6 +2935,92 @@ describe('DodgeDashHandlerOverride', function () {
         });
     });
 
+    describe('A finished plan at the end of the stream', function () {
+
+        beforeEach(function () {
+            defenseController.addExtendedManifest(makeManifest());
+            override.updateDefendedStreamInfo(rep);
+            override.getInitRequest({}, rep);
+            override.getInitRequest({}, rep);
+        });
+
+        it('is not finished while cycles remain', function () {
+            override.getNextSegmentRequest({}, rep);
+            expect(override.isDefendedPlanFinished(rep, 100)).to.be.false; // jshint ignore:line
+        });
+
+        it('is finished once every cycle has been requested', function () {
+            while (override.getNextSegmentRequest({}, rep)) { /* the whole plan */ }
+            expect(override.isDefendedPlanFinished(rep, 100)).to.be.true; // jshint ignore:line
+        });
+
+        it('is never finished for a stream no defense covers', function () {
+            override.updateDefendedStreamInfo(null);
+            expect(override.isDefendedPlanFinished(rep, 100)).to.be.false; // jshint ignore:line
+        });
+    });
+
+    describe('Init cycle replay at the end of the stream', function () {
+        let pc, endOverride;
+
+        beforeEach(function () {
+            pc = {
+                getTimeSinceStreamEnd: sinon.stub().returns(0),
+                getStreamEndTime: sinon.stub().returns(100),
+                getTime: sinon.stub().returns(0),
+            };
+            endOverride = DodgeDashHandlerOverride.call(
+                { context, parent: mockParent, factory: {} },
+                {
+                    adapter, eventBus, events: Events,
+                    debug: Debug(context).getInstance(),
+                    settings: Settings(context).getInstance(),
+                    urlUtils: URLUtils(context).getInstance(),
+                    segmentsController,
+                    baseURLController: objectsHelper.getDummyBaseURLController(),
+                    timelineConverter: objectsHelper.getDummyTimelineConverter(),
+                    playbackController: pc,
+                }
+            );
+            defenseController.addExtendedManifest(makeManifest());
+            endOverride.updateDefendedStreamInfo(rep);
+            endOverride.getInitRequest({}, rep);
+            endOverride.getInitRequest({}, rep);
+        });
+
+        function requestEveryCycle() {
+            while (endOverride.getNextSegmentRequest({}, rep)) { /* the whole plan */ }
+        }
+
+        it('does not replay after the plan is out and the playhead is at the end', function () {
+            requestEveryCycle();
+            pc.getTime.returns(99.999999);
+
+            expect(endOverride.restartInitCycles(rep)).to.equal(0);
+            expect(endOverride.getInitRequest({}, rep)).to.be.null; // jshint ignore:line
+        });
+
+        it('does not replay once playback is past the end either', function () {
+            pc.getTimeSinceStreamEnd.returns(0.5);
+            pc.getTime.returns(100);
+
+            expect(endOverride.restartInitCycles(rep)).to.equal(0);
+        });
+
+        it('replays for a seek back into content after the plan is out', function () {
+            requestEveryCycle();
+            pc.getTime.returns(40);
+
+            expect(endOverride.restartInitCycles(rep)).to.equal(2);
+        });
+
+        it('replays at the end while cycles remain', function () {
+            pc.getTime.returns(99.999999);
+
+            expect(endOverride.restartInitCycles(rep)).to.equal(2);
+        });
+    });
+
     // SegmentBase / byte-range content (WebM, single-file MP4)
 
     describe('SegmentBase (byte-range) content', function () {
@@ -2481,6 +3100,7 @@ describe('DodgeDashHandlerOverride', function () {
             segBaseOverride = DodgeDashHandlerOverride.call(
                 { context, parent: mockParent, factory: {} },
                 {
+                    eventBus,
                     adapter,
                     debug: Debug(context).getInstance(),
                     settings: Settings(context).getInstance(),
@@ -2674,6 +3294,7 @@ describe('DodgeDashHandlerOverride', function () {
             timelineOverride = DodgeDashHandlerOverride.call(
                 { context, parent: mockParent, factory: {} },
                 {
+                    eventBus,
                     adapter,
                     debug: Debug(context).getInstance(),
                     settings: Settings(context).getInstance(),
@@ -2875,6 +3496,7 @@ describe('DodgeDashHandlerOverride', function () {
             const segBaseOverride = DodgeDashHandlerOverride.call(
                 { context, parent: mockParent, factory: {} },
                 {
+                    eventBus,
                     adapter,
                     debug: Debug(context).getInstance(),
                     settings: Settings(context).getInstance(),
@@ -2882,7 +3504,10 @@ describe('DodgeDashHandlerOverride', function () {
                     segmentsController,
                     baseURLController: segBaseURLController,
                     timelineConverter: objectsHelper.getDummyTimelineConverter(),
-                    playbackController: { getTimeSinceStreamEnd: sinon.stub().returns(0), getStreamEndTime: sinon.stub().returns(100) },
+                    playbackController: {
+                        getTimeSinceStreamEnd: sinon.stub().returns(0),
+                        getStreamEndTime: sinon.stub().returns(100)
+                    },
                 }
             );
 
@@ -2971,6 +3596,7 @@ describe('DodgeDashHandlerOverride', function () {
             const segBaseOverride = DodgeDashHandlerOverride.call(
                 { context, parent: mockParent, factory: {} },
                 {
+                    eventBus,
                     adapter,
                     debug: Debug(context).getInstance(),
                     settings: Settings(context).getInstance(),
@@ -2978,7 +3604,10 @@ describe('DodgeDashHandlerOverride', function () {
                     segmentsController: segBaseSegCtrl,
                     baseURLController: segBaseURLController,
                     timelineConverter: objectsHelper.getDummyTimelineConverter(),
-                    playbackController: { getTimeSinceStreamEnd: sinon.stub().returns(0), getStreamEndTime: sinon.stub().returns(100) },
+                    playbackController: {
+                        getTimeSinceStreamEnd: sinon.stub().returns(0),
+                        getStreamEndTime: sinon.stub().returns(100)
+                    },
                 }
             );
 
@@ -3160,6 +3789,7 @@ describe('DodgeDashHandlerOverride', function () {
             const kOverride = DodgeDashHandlerOverride.call(
                 { context, parent: mockParent, factory: {} },
                 {
+                    eventBus,
                     adapter,
                     debug: Debug(context).getInstance(),
                     settings: Settings(context).getInstance(),

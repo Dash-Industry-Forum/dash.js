@@ -16,6 +16,10 @@ class ThroughputControllerMock {
         return this.averageThroughput;
     }
 
+    getAverageLatency() {
+        return 0;
+    }
+
     getArithmeticMean(values) {
         if (!values || values.length === 0) {
             return 0;

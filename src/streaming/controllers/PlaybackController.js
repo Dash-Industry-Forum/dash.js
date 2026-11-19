@@ -636,9 +636,13 @@ function PlaybackController() {
         if (e.streamId !== streamController.getActiveStreamInfo().id) {
             return;
         }
-
+        
+        if (e.isPlayheadStateChanged === false) {
+            return;
+        }
+        const playheadState = e.playheadState !== undefined ? e.playheadState : e.state;
         const wasStall = playbackStalled;
-        playbackStalled = e.state === MetricsConstants.BUFFER_EMPTY;
+        playbackStalled = playheadState === MetricsConstants.BUFFER_EMPTY;
 
         if (wasStall && !playbackStalled && playbackEnded > 0) {
             playbackEnded += (Date.now() / 1000) - playbackStalledTime;
@@ -646,7 +650,7 @@ function PlaybackController() {
         playbackStalledTime = playbackStalled ? Date.now() / 1000 : 0;
 
         if (settings.get().streaming.buffer.setStallState) {
-            videoModel.setStallState(e.mediaType, e.state === MetricsConstants.BUFFER_EMPTY);
+            videoModel.setStallState(e.mediaType, playheadState === MetricsConstants.BUFFER_EMPTY);
         }
     }
 

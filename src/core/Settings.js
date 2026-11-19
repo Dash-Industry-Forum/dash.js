@@ -562,8 +562,10 @@ import SwitchRequest from '../streaming/rules/SwitchRequest.js';
  * Name of the query parameter appended to segment URLs. It carries a cache-busting
  * value, and is extended to normalize the wire size of each request.
  * @property {number} [paddingLengthBase=1024]
- * Base target HTTP/1.1 wire size in bytes (URL + request headers) for Dodge requests.
- * This is the only request-side normalization Dodge performs, so a value of 0 disables
+ * Base target HTTP/1.1 wire size in bytes (URL + request headers) for the requests of a
+ * defended source, and for a manifest request when strictMode is 'manifest' or 'max'.
+ * A plain MPD and its segments are never padded, so a cache keyed on the URL still serves.
+ * them. This is the only request normalization Dodge performs, so a value of 0 disables
  * it entirely. A value smaller than the largest request leaves that request unpadded,
  * which leaks its real size, so err high.
  * @property {number} [paddingLengthRandom=32]
@@ -582,8 +584,8 @@ import SwitchRequest from '../streaming/rules/SwitchRequest.js';
  *
  * 'representation': block undefended representations when an extended manifest is active (default)
  * 'manifest': block undefended representations and refuse to play vanilla MPDs
- * 'max': as 'manifest', and additionally reject manifests containing features Dodge
- * cannot shape, such as thumbnail tracks, non-fragmented text and XLink
+ * 'max': as 'manifest', and additionally reject manifests containing features
+ * Dodge cannot shape, such as thumbnail tracks, non-fragmented text, and XLink
  * false: fall back to normal dash.js behavior on a per-representation basis
  *
  * Any other value is rejected and treated as 'max', with a warning, so that a typo

@@ -2,6 +2,7 @@ import SourceBufferSink from '../../../../src/streaming/SourceBufferSink.js';
 import FactoryMaker from '../../../../src/core/FactoryMaker.js';
 import Errors from '../../../../src/core/errors/Errors.js';
 
+import Settings from '../../../../src/core/Settings.js';
 import TextSourceBufferMock from '../../mocks/TextSourceBufferMock.js';
 import TextControllerMock from '../../mocks/TextControllerMock.js';
 import MediaSourceBufferMock from '../../mocks/MediaSourceBufferMock.js';
@@ -176,6 +177,51 @@ describe('SourceBufferSink', function () {
             expect(ranges.end(1)).to.equal(9);
             expect(ranges.start(2)).to.equal(9);
             expect(ranges.end(2)).to.equal(11);
+        });
+    });
+
+    describe('Method getTotalBufferedTime, read by the Dodge mock buffer', function () {
+        let buffer;
+        const settings = Settings(context).getInstance();
+
+        beforeEach(function (done) {
+            sink.initializeForFirstUse({ codec: 'video/webm; codecs="vp8, vorbis"', streamInfo })
+                .then(() => {
+                    buffer = mediaSource.buffers[0];
+                    done();
+                })
+                .catch(done);
+        });
+
+        afterEach(function () {
+            settings.reset();
+        });
+
+        it('sums disjoint ranges', function () {
+            buffer.addRange({ start: 0, end: 10 });
+            buffer.addRange({ start: 14, end: 20 });
+            expect(sink.getTotalBufferedTime()).to.be.closeTo(16, 1e-9);
+        });
+
+        it('counts a gap the gap controller will jump as buffered', function () {
+            buffer.addRange({ start: 0, end: 10 });
+            buffer.addRange({ start: 10.12, end: 20 });
+            expect(sink.getTotalBufferedTime()).to.be.closeTo(20, 1e-9);
+        });
+
+        it('counts a gap at smallGapLimit as buffered and a wider one as missing', function () {
+            settings.update({ streaming: { gaps: { smallGapLimit: 1 } } });
+            buffer.addRange({ start: 0, end: 10 });
+            buffer.addRange({ start: 11, end: 20 });
+            buffer.addRange({ start: 21.5, end: 30 });
+            expect(sink.getTotalBufferedTime()).to.be.closeTo(28.5, 1e-9);
+        });
+
+        it('counts every gap as missing when gap jumping is off', function () {
+            settings.update({ streaming: { gaps: { jumpGaps: false } } });
+            buffer.addRange({ start: 0, end: 10 });
+            buffer.addRange({ start: 10.12, end: 20 });
+            expect(sink.getTotalBufferedTime()).to.be.closeTo(19.88, 1e-9);
         });
     });
 

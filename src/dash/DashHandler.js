@@ -461,18 +461,23 @@ function DashHandler(config) {
     function updateDefendedStreamInfo() { return false; }
     function getIsDefended() { return false; }
     function getIsTrailing() { return false; }
+    function hasUnrequestedCycles() { return false; }
     function getRemainingInitCycles() { return -1; }
     function restartInitCycles() { return -1; }
+    function isDefendedPlanFinished() { return false; }
+
     instance = {
         getCurrentIndex,
         getInitRequest,
         getIsDefended,
         getIsTrailing,
+        hasUnrequestedCycles,
         getLastSegment,
         getNextSegmentRequest,
         getNextSegmentRequestIdempotent,
         getRemainingInitCycles,
         restartInitCycles,
+        isDefendedPlanFinished,
         getSegmentRequestForTime,
         getStreamId,
         getStreamInfo,

@@ -9,6 +9,7 @@ import StreamMock from '../../mocks/StreamMock.js';
 import URIFragmentModelMock from '../../mocks/URIFragmentModelMock.js';
 import AdapterMock from '../../mocks/AdapterMock.js';
 import ServiceDescriptionController from '../../../../src/dash/controllers/ServiceDescriptionController.js';
+import MetricsConstants from '../../../../src/streaming/constants/MetricsConstants.js';
 
 import {expect} from 'chai';
 const context = {};
@@ -280,6 +281,35 @@ describe('PlaybackController', function () {
             it('should return video ended ', function () {
                 videoModelMock.ended = true;
                 expect(playbackController.getEnded()).to.equal(videoModelMock.ended);
+            });
+        });
+
+        // A buffer controller may report the playhead's stall apart from the buffer state ABR reads
+        // (a defended stream does: the stall from what is buffered ahead of the real playhead,
+        // ABR's state from the level the scheduler reads).
+        describe('the playhead stall', function () {
+            let streamId;
+
+            beforeEach(function () {
+                videoModelMock.setStallState = sinon.spy();
+                streamId = streamControllerMock.getActiveStreamInfo().id;
+            });
+
+            it('stalls the playhead on the playhead state, not the buffer state', function () {
+                eventBus.trigger(Events.BUFFER_LEVEL_STATE_CHANGED, { state: MetricsConstants.BUFFER_LOADED, playheadState: MetricsConstants.BUFFER_EMPTY, isPlayheadStateChanged: true }, { streamId, mediaType: 'video' });
+                expect(videoModelMock.setStallState.calledOnceWith('video', true)).to.be.true;
+                expect(playbackController.getPlaybackStalled()).to.be.true;
+            });
+
+            it('leaves the stall alone when only the buffer state changed', function () {
+                eventBus.trigger(Events.BUFFER_LEVEL_STATE_CHANGED, { state: MetricsConstants.BUFFER_EMPTY, playheadState: MetricsConstants.BUFFER_LOADED, isPlayheadStateChanged: false }, { streamId, mediaType: 'video' });
+                expect(videoModelMock.setStallState.called).to.be.false;
+                expect(playbackController.getPlaybackStalled()).to.be.false;
+            });
+
+            it('follows the buffer state where no playhead state is given', function () {
+                eventBus.trigger(Events.BUFFER_LEVEL_STATE_CHANGED, { state: MetricsConstants.BUFFER_EMPTY }, { streamId, mediaType: 'video' });
+                expect(videoModelMock.setStallState.calledOnceWith('video', true)).to.be.true;
             });
         });
 

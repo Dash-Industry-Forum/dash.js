@@ -65,6 +65,7 @@ function BufferController(config) {
         logger,
         isBufferingCompleted,
         bufferLevel,
+        stallLevel,
         mockBuffer,
         criticalBufferLevel,
         mediaSource,
@@ -75,6 +76,7 @@ function BufferController(config) {
         isPrebuffering,
         dischargeFragments,
         bufferState,
+        playheadState,
         appendedBytesInfo,
         wallclockTicked,
         isPruningInProgress,
@@ -386,10 +388,35 @@ function BufferController(config) {
             return;
         }
 
-        instance.updateBufferLevel();
-
         isQuotaExceeded = false;
         appendedBytesInfo = e.chunk;
+
+        // Dodge: correct the mock buffer for this segment's real duration before
+        // the level is first reported, so nothing reads the uncorrected value.
+        if (appendedBytesInfo && appendedBytesInfo.endFragment) {
+            // Compute actual buffer increment from trace and notify Dodge mock buffer.
+            if (e.trace && e.request && e.request.buffer && !e.request.trail &&
+                    appendedBytesInfo.segmentType === HTTPRequest.MEDIA_SEGMENT_TYPE) {
+                const desiredDuration = appendedBytesInfo.representation.segmentDuration;
+                let actualDuration = 0;
+                if (e.trace.length >= 2) {
+                    let idx = 1;
+                    while (idx < e.trace.length) {
+                        const d = e.trace[idx] - e.trace[idx - 1];
+                        if (d > 0.0 && (isNaN(desiredDuration) || d < 2.0 * desiredDuration)) {
+                            actualDuration = d;
+                            break;
+                        }
+                        idx++;
+                    }
+                }
+                if (actualDuration > 0) {
+                    instance.onBufferCycleLoaded({ representation: appendedBytesInfo.representation, actualDuration });
+                }
+            }
+        }
+
+        instance.updateBufferLevel();
 
         if (!appendedBytesInfo || !appendedBytesInfo.endFragment) {
             return;
@@ -405,27 +432,6 @@ function BufferController(config) {
             _showBufferRanges(ranges);
             _onPlaybackProgression();
             _adjustSeekTarget();
-        }
-
-        // Compute actual buffer increment from trace and notify Dodge mock buffer.
-        if (e.trace && e.request && e.request.buffer && !e.request.trail &&
-                appendedBytesInfo.segmentType === HTTPRequest.MEDIA_SEGMENT_TYPE) {
-            const desiredDuration = appendedBytesInfo.representation.segmentDuration;
-            let actualDuration = 0;
-            if (e.trace.length >= 2) {
-                let idx = 1;
-                while (idx < e.trace.length) {
-                    const d = e.trace[idx] - e.trace[idx - 1];
-                    if (d > 0.0 && (isNaN(desiredDuration) || d < 2.0 * desiredDuration)) {
-                        actualDuration = d;
-                        break;
-                    }
-                    idx++;
-                }
-            }
-            if (actualDuration > 0) {
-                instance.onBufferCycleLoaded({ representation: appendedBytesInfo.representation, actualDuration });
-            }
         }
 
         let suppressAppendedEvent = false;
@@ -920,10 +926,42 @@ function BufferController(config) {
                 referenceTime = !isNaN(seekTarget) ? seekTarget : 0;
             }
             const tolerance = settings.get().streaming.gaps.jumpGaps && !isNaN(settings.get().streaming.gaps.smallGapLimit) ? settings.get().streaming.gaps.smallGapLimit : NaN;
-            bufferLevel = Math.max(Math.max(_getBufferLength(referenceTime, tolerance), 0) + (mockBuffer || 0), 0);
+            // bufferedAheadInSeconds: real buffered seconds from the playhead (bridging holes <= smallGapLimit) plus
+            // Dodge's mock buffer.
+            const realAheadInSeconds = Math.max(_getBufferLength(referenceTime, tolerance), 0);
+            const bufferedAheadInSeconds = realAheadInSeconds + (mockBuffer || 0);
+            // The level the scheduler and ABR read. _getPlayheadLag() is 0 in vanilla dash.js; for a defended stream
+            // it is (playhead clock - real playhead), i.e. the level is measured against the clock.
+            bufferLevel = Math.max(bufferedAheadInSeconds - instance._getPlayheadLag(), 0);
+            // Whether the stream stalls is decided from what is buffered ahead of the real playhead: the level is
+            // measured against a playhead that can run ahead of the real one (the playhead lag), and a stall decided
+            // from it would hold a real playhead with media still buffered ahead of it.
+            stallLevel = Math.max(realAheadInSeconds + instance._getMockBufferForStalls(mockBuffer || 0), 0);
             _triggerEvent(Events.BUFFER_LEVEL_UPDATED, { mediaType: type, bufferLevel: bufferLevel });
             checkIfSufficientBuffer();
         }
+    }
+
+    /**
+     * The part of the mock buffer that counts toward the stall level. Exposed in the
+     * instance object so it can be overridden by DodgeBufferControllerOverride, which
+     * counts it only in a defended stream's trailing phase.
+     * @param {number} mockBufferInSeconds
+     * @return {number}
+     */
+    function _getMockBufferForStalls(mockBufferInSeconds) {
+        return mockBufferInSeconds;
+    }
+
+    /**
+     * How far ahead of the real playhead runs the playhead the level is measured
+     * against, in seconds. Exposed in the instance object so it can be overridden
+     * by DodgeBufferControllerOverride, which measures a defended stream's level
+     * against the playhead a player without holes would have.
+     * @return {number}
+     */
+    function _getPlayheadLag() {
+        return 0;
     }
 
     function _checkIfBufferingCompleted() {
@@ -944,26 +982,68 @@ function BufferController(config) {
 
         //Set stall threshold based on player mode
         const stallThreshold = playbackController.getLowLatencyModeEnabled() ? settings.get().streaming.buffer.lowLatencyStallThreshold : settings.get().streaming.buffer.stallThreshold;
-
-        if ((bufferLevel <= stallThreshold) && !isBufferingCompleted) {
-            _notifyBufferStateChanged(MetricsConstants.BUFFER_EMPTY);
-        } else if (isBufferingCompleted || bufferLevel > stallThreshold) {
-            _notifyBufferStateChanged(MetricsConstants.BUFFER_LOADED);
-        }
+        
+        const state = _getBufferStateFor(instance._getLevelForBufferState(stallLevel, bufferLevel), stallThreshold);
+        _notifyBufferStateChanged(state,
+            _getBufferStateFor(stallLevel, instance._getPlayheadStallThreshold(stallThreshold)));
     }
 
-    function _notifyBufferStateChanged(state) {
-        if (bufferState === state ||
-            (state === MetricsConstants.BUFFER_EMPTY && playbackController.getTime() === 0) || // Don't trigger BUFFER_EMPTY if it's initial loading
-            (type === Constants.TEXT && !textController.isTextEnabled())) {
+    function _getBufferStateFor(levelInSeconds, stallThreshold) {
+        return levelInSeconds <= stallThreshold && !isBufferingCompleted
+            ? MetricsConstants.BUFFER_EMPTY
+            : MetricsConstants.BUFFER_LOADED;
+    }
+
+    /**
+     * The level ABR's buffer state, and with it BUFFER_EMPTY and BUFFER_LOADED, is decided
+     * from; the playhead's stall is decided from the stall level. Exposed in the instance
+     * object so it can be overridden by DodgeBufferControllerOverride, which gives a
+     * defended stream's the level the scheduler reads.
+     * @param {number} stallLevelInSeconds - what is buffered ahead of the real playhead
+     * @return {number}
+     */
+    function _getLevelForBufferState(stallLevelInSeconds) {
+        return stallLevelInSeconds;
+    }
+
+    /**
+     * The level at which the playhead stalls, from what is buffered ahead of it. Exposed in
+     * the instance object so it can be overridden by DodgeBufferControllerOverride, which
+     * stalls a defended stream's playhead earlier.
+     * @param {number} stallThreshold - dash.js's stall threshold
+     * @return {number}
+     */
+    function _getPlayheadStallThreshold(stallThreshold) {
+        return stallThreshold;
+    }
+
+    function _notifyBufferStateChanged(state, stall = state) {
+        const isMuted = (s) =>
+            // Don't trigger BUFFER_EMPTY if it's initial loading
+            (s === MetricsConstants.BUFFER_EMPTY && playbackController.getTime() === 0) ||
+            (type === Constants.TEXT && !textController.isTextEnabled());
+        const isStateChanged = bufferState !== state && !isMuted(state);
+        const isPlayheadStateChanged = playheadState !== stall && !isMuted(stall);
+        if (!isStateChanged && !isPlayheadStateChanged) {
             return;
         }
+        if (isStateChanged) {
+            bufferState = state;
+        }
+        if (isPlayheadStateChanged) {
+            playheadState = stall;
+        }
 
-        bufferState = state;
-
-        _triggerEvent(Events.BUFFER_LEVEL_STATE_CHANGED, { state: state });
-        _triggerEvent(state === MetricsConstants.BUFFER_LOADED ? Events.BUFFER_LOADED : Events.BUFFER_EMPTY);
-        logger.debug(state === MetricsConstants.BUFFER_LOADED ? 'Got enough buffer to start' : 'Waiting for more buffer before starting playback');
+        _triggerEvent(Events.BUFFER_LEVEL_STATE_CHANGED, {
+            state: bufferState,
+            playheadState,
+            isStateChanged,
+            isPlayheadStateChanged
+        });
+        if (isStateChanged) {
+            _triggerEvent(state === MetricsConstants.BUFFER_LOADED ? Events.BUFFER_LOADED : Events.BUFFER_EMPTY);
+            logger.debug(state === MetricsConstants.BUFFER_LOADED ? 'Got enough buffer to start' : 'Waiting for more buffer before starting playback');
+        }
     }
 
     /* prune buffer on our own in background to avoid browsers pruning buffer silently */
@@ -1287,6 +1367,7 @@ function BufferController(config) {
     function resetInitialSettings(errored, keepBuffers) {
         criticalBufferLevel = Number.POSITIVE_INFINITY;
         bufferState = undefined;
+        playheadState = undefined;
         maximumIndex = Number.POSITIVE_INFINITY;
         maxAppendedIndex = 0;
         appendedBytesInfo = null;
@@ -1294,6 +1375,7 @@ function BufferController(config) {
         isPruningInProgress = false;
         isQuotaExceeded = false;
         bufferLevel = 0;
+        stallLevel = 0;
         mockBuffer = 0;
         wallclockTicked = 0;
         pendingPruningRanges = [];
@@ -1342,6 +1424,8 @@ function BufferController(config) {
     // functions that hasOwnProperty on parent, so these must be present here.
     function onPaddingLoaded() { }
     function onBufferCycleLoaded() { }
+    function isTrailingPhaseOpen() { return false; }
+    function appendUpgrade() { return Promise.resolve(false); }
 
     /**
      * Public wrapper around _appendToBuffer for use by Dodge overrides.
@@ -1362,6 +1446,10 @@ function BufferController(config) {
     }
 
     instance = {
+        _getLevelForBufferState,
+        _getMockBufferForStalls,
+        _getPlayheadLag,
+        _getPlayheadStallThreshold,
         _onInitFragmentLoaded,
         _onMediaFragmentLoaded,
         appendInitSegmentFromCache,
@@ -1395,6 +1483,8 @@ function BufferController(config) {
         pruneBuffer,
         onBufferCycleLoaded,
         onPaddingLoaded,
+        isTrailingPhaseOpen,
+        appendUpgrade,
         reset,
         updateBufferLevel,
         segmentRequestingCompleted,

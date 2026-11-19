@@ -737,6 +737,12 @@ function AbrController() {
             let newRepresentation = switchRequest.representation;
             _addSwitchHistoryEntry(currentRepresentation, newRepresentation);
             if (newRepresentation.id !== currentRepresentation.id && (abandonmentStateDict[streamId][type].state === MetricsConstants.ALLOW_LOAD || newRepresentation.absoluteIndex < currentRepresentation.absoluteIndex)) {
+                // Dodge hook: may replace ABR's choice with a lower representation, or with the current one
+                // (no switch). Without a DodgeHandler (vanilla playback) it returns ABR's choice unchanged.
+                newRepresentation = _applySwitchGuard(streamId, type, currentRepresentation, newRepresentation);
+                if (newRepresentation.id === currentRepresentation.id) {
+                    return false;
+                }
                 _changeQuality(type, currentRepresentation, newRepresentation, switchRequest.reason);
                 return true;
             }
@@ -746,6 +752,47 @@ function AbrController() {
             logger.error(e);
             return false;
         }
+    }
+
+    /**
+     * Dodge: a defended stream that resumes several bursts back on a switch
+     * switches up only once its buffer covers the refetch (DodgeHandler.shouldHoldSwitch).
+     * The representation to switch to is `to` itself, else the highest one
+     * between `from` and `to` whose switch the buffer covers, else `from`.
+     * @param {string} streamId
+     * @param {string} type
+     * @param {object} from
+     * @param {object} to
+     * @return {object}
+     * @private
+     */
+    function _applySwitchGuard(streamId, type, from, to) {
+        const dodgeHandler = context._dodgeHandler;
+        if (!dodgeHandler) {
+            return to;
+        }
+        // What ABR itself reads: the buffer level (Dodge's clock-based level
+        // for defended streams), the safe throughput (kbit/s) and the mean
+        // request latency (ms).
+        const abrInputs = {
+            bufferLevel: dashMetrics.getCurrentBufferLevel(type),
+            throughputInKbit: throughputController.getSafeAverageThroughput(type),
+            latencyInMs: throughputController.getAverageLatency(type)
+        };
+        // Candidates: ABR's choice first, then every representation strictly
+        // between current and choice, highest first.
+        const representationsBetween = getPossibleVoRepresentationsFilteredBySettings(to.mediaInfo, true)
+            .filter((r) => r.bandwidth > from.bandwidth && r.bandwidth < to.bandwidth)
+            .sort((a, b) => b.bandwidth - a.bandwidth);
+        // Take the first candidate the guard does not hold. Switches down are
+        // held only once the defended stream has released every segment (end-of-
+        // content hold); otherwise, only switches up are ever lowered or held.
+        for (const candidate of [to].concat(representationsBetween)) {
+            if (!dodgeHandler.shouldHoldSwitch(streamId, type, from, candidate, abrInputs)) {
+                return candidate;
+            }
+        }
+        return from;
     }
 
     /**

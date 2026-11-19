@@ -291,6 +291,12 @@ function SourceBufferSink(config) {
         }
     }
 
+    /**
+     * Seconds buffered, counting a gap the gap controller will jump as
+     * buffered. Dodge's mock buffer reads a segment's actual duration as the
+     * growth of this total, and a switch between encodes that do not share
+     * frame boundaries leaves a hole of a frame or so at the seam.
+     */
     function getTotalBufferedTime() {
         try {
             const ranges = getAllBufferRanges();
@@ -298,8 +304,19 @@ function SourceBufferSink(config) {
             if (!ranges) {
                 return totalBufferedTime;
             }
+            // Gaps between ranges up to smallGapLimit (the ones the gap controller jumps) count as buffered,
+            // so a quality change's small hole does not read as a short segment in the mock buffer's duration
+            // correction.
+            const gaps = settings.get().streaming.gaps;
+            const jumpableGapInSeconds = gaps.jumpGaps ? gaps.smallGapLimit : -1;
             for (let i = 0, ln = ranges.length; i < ln; i++) {
                 totalBufferedTime += ranges.end(i) - ranges.start(i);
+                if (i > 0) {
+                    const gapInSeconds = ranges.start(i) - ranges.end(i - 1);
+                    if (gapInSeconds <= jumpableGapInSeconds) {
+                        totalBufferedTime += gapInSeconds;
+                    }
+                }
             }
             return totalBufferedTime;
         } catch (e) {
@@ -316,7 +333,12 @@ function SourceBufferSink(config) {
                 });
                 return;
             }
-            appendQueue.push({data: chunk, traceIndex: measurementTrace.length - 1, promise: {resolve, reject}, request});
+            appendQueue.push({
+                data: chunk,
+                traceIndex: measurementTrace.length - 1,
+                promise: {resolve, reject},
+                request
+            });
             _waitForUpdateEnd(_appendNextInQueue.bind(this));
         });
     }
@@ -397,7 +419,11 @@ function SourceBufferSink(config) {
                 if (nextChunk && nextChunk.data && nextChunk.data.segmentType && nextChunk.data.segmentType !== HTTPRequest.INIT_SEGMENT_TYPE) {
                     delete nextChunk.data.bytes;
                 }
-                nextChunk.promise.resolve({chunk: nextChunk.data, trace: measurementTrace.slice(nextChunk.traceIndex), request: nextChunk.request});
+                nextChunk.promise.resolve({
+                    chunk: nextChunk.data,
+                    trace: measurementTrace.slice(nextChunk.traceIndex),
+                    request: nextChunk.request
+                });
             };
 
             try {

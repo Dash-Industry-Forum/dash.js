@@ -383,6 +383,8 @@ describe('DodgeFetchLoaderOverride', function () {
         Debug(context).getInstance();
         settings = Settings(context).getInstance();
         settings.update({ dodge: { paddingLengthBase: 0, paddingLengthRandom: 0, queryParam: 'padding' } });
+        // A defended source: DodgeHandler pads every request.
+        context._dodgeHandler = { shouldPadRequest: () => true };
     });
 
     afterEach(function () {
@@ -436,6 +438,7 @@ describe('Loader overrides read the injected Settings', function () {
         contextSettings.update({ dodge: { paddingLengthBase: 0, paddingLengthRandom: 0, queryParam: 'padding' } });
         playerSettings = Settings(createDodgeContext()).getInstance();
         playerSettings.update({ dodge: { paddingLengthBase: 900, paddingLengthRandom: 0, queryParam: 'padding' } });
+        context._dodgeHandler = { shouldPadRequest: () => true };
     });
 
     afterEach(function () {
@@ -459,6 +462,57 @@ describe('Loader overrides read the injected Settings', function () {
     });
 });
 
+describe('Loader overrides pad only the requests the DodgeHandler selects', function () {
+    let context, settings;
+
+    beforeEach(function () {
+        context = createDodgeContext();
+        Debug(context).getInstance();
+        settings = Settings(context).getInstance();
+        settings.update({ dodge: { paddingLengthBase: 1000, paddingLengthRandom: 0, queryParam: 'padding' } });
+    });
+
+    afterEach(function () {
+        releaseDodgeContexts();
+    });
+
+    [['DodgeXHRLoaderOverride', DodgeXHRLoaderOverride], ['DodgeFetchLoaderOverride', DodgeFetchLoaderOverride]].forEach(([name, Override]) => {
+        it(name + ' leaves a request the DodgeHandler does not select as it is (a plain source)', function () {
+            context._dodgeHandler = { shouldPadRequest: () => false };
+            const parentLoad = sinon.stub();
+            const override = Override.call({ context, parent: { load: parentLoad }, factory: {} });
+            const req = { url: 'https://example.com/seg.m4s', headers: {} };
+
+            override.load(req, {});
+
+            expect(req.url).to.equal('https://example.com/seg.m4s');
+            expect(parentLoad.calledOnceWith(req)).to.be.true;
+        });
+
+        it(name + ' asks about the request HTTPLoader handed over', function () {
+            const fragmentRequest = { type: 'MediaSegment' };
+            context._dodgeHandler = { shouldPadRequest: sinon.stub().returns(true) };
+            const override = Override.call({ context, parent: { load: sinon.stub() }, factory: {} });
+            const req = { url: 'https://example.com/seg.m4s', headers: {}, customData: { request: fragmentRequest } };
+
+            override.load(req, {});
+
+            expect(context._dodgeHandler.shouldPadRequest.calledOnceWith(fragmentRequest)).to.be.true;
+            expect(req.url.length).to.equal(1000);
+        });
+
+        it(name + ' with no DodgeHandler leaves the request as it is', function () {
+            context._dodgeHandler = null;
+            const override = Override.call({ context, parent: { load: sinon.stub() }, factory: {} });
+            const req = { url: 'https://example.com/seg.m4s', headers: {} };
+
+            override.load(req, {});
+
+            expect(req.url).to.equal('https://example.com/seg.m4s');
+        });
+    });
+});
+
 describe('DodgeXHRLoaderOverride', function () {
     let context, settings;
 
@@ -467,6 +521,8 @@ describe('DodgeXHRLoaderOverride', function () {
         Debug(context).getInstance();
         settings = Settings(context).getInstance();
         settings.update({ dodge: { paddingLengthBase: 0, paddingLengthRandom: 0, queryParam: 'padding' } });
+        // A defended source: the DodgeHandler pads every request (R8.9).
+        context._dodgeHandler = { shouldPadRequest: () => true };
     });
 
     afterEach(function () {

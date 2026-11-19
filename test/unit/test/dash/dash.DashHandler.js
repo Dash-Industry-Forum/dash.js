@@ -130,6 +130,18 @@ describe('DashHandler', function () {
         expect(mediaSegment).to.be.null; // jshint ignore:line
     });
 
+    // FactoryMaker.merge installs an override method only where the parent
+    // owns one of that name, so every handler method Dodge adds needs a stub here.
+    describe('Dodge override stubs', () => {
+        it('hasUnrequestedCycles() is present and false', () => {
+            expect(dashHandler.hasUnrequestedCycles()).to.be.false;
+        });
+
+        it('isDefendedPlanFinished() is present and false', () => {
+            expect(dashHandler.isDefendedPlanFinished()).to.be.false;
+        });
+    });
+
     describe('getNextSegmentRequest', () => {
         let segRequestStub;
 

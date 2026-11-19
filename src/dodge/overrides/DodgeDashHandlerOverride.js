@@ -29,13 +29,16 @@
  *  POSSIBILITY OF SUCH DAMAGE.
  */
 
-import DefenseRegistry, { getCycleIndexBySegmentIndex } from '../DefenseRegistry.js';
+import DefenseRegistry, {
+    getResumeCycleIndex, getIncompleteFloor, getReleasedFloor, getBurstOrdinal, getBurstStart
+} from '../DefenseRegistry.js';
 import DashConstants from '../../dash/constants/DashConstants.js';
 import DodgeConstants from '../constants/DodgeConstants.js';
 import { createStrictModeReader } from '../utils/StrictMode.js';
 import { processUriTemplate } from '../../dash/utils/SegmentsUtils.js';
 import FragmentRequest from '../../streaming/vo/FragmentRequest.js';
 import {HTTPRequest} from '../../streaming/vo/metrics/HTTPRequest.js';
+import MediaPlayerEvents from '../../streaming/MediaPlayerEvents.js';
 
 /**
  * Dodge override, replaces DashHandler's request generation logic to use
@@ -77,12 +80,26 @@ function DodgeDashHandlerOverride(config) {
         timelineSegments,
         mediaHasFinished,
         lastResolvedLabel,
-        reportedLabels;
+        reportedLabels,
+        // Resume state: segment index below which segments are already in the buffer; their cycles go out as padding
+        // (demoted).
+        resumeFloor,
+        // For progressive defended streams only: segment to resume at once the batch holding its cycles arrives.
+        pendingResume,
+        // {from, need, burst} of the last resume, so a switch right after a resume cannot resume earlier.
+        switchFloors;
 
     function setup() {
         logger = debug.getLogger({ __dashjs_factory_name: 'DodgeDashHandlerOverride' });
         getStrictMode = createStrictModeReader(settings, logger);
         _resetState();
+        eventBus.on(MediaPlayerEvents.PLAYBACK_SEEKING, _onPlaybackSeeking);
+    }
+
+    // A seek may land outside what is buffered, so what was buffered before
+    // it no longer says what the player has.
+    function _onPlaybackSeeking() {
+        switchFloors = null;
     }
 
     function _resetState() {
@@ -94,6 +111,9 @@ function DodgeDashHandlerOverride(config) {
         mediaHasFinished = false;
         lastResolvedLabel = null;
         reportedLabels = new Set();
+        resumeFloor = -Infinity;
+        pendingResume = null;
+        switchFloors = null;
     }
 
     // Every mode other than NONE enforces per-representation defense
@@ -188,7 +208,8 @@ function DodgeDashHandlerOverride(config) {
             return null;
         }
 
-        const request = _generateInitRequest(mediaInfo, effectiveRep, representation.mediaInfo.type, cycle.range, cycle.padding);
+        const request = _generateInitRequest(mediaInfo, effectiveRep, representation.mediaInfo.type, cycle.range,
+            cycle.padding);
         if (!request) {
             // URL resolution failed: stall without advancing lastInitIndex, so
             // the scheduler retries this same init cycle. Advancing here would
@@ -229,8 +250,16 @@ function DodgeDashHandlerOverride(config) {
         if (padding) {
             request.padding = true;
         }
-        request.availabilityStartTime = timelineConverter.calcAvailabilityStartTimeFromPresentationTime(presentationStartTime, representation, isDynamicManifest);
-        request.availabilityEndTime = timelineConverter.calcAvailabilityEndTimeFromPresentationTime(presentationStartTime + period.duration, representation, isDynamicManifest);
+        request.availabilityStartTime = timelineConverter.calcAvailabilityStartTimeFromPresentationTime(
+            presentationStartTime,
+            representation,
+            isDynamicManifest
+        );
+        request.availabilityEndTime = timelineConverter.calcAvailabilityEndTimeFromPresentationTime(
+            presentationStartTime + period.duration,
+            representation,
+            isDynamicManifest
+        );
         request.representation = representation;
 
         if (_setRequestUrlWithCacheBuster(request, initUrl, representation)) {
@@ -310,6 +339,24 @@ function DodgeDashHandlerOverride(config) {
      */
     function _isTrailingCycle(position) {
         return !defendedStreamInfo['progressive'] && position > defendedStreamInfo['maxNoPad'];
+    }
+
+    /**
+     * Whether a defended stream has gone out in full, so that a request
+     * finding no cycle means the stream is finished rather than stuck in a gap.
+     *
+     * @param {Object} representation
+     * @param {number} bufferingTime
+     * @returns {boolean}
+     */
+    function isDefendedPlanFinished(representation, bufferingTime) {
+        return !!defendedStreamInfo && isLastSegmentRequested(representation, bufferingTime);
+    }
+
+    /** Every cycle of a finalized stream has been requested: the stream is done. */
+    function _allCyclesRequested() {
+        return !!defendedStreamInfo && !defendedStreamInfo['progressive'] &&
+            lastCycleIndex >= defendedStreamInfo['data'].length - 1;
     }
 
     /**
@@ -456,16 +503,21 @@ function DodgeDashHandlerOverride(config) {
             return _parentGetSegmentRequestForTime.call(parent, mediaInfo, representation, time);
         }
 
-        // If we are trailing and a spurious seek occurs (it shouldn't),
-        // ignore it. But if the user seeks to at least one segment before
-        // the end of the stream, allow it.
-        if (playbackController.getTimeSinceStreamEnd() > 0 && playbackController.getStreamEndTime(representation.mediaInfo.streamInfo) - time < representation.segmentDuration) {
+        // A seek to within one segment of the stream end is the end of the
+        // stream, not a request for content: dash.js jumps the gap between the
+        // actual media end and the declared duration once buffering completes,
+        // and PlaybackController seeks to the declared end on PLAYBACK_ENDED.
+        // Route it to getNextSegmentRequest, which serves the next trailing
+        // cycle while any remain and null once every cycle has gone out.
+        if ((playbackController.getTimeSinceStreamEnd() > 0 || _allCyclesRequested()) &&
+                playbackController.getStreamEndTime(representation.mediaInfo.streamInfo) - time <
+                    representation.segmentDuration) {
             return getNextSegmentRequest(mediaInfo, representation);
         }
 
         // Start with the segment. Resolve segment.index from the current
         // representation's timeline (authoritative for playback).
-        let segment = segmentsController.getSegmentByTime(representation, time);
+        const segment = segmentsController.getSegmentByTime(representation, time);
         if (!segment) {
             logger.debug('No segment found for time ' + time);
             return null;
@@ -473,54 +525,33 @@ function DodgeDashHandlerOverride(config) {
             logger.debug('Index for time ' + time + ' is ' + segment.index);
         }
 
-        // Find first cycle containing the desired segment.
-        const cycleIndex = getCycleIndexBySegmentIndex(defendedStreamInfo, segment.index);
-        const cycle = defendedStreamInfo['data'][cycleIndex];
-        if (!cycle) {
+        // Resume at the first cycle of the group holding the segment's first
+        // real cycle (getResumeCycleIndex), and serve every cycle from there:
+        // earlier segments' cycles go out as padding (resumeFloor).
+        let floor = segment.index;
+        let need = floor;
+        if (switchFloors && floor < switchFloors.from) {
+            floor = switchFloors.from;
+            need = Math.max(switchFloors.need, floor);
+        }
+        // Start of the burst group that resumes `floor` (prefetchBursts bursts
+        // back for prefetch defended streams; see DefenseRegistry).
+        const cycleIndex = getResumeCycleIndex(defendedStreamInfo, floor);
+        logger.debug('Resume for time ' + time + ': segment ' + segment.index + ', from ' + floor + ', needs from ' + need +
+            ', at cycle ' + cycleIndex + (switchFloors ? ', switch floors ' + switchFloors.from + '/' + switchFloors.need : ''));
+        if (cycleIndex < 0) {
             return null;
         }
-
-        // If this cycle carries a quality override, re-lookup the segment
-        // against the alternate representation so the URL template and
-        // bandwidth/id substitutions reflect the alternate quality. On any
-        // failure (bad override, alt rep missing this segment index), stall
-        // by returning null, mirroring the behavior below for a missing
-        // segment in the current representation. We must not fall back to
-        // the current representation, which would silently corrupt the
-        // defense shape (wrong wire size, broken range semantics).
-        if (cycle.quality !== undefined && cycle.quality !== null) {
-            const effectiveRep = _resolveCycleRepresentation(representation, cycle);
-            if (!effectiveRep) {
-                return null;
-            }
-            const altSegment = _getSegmentByIndex(effectiveRep, segment.index);
-            if (!altSegment) {
-                logger.error('Cycle quality override: alternate representation "' + effectiveRep.id + '" has no segment for index ' + segment.index);
-                return null;
-            }
-            segment = altSegment;
-            logger.debug('New index for time ' + time + ' in alternate representation is ' + segment.index);
-        }
-
-        // Determine whether a quality override changed the representation.
-        const homeRep = (segment.representation.id !== representation.id) ? representation : null;
-
-        const request = _getRequestForSegment(mediaInfo, segment, cycle.range, cycle.padding, homeRep);
-        if (!request) {
-            // URL resolution failed: stall without advancing lastCycleIndex or
-            // mutating lastSegment, so the scheduler retries this same cycle.
-            return null;
-        }
-
-        // Update invariants only after a request was successfully built.
-        lastCycleIndex = cycleIndex;
-        lastSegment = segment;
-
-        request.full = !!cycle.full;
-        request.buffer = Array.isArray(cycle.buffer) ? cycle.buffer : !!cycle.buffer;
-        request.padding = !!cycle.padding;
-        request.trail = _isTrailingCycle(cycleIndex);
-        return request;
+        // Rewind the cursor to just before the resume cycle; segments below `need`
+        // will be fetched as padding.
+        lastCycleIndex = cycleIndex - 1;
+        lastSegment = null;
+        resumeFloor = need;
+        pendingResume = null;
+        // A switch before this resume's first real request resumes from here.
+        switchFloors = { from: floor, need, burst: getBurstOrdinal(defendedStreamInfo, cycleIndex) };
+        // Serve the first request of the resumed stream via the normal path.
+        return getNextSegmentRequest(mediaInfo, representation);
     }
 
     function getNextSegmentRequest(mediaInfo, representation) {
@@ -543,9 +574,27 @@ function DodgeDashHandlerOverride(config) {
             return null;
         }
 
-        // Advance to next cycle.
+        // A switch whose resume point a progressive stream has not reached yet
+        // (the segment's cycles, or with prefetchBursts its buffer directive, are
+        // in a batch still to come) waits for it rather than starting somewhere else.
+        if (pendingResume !== null) {
+            const resumeIndex = getResumeCycleIndex(defendedStreamInfo, pendingResume);
+            if (resumeIndex < 0) {
+                return null;
+            }
+            lastCycleIndex = resumeIndex - 1;
+            pendingResume = null;
+        }
+
+        // A resume starts at a burst boundary every member of the anonymity
+        // set shares, so cycles of segments the player already has (below resumeFloor)
+        // can follow it. They are fetched as padding: their bytes are discarded and
+        // their buffer directives release nothing, but the request goes out,
+        // because another member may have a real piece at the same place.
         const cycleIndex = lastCycleIndex + 1;
         const cycle = defendedStreamInfo['data'][cycleIndex];
+
+        const isDemoted = !!cycle && !cycle.padding && Number(cycle.index) < resumeFloor;
         if (!cycle) {
             // Progressive (incomplete) manifest: playback has caught up to the
             // end of the cycles generated so far. Stall (return null without
@@ -600,7 +649,7 @@ function DodgeDashHandlerOverride(config) {
         // Determine whether a quality override changed the representation.
         const homeRep = (effectiveRep.id !== representation.id) ? representation : null;
 
-        const request = _getRequestForSegment(mediaInfo, segment, cycle.range, cycle.padding, homeRep);
+        const request = _getRequestForSegment(mediaInfo, segment, cycle.range, cycle.padding || isDemoted, homeRep);
         if (!request) {
             // URL resolution failed: stall without advancing lastCycleIndex or
             // mutating lastSegment, so the scheduler retries this same cycle.
@@ -609,14 +658,21 @@ function DodgeDashHandlerOverride(config) {
 
         // Update invariants only after a request was successfully built.
         lastCycleIndex = cycleIndex;
-        if (!cycle.padding) {
+        if (!cycle.padding && !isDemoted) {
             lastSegment = segment;
         }
 
-        request.full = !!cycle.full;
+        request.full = !!cycle.full && !isDemoted;
         request.buffer = Array.isArray(cycle.buffer) ? cycle.buffer : !!cycle.buffer;
-        request.padding = !!cycle.padding;
+        request.padding = !!cycle.padding || isDemoted;
+        // A demoted cycle's bytes are a copy of a segment the player already has,
+        // possibly at a better representation.
+        request.demoted = isDemoted;
+        request.demotedFull = isDemoted && !!cycle.full;
         request.trail = _isTrailingCycle(cycleIndex);
+        // The request's position in the plan; DodgeHandler records it as the last
+        // completed cycle (switch guard cursor).
+        request.cyclePosition = cycleIndex;
         return request;
     }
 
@@ -716,7 +772,8 @@ function DodgeDashHandlerOverride(config) {
         if (!defendedStreamInfo) { return -1; }
 
         if (representation && representation.id !== lastResolvedLabel) {
-            const pending = defenseRegistry.getDefendedStreamInfo(representation.id, representation.adaptation.period.index);
+            const pending = defenseRegistry.getDefendedStreamInfo(representation.id,
+                representation.adaptation.period.index);
             return pending ? pending['init'].length : -1;
         }
 
@@ -734,12 +791,24 @@ function DodgeDashHandlerOverride(config) {
      * Only the init counter moves. `lastCycleIndex` and `lastSegment` describe
      * where playback is in the data cycles, which a re-init does not change.
      *
+     * @param {Object} [representation] - The representation being initialized,
+     *          for its stream end and segment duration.
      * @returns {number} Init cycles now to be sent, or -1 when no defense covers
      *          the stream.
      */
-    function restartInitCycles() {
+    function restartInitCycles(representation) {
         if (!defendedStreamInfo) {
             return -1;
+        }
+
+        // dash.js asks for the init again on its end-of-stream seek; once the
+        // defended stream is done, do not replay it (0 cycles).
+        if (representation &&
+                (playbackController.getTimeSinceStreamEnd() > 0 || _allCyclesRequested()) &&
+                playbackController.getStreamEndTime(representation.mediaInfo.streamInfo) -
+                    playbackController.getTime() < representation.segmentDuration) {
+            logger.debug('Init asked for again at the end of the stream with the defended stream done; not replaying it');
+            return 0;
         }
 
         lastInitIndex = -1;
@@ -765,6 +834,8 @@ function DodgeDashHandlerOverride(config) {
         // label change moves the counters.
         const previousLabel = lastResolvedLabel;
         const previousSegment = lastSegment;
+        const previousStream = defendedStreamInfo;
+        const previousCycle = lastCycleIndex;
         lastResolvedLabel = label;
 
         defendedStreamInfo = defenseRegistry.getDefendedStreamInfo(label, period);
@@ -780,22 +851,69 @@ function DodgeDashHandlerOverride(config) {
             lastCycleIndex = -1;
             lastSegment = null;
             mediaHasFinished = false;
+            resumeFloor = -Infinity;
+            pendingResume = null;
 
             // Data cycles resume at the segment index that was last requested,
             // rather than restarting the video from the beginning of the new
             // cycle array. That index is re-fetched under the new representation
-            // instead of skipped: a switch can land between two cycles of the
+            // instead of skipped: a switch can arrive between two cycles of the
             // same segment, and continuing past a segment that was never
             // assembled would leave a hole in the buffer.
-            if (defendedStreamInfo && previousSegment) {
-                const resumeIndex = getCycleIndexBySegmentIndex(defendedStreamInfo, previousSegment.index);
+            if (defendedStreamInfo && (previousSegment || switchFloors || (previousStream && previousCycle >= 0))) {
+                // Where to resume is read off the buffer directives (getReleasedFloor).
+                // Quality switch path: compute where the NEW representation's plan resumes
+                let floor = previousSegment ? previousSegment.index : Infinity; // no request to bound it
+                let resumeFrom = previousSegment ? floor : -Infinity;
+                let resumeIndex;
+                if (previousStream && previousCycle >= 0) {
+                    const dodgeHandler = context._dodgeHandler;
+                    const lastCompletedCycle = dodgeHandler && dodgeHandler.getLastCompletedCycle ?
+                        dodgeHandler.getLastCompletedCycle(parent.getStreamId(), parent.getType(), previousLabel) : -1;
+                    const cursor = lastCompletedCycle >= previousCycle ? previousCycle + 1 : previousCycle;
+                    floor = Math.min(floor, getIncompleteFloor(previousStream, cursor));
+                    resumeFrom = getReleasedFloor(previousStream, cursor);
+                    floor = Math.max(floor, resumeFrom);
+                }
+                if (switchFloors) {
+                    // A resume puts the cursor back by up to prefetchBursts
+                    // bursts, so a cursor read soon after one stands behind what
+                    // had already been requested.
+                    resumeFrom = Math.max(resumeFrom, switchFloors.from);
+                    if (floor === Infinity) {
+                        floor = switchFloors.need;
+                    }
+                    floor = Math.max(floor, switchFloors.need, resumeFrom);
+                }
+                let burst;
+                // Cursor already in trailing padding: no segment left to resume for,
+                // so resume by burst count instead.
+                if (previousStream && getResumeCycleIndex(previousStream, resumeFrom) < 0) {
+                    // Every segment was buffered: the cursor is in trailing
+                    // padding. Resume by burst count.
+                    burst = getBurstOrdinal(previousStream, previousCycle) - (defendedStreamInfo['prefetchBursts'] || 0);
+                    if (switchFloors && switchFloors.burst !== undefined) {
+                        burst = Math.max(burst, switchFloors.burst);
+                    }
+                    resumeIndex = getBurstStart(defendedStreamInfo, burst);
+                } else {
+                    resumeIndex = getResumeCycleIndex(defendedStreamInfo, resumeFrom);
+                    burst = resumeIndex >= 0 ? getBurstOrdinal(defendedStreamInfo, resumeIndex) : undefined;
+                }
+                switchFloors = { from: resumeFrom, need: floor, burst };
+                logger.debug('Switch resumes for segment ' + resumeFrom + ' (needs from ' + floor + ') at cycle ' + resumeIndex +
+                    ', cursor ' + previousCycle);
                 if (resumeIndex >= 0) {
                     lastCycleIndex = resumeIndex - 1;
+                    resumeFloor = floor;
+                } else if (defendedStreamInfo['progressive']) {
+                    pendingResume = resumeFrom;
+                    resumeFloor = floor;
                 } else {
                     logger.warn('Representation "' + label + '" has no data cycle for segment index ' +
-                        previousSegment.index + ', which the representation switched away from had reached. ' +
+                        resumeFrom + ', where the representation switched away from was to resume. ' +
                         'Playback restarts at the beginning of this representation\'s cycles. ' +
-                        'Give every defended representation of a source the same segment indices!');
+                        'Give every defended representation the same segment indices!');
                 }
             }
             
@@ -823,6 +941,14 @@ function DodgeDashHandlerOverride(config) {
         return !!defendedStreamInfo;
     }
 
+    // Whether a finalized stream still has cycles to request, trailing padding
+    // included. A progressive stream answers false: its end is settled by
+    // finalizeStream, which isLastSegmentRequested already waits for.
+    function hasUnrequestedCycles() {
+        return !!defendedStreamInfo && !defendedStreamInfo['progressive'] &&
+            lastCycleIndex < defendedStreamInfo['data'].length - 1;
+    }
+
     // Reads one cycle earlier than _isTrailingCycle: the phase begins as soon as
     // the last content cycle has been requested, because what follows it is
     // padding. The progressive guard is the same one, and for the same reason.
@@ -847,9 +973,11 @@ function DodgeDashHandlerOverride(config) {
         getLastSegment,
         getRemainingInitCycles,
         restartInitCycles,
+        isDefendedPlanFinished,
         updateDefendedStreamInfo,
         getIsDefended,
         getIsTrailing,
+        hasUnrequestedCycles,
     };
 }
 

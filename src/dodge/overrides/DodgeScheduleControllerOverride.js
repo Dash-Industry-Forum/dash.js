@@ -38,6 +38,8 @@
  *    Dodge defense is active, so that buffered segment loads (which go
  *    through the normal dash.js _onBytesAppended → startScheduleTimer(0)
  *    path) still get the same random delay as partial and padding events.
+ * 3. Refreshes the reported buffer level on every schedule tick of a defended
+ *    stream, so a tick decides on the level at that moment in every phase.
  *
  * Registered via mediaPlayer.extend('ScheduleController', DodgeScheduleControllerOverride, true).
  */
@@ -90,6 +92,27 @@ function DodgeScheduleControllerOverride(config) {
             dodgeHandler.isStalled(streamInfo.id, type));
     }
 
+    /**
+     * Whether the level can be computed without reading a torn-down buffer.
+     * `SourceBuffer.buffered` throws once the buffer is removed from its
+     * MediaSource. An ended MediaSource keeps its buffers attached.
+     */
+    function _areBufferRangesReadable() {
+        const mediaSource = bufferController.getMediaSource ? bufferController.getMediaSource() : null;
+        const sink = bufferController.getBuffer ? bufferController.getBuffer() : null;
+        const sourceBuffer = sink && sink.getBuffer ? sink.getBuffer() : null;
+        if (!mediaSource || !sourceBuffer || mediaSource.readyState === 'closed') {
+            return false;
+        }
+        const attachedBuffers = mediaSource.sourceBuffers;
+        for (let i = 0; i < attachedBuffers.length; i++) {
+            if (attachedBuffers[i] === sourceBuffer) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     function _shouldClearScheduleTimer() {
         // A stalled stream is finished, so this outranks both the parent's
         // verdict and the trailing keep-alive below. `_schedule` consults this
@@ -101,12 +124,10 @@ function DodgeScheduleControllerOverride(config) {
             return true;
         }
 
-        // Refresh the reported buffer level before anything reads it. The mock
-        // buffer only reaches the scheduler through BUFFER_LEVEL_UPDATED, which
-        // BufferController fires from its own _updateBufferLevel, and the only
-        // callers of that are appends and the element's timeupdate.
-        if (dashHandler && dashHandler.getIsTrailing && dashHandler.getIsTrailing() &&
-                bufferController && bufferController.updateBufferLevel) {
+        // Refresh the reported buffer level before anything reads it, on every
+        // tick of a defended stream.
+        if (dashHandler && dashHandler.getIsDefended && dashHandler.getIsDefended() &&
+                bufferController && bufferController.updateBufferLevel && _areBufferRangesReadable()) {
             bufferController.updateBufferLevel();
         }
 

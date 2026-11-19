@@ -137,6 +137,19 @@ describe('Dodge init path selection', function () {
             expect(made.restartInitCycles.callCount).to.equal(1);
         });
 
+        // The handler declines the replay at the end of the stream, which it can
+        // only tell from the representation's stream end and segment duration.
+        it('hands the current representation to the rewind', function () {
+            const made = makeController(0, 2);
+            scheduleController = made.controller;
+            scheduleController.setLastInitializedRepresentationId(REPRESENTATION.id);
+            scheduleController.setInitSegmentRequired(true);
+
+            schedule(scheduleController);
+
+            expect(made.restartInitCycles.firstCall.args[0]).to.equal(REPRESENTATION);
+        });
+
         it('takes the media path while no init segment has been asked for', function () {
             const made = makeController(0);
             scheduleController = made.controller;

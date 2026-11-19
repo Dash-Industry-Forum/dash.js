@@ -1,9 +1,25 @@
 import DodgeBufferControllerOverride from '../../../../src/dodge/overrides/DodgeBufferControllerOverride.js';
+import { createPlayheadClock } from '../../../../src/dodge/utils/PlayheadClock.js';
+import { init as fmp4Init, read as fmp4Read, segment as fmp4Segment } from '../../helpers/Fmp4.js';
 import Debug from '../../../../src/core/Debug.js';
 import EventBus from '../../../../src/core/EventBus.js';
+import Events from '../../../../src/core/events/Events.js';
+import MetricsConstants from '../../../../src/streaming/constants/MetricsConstants.js';
 import Settings from '../../../../src/core/Settings.js';
 import MediaPlayerEvents from '../../../../src/streaming/MediaPlayerEvents.js';
 import { createDodgeContext, releaseDodgeContexts } from '../../helpers/DodgeContexts.js';
+import BufferController from '../../../../src/streaming/controllers/BufferController.js';
+import FactoryMaker from '../../../../src/core/FactoryMaker.js';
+import StreamControllerMock from '../../mocks/StreamControllerMock.js';
+import PlaybackControllerMock from '../../mocks/PlaybackControllerMock.js';
+import DashMetricsMock from '../../mocks/DashMetricsMock.js';
+import AdapterMock from '../../mocks/AdapterMock.js';
+import MediaPlayerModelMock from '../../mocks/MediaPlayerModelMock.js';
+import ErrorHandlerMock from '../../mocks/ErrorHandlerMock.js';
+import MediaControllerMock from '../../mocks/MediaControllerMock.js';
+import AbrControllerMock from '../../mocks/AbrControllerMock.js';
+import TextControllerMock from '../../mocks/TextControllerMock.js';
+import RepresentationControllerMock from '../../mocks/RepresentationControllerMock.js';
 
 import sinon from 'sinon';
 import { expect } from 'chai';
@@ -13,7 +29,7 @@ import { expect } from 'chai';
 // ************************************************************************
 
 describe('DodgeBufferControllerOverride', function () {
-    let context, override, mockParent, dashHandler, playbackController, capabilities, dodgeHandler;
+    let context, override, mockParent, dashHandler, playbackController, capabilities, dodgeHandler, clock;
 
     beforeEach(function () {
         context = createDodgeContext();
@@ -38,10 +54,18 @@ describe('DodgeBufferControllerOverride', function () {
 
         dashHandler = {
             getIsTrailing: sinon.stub().returns(false),
+            hasUnrequestedCycles: sinon.stub().returns(false),
         };
 
+        // The trailing drain is paced by wall-clock time during which the playhead
+        // does not advance, so tests control both: Date through a fake clock, the
+        // playhead through getTime().
+        clock = sinon.useFakeTimers({ now: 1700000000000, toFake: ['Date'] });
         playbackController = {
-            getTimeSinceStreamEnd: sinon.stub().returns(0),
+            getTime: sinon.stub().returns(100),
+            isPaused: sinon.stub().returns(false),
+            getPlaybackStalled: sinon.stub().returns(false),
+            getPlaybackRate: sinon.stub().returns(1),
         };
 
         capabilities = {
@@ -62,6 +86,7 @@ describe('DodgeBufferControllerOverride', function () {
     });
 
     afterEach(function () {
+        clock.restore();
         releaseDodgeContexts();
     });
 
@@ -86,6 +111,13 @@ describe('DodgeBufferControllerOverride', function () {
             expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(0.06, 1e-9);
         });
 
+        // ABR and the start-of-playback check read the reported buffer level.
+        it('reports the corrected level at once, after syncing the mock buffer', function () {
+            override.onBufferCycleLoaded({ representation: { segmentDuration: 2 }, actualDuration: 1.8 });
+            expect(mockParent.updateBufferLevel.calledOnce).to.be.true; // jshint ignore:line
+            expect(mockParent.updateBufferLevel.calledAfter(mockParent.setMockBuffer)).to.be.true; // jshint ignore:line
+        });
+
         it('zero variance when actualDuration equals segmentDuration', function () {
             override.onBufferCycleLoaded({ representation: { segmentDuration: 4 }, actualDuration: 4 });
             expect(mockParent.setMockBuffer.calledOnceWith(0)).to.be.true; // jshint ignore:line
@@ -94,7 +126,6 @@ describe('DodgeBufferControllerOverride', function () {
         it('resets mockBuffer before accumulating when trailing was active', function () {
             // Enter trailing state
             dashHandler.getIsTrailing.returns(true);
-            playbackController.getTimeSinceStreamEnd.returns(5);
             override.updateBufferLevel();
             mockParent.setMockBuffer.reset();
 
@@ -143,11 +174,10 @@ describe('DodgeBufferControllerOverride', function () {
             expect(mockParent.setMockBuffer.lastCall.args[0]).to.equal(8);
         });
 
-        it('e.trail = false with non-zero lastTimeSinceStreamEnd, resets mockBuffer to 0', function () {
+        it('e.trail = false after the trailing phase was entered, resets mockBuffer to 0', function () {
             // Build up trailing state via updateBufferLevel
             dashHandler.getIsTrailing.returns(true);
-            playbackController.getTimeSinceStreamEnd.returns(5);
-            override.updateBufferLevel(); // advances lastTimeSinceStreamEnd to 5
+            override.updateBufferLevel(); // enters the phase
             mockParent.setMockBuffer.reset();
 
             // A non-trailing padding cycle should now trigger the reset
@@ -167,29 +197,84 @@ describe('DodgeBufferControllerOverride', function () {
             expect(mockParent.updateBufferLevel.calledOnce).to.be.true; // jshint ignore:line
         });
 
-        it('when trailing, decrements mockBuffer by elapsed time and syncs to parent', function () {
+        it('when trailing, drains mockBuffer by the wall-clock time the playhead stood still', function () {
             // Load 8s into mockBuffer via two trailing padding events
             override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
             override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
-            mockParent.setMockBuffer.reset();
-
             dashHandler.getIsTrailing.returns(true);
-            playbackController.getTimeSinceStreamEnd.returns(3);
-            override.updateBufferLevel(); // diffInTime = 3; currentMockBuffer = 8 - 3 = 5
+            override.updateBufferLevel(); // enters the phase: nothing has elapsed yet
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.equal(8);
+            mockParent.setMockBuffer.reset();
+            mockParent.updateBufferLevel.reset();
+
+            // Three seconds pass and the playhead does not move: the end of real
+            // content, where the player is stalled by definition.
+            clock.tick(3000);
+            override.updateBufferLevel(); // currentMockBuffer = 8 - 3 = 5
 
             expect(mockParent.setMockBuffer.calledOnceWith(5)).to.be.true; // jshint ignore:line
             expect(mockParent.updateBufferLevel.calledOnce).to.be.true; // jshint ignore:line
         });
 
-        it('when trailing, clamps mockBuffer to 0 when elapsed time exceeds accumulated value', function () {
+        it('when trailing, clamps mockBuffer to 0 when the standstill exceeds the accumulated value', function () {
             override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            dashHandler.getIsTrailing.returns(true);
+            override.updateBufferLevel();
             mockParent.setMockBuffer.reset();
 
-            dashHandler.getIsTrailing.returns(true);
-            playbackController.getTimeSinceStreamEnd.returns(10); // more than the 4s in mockBuffer
+            clock.tick(10000); // more than the 4s in mockBuffer
             override.updateBufferLevel();
 
             expect(mockParent.setMockBuffer.calledOnceWith(0)).to.be.true; // jshint ignore:line
+        });
+
+        it('while the playhead advances, the mock buffer holds', function () {
+            // Real content is still playing when the phase begins (the last
+            // content cycle has been requested but the buffer is not empty). The
+            // real buffer drains through playback; the mock credit must not.
+            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            dashHandler.getIsTrailing.returns(true);
+            override.updateBufferLevel();
+            mockParent.setMockBuffer.reset();
+
+            clock.tick(3000);
+            playbackController.getTime.returns(103);
+            override.updateBufferLevel();
+
+            expect(mockParent.setMockBuffer.calledOnceWith(8)).to.be.true; // jshint ignore:line
+        });
+
+        it('only the time the playhead did not advance drains', function () {
+            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            dashHandler.getIsTrailing.returns(true);
+            override.updateBufferLevel();
+            mockParent.setMockBuffer.reset();
+
+            // Five seconds pass, the playhead moves two of them: three drain.
+            clock.tick(5000);
+            playbackController.getTime.returns(102);
+            override.updateBufferLevel();
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(5, 1e-9);
+
+            // Two more seconds at a standstill drain two more; nothing drains twice.
+            clock.tick(2000);
+            override.updateBufferLevel();
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(3, 1e-9);
+        });
+
+        it('a playhead that jumps backward does not credit the mock buffer', function () {
+            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 8 } });
+            dashHandler.getIsTrailing.returns(true);
+            override.updateBufferLevel();
+            mockParent.setMockBuffer.reset();
+
+            clock.tick(2000);
+            playbackController.getTime.returns(90);
+            override.updateBufferLevel();
+
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(6, 1e-9);
         });
 
         it('skips mock buffer logic when dashHandler is undefined, still calls parent', function () {
@@ -224,7 +309,6 @@ describe('DodgeBufferControllerOverride', function () {
         it('resets mockBuffer when exiting trailing phase', function () {
             // Enter trailing
             dashHandler.getIsTrailing.returns(true);
-            playbackController.getTimeSinceStreamEnd.returns(2);
             override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
             override.updateBufferLevel();
             mockParent.setMockBuffer.reset();
@@ -236,21 +320,513 @@ describe('DodgeBufferControllerOverride', function () {
             expect(mockParent.setMockBuffer.calledOnceWith(0)).to.be.true; // jshint ignore:line
         });
 
-        it('clamps delta to zero when timeSinceStreamEnd decreases', function () {
-            // Enter trailing with time = 5
+        it('does not need the player to have reached the declared stream end', function () {
             override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 8 } });
             dashHandler.getIsTrailing.returns(true);
-            playbackController.getTimeSinceStreamEnd.returns(5);
             override.updateBufferLevel();
             mockParent.setMockBuffer.reset();
 
-            // Time goes backwards to 3 (Math.max(0, 3-5) = 0)
-            playbackController.getTimeSinceStreamEnd.returns(3);
+            clock.tick(4000);
             override.updateBufferLevel();
 
-            // mockBuffer should not increase; delta clamped to 0
-            // currentMockBuffer was 8 - 5 = 3 from first call
-            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(3, 1e-9);
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(4, 1e-9);
+        });
+    });
+
+    // R5.14: stalls are decided from real media. Outside the trailing phase, the mock buffer
+    // holds the duration variance alone, which no media backs; in it, the padding past the
+    // end of the content, where the playhead waits at the end.
+    describe('the mock buffer and stalls', function () {
+
+        it('outside the trailing phase, none of the mock buffer counts toward a stall', function () {
+            expect(override._getMockBufferForStalls(2.1)).to.equal(0);
+        });
+
+        it('in the trailing phase, all of it counts', function () {
+            dashHandler.getIsTrailing.returns(true);
+            expect(override._getMockBufferForStalls(2.1)).to.equal(2.1);
+        });
+
+        it('after the last trailing request, until its response, all of it still counts', function () {
+            dashHandler.getIsTrailing.returns(true);
+            override.updateBufferLevel();
+            dashHandler.getIsTrailing.returns(false);
+            expect(override._getMockBufferForStalls(2.1)).to.equal(2.1);
+        });
+    });
+
+    // R5.14: ABR's buffer state is measured against the playhead clock, so it follows the plan's
+    // nominal time alike in every member of a set; only the playhead's stall reads real media.
+    describe('the playhead\'s stall threshold', function () {
+
+        it('a defended stream\'s is a second, or dash.js\'s threshold when that is higher', function () {
+            dashHandler.getIsDefended = sinon.stub().returns(true);
+            expect(override._getPlayheadStallThreshold(0.3)).to.equal(1);
+            expect(override._getPlayheadStallThreshold(1.5)).to.equal(1.5);
+        });
+
+        it('a stream that is not defended keeps dash.js\'s', function () {
+            dashHandler.getIsDefended = sinon.stub().returns(false);
+            expect(override._getPlayheadStallThreshold(0.3)).to.equal(0.3);
+        });
+    });
+
+    describe('the buffer state ABR reads', function () {
+
+        it('a defended stream\'s is the level the scheduler reads', function () {
+            dashHandler.getIsDefended = sinon.stub().returns(true);
+            expect(override._getLevelForBufferState(0.1, 7)).to.equal(7);
+        });
+
+        it('a stream that is not defended keeps dash.js\'s', function () {
+            dashHandler.getIsDefended = sinon.stub().returns(false);
+            expect(override._getLevelForBufferState(0.1, 7)).to.equal(0.1);
+        });
+    });
+
+    describe('playhead standstills', function () {
+
+        function sample(ms, time) {
+            clock.tick(ms);
+            playbackController.getTime.returns(time);
+            override.updateBufferLevel();
+        }
+
+        it('a playhead standing still while playing leaves the mock buffer alone', function () {
+            sample(0, 100);
+            sample(1000, 101);
+            sample(130, 101);
+            sample(1000, 102);
+            expect(mockParent.setMockBuffer.called).to.be.false; // jshint ignore:line
+        });
+
+        it('a playhead jumping forward leaves the mock buffer alone', function () {
+            sample(0, 100);
+            sample(10, 100.3);
+            expect(mockParent.setMockBuffer.called).to.be.false; // jshint ignore:line
+        });
+
+        it('a cycle load hands the parent the duration variance alone', function () {
+            sample(0, 100);
+            sample(500, 100);
+            override.onBufferCycleLoaded({ representation: { segmentDuration: 2 }, actualDuration: 1.9 });
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(0.1, 1e-6);
+        });
+
+        it('the trailing phase hands the parent its credit alone', function () {
+            sample(0, 100);
+            sample(2000, 100);
+            dashHandler.getIsTrailing.returns(true);
+            override.updateBufferLevel();
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(0, 1e-6);
+        });
+    });
+
+    // R5.12. The level a defended stream reports is measured against the playhead
+    // a player without holes would have, so a standstill of the real playhead (the
+    // decoder restarting after a gap seek) never reaches the scheduler.
+    describe('the simulated playhead', function () {
+        let playheadClock;
+
+        // Wall-clock seconds near 1.7e9 carry about 1e-7 of rounding.
+        function now() {
+            return Date.now() / 1000;
+        }
+
+        beforeEach(function () {
+            playheadClock = createPlayheadClock();
+            dodgeHandler.getPlayheadClock = () => playheadClock;
+            dashHandler.getIsDefended = sinon.stub().returns(true);
+            mockParent.getRangeAt = sinon.stub().returns({ start: 0, end: 130 });
+            playheadClock.play(now(), 100);
+        });
+
+        it('a standstill of the real playhead is lag, and the lag stays once it moves on', function () {
+            clock.tick(1000);
+            playbackController.getTime.returns(101);
+            expect(override._getPlayheadLag()).to.be.closeTo(0, 1e-6);
+            clock.tick(150);
+            expect(override._getPlayheadLag()).to.be.closeTo(0.15, 1e-6);
+            clock.tick(1000);
+            playbackController.getTime.returns(102);
+            expect(override._getPlayheadLag()).to.be.closeTo(0.15, 1e-6);
+        });
+
+        it('no lag before playback starts', function () {
+            playheadClock.forget();
+            clock.tick(1000);
+            expect(override._getPlayheadLag()).to.equal(0);
+        });
+
+        it('no lag for a stream that is not defended', function () {
+            dashHandler.getIsDefended.returns(false);
+            clock.tick(1000);
+            expect(override._getPlayheadLag()).to.equal(0);
+        });
+
+        it('outside the trailing phase a player without holes stops at the buffered end plus the duration variance', function () {
+            mockParent.getRangeAt.returns({ start: 0, end: 101 });
+            override.onBufferCycleLoaded({ representation: { segmentDuration: 2 }, actualDuration: 1.5 });
+            clock.tick(5000);
+            expect(override._getPlayheadLag()).to.be.closeTo(1.5, 1e-6);
+        });
+
+        it('in the trailing phase it stops at the end of the real media', function () {
+            mockParent.getRangeAt.returns({ start: 0, end: 101 });
+            override.onBufferCycleLoaded({ representation: { segmentDuration: 2 }, actualDuration: 1.5 });
+            dashHandler.getIsTrailing.returns(true);
+            override.updateBufferLevel();
+            clock.tick(5000);
+            expect(override._getPlayheadLag()).to.be.closeTo(1, 1e-6);
+        });
+
+        it('the trailing drain counts the simulated playhead standing still, not the real one', function () {
+            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            mockParent.getRangeAt.returns({ start: 0, end: 103 });
+            dashHandler.getIsTrailing.returns(true);
+            override.updateBufferLevel();
+            mockParent.setMockBuffer.reset();
+
+            // The real playhead stands at 100 throughout; the simulated one plays on
+            // to the end of the real media at 103, and nothing drains meanwhile.
+            clock.tick(3000);
+            override.updateBufferLevel();
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(8, 1e-6);
+
+            // Standing at the end, the credit drains at playback rate.
+            clock.tick(2000);
+            override.updateBufferLevel();
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(6, 1e-6);
+        });
+    });
+
+    // R5.13. A defended video segment that would start after the buffer's end
+    // has its first frame moved back to that end before it is appended, so the
+    // buffer is continuous and the decoder plays across without a seek.
+    describe('closing holes', function () {
+        const ts = 15360;
+        let ranges;
+
+        function timeRanges(list) {
+            return { length: list.length, start: (i) => list[i][0], end: (i) => list[i][1] };
+        }
+
+        function chunkOf(bytes, id = 'video_4000k') {
+            return { bytes: bytes.buffer, segmentType: 'MediaSegment', representation: { id }, homeRepresentationId: null, index: 2 };
+        }
+
+        beforeEach(function () {
+            ranges = [[0, 1.8]];
+            dashHandler.getIsDefended = sinon.stub().returns(true);
+            mockParent.getBuffer = () => ({
+                getAllBufferRanges: () => timeRanges(ranges),
+                getBuffer: () => ({ timestampOffset: 0 })
+            });
+            mockParent.getInitChunkFromCache.withArgs('video_4000k').returns({ bytes: fmp4Init({ timescale: ts }).buffer });
+        });
+
+        it('appends a segment that would start after the buffer\'s end with its first frame moved back', async function () {
+            const bytes = fmp4Segment({ tfdt: 30750, durations: [512, 512, 512] });
+            await override._onMediaFragmentLoaded({ chunk: chunkOf(bytes), request: {} });
+            const appended = mockParent.appendToBuffer.firstCall.args[0];
+            const p = fmp4Read(new Uint8Array(appended.bytes));
+            expect(p.tfdt / ts).to.be.closeTo(1.8, 1 / ts);
+            expect(p.durations.slice(1)).to.deep.equal([512, 512]);
+            expect(appended.index).to.equal(2);
+            expect(appended.representation.id).to.equal('video_4000k');
+        });
+
+        it('appends as it came a segment that meets the buffer once the init\'s edit list is applied', async function () {
+            // GPAC's B-frame layout: Chrome takes the edit list's two frames out of every
+            // presentation time, so this segment starts where the buffer ends.
+            mockParent.getInitChunkFromCache.withArgs('video_4000k').returns({ bytes: fmp4Init({ timescale: ts, edits: [{ mediaTime: 1024 }] }).buffer });
+            ranges = [[0, 2.0]];
+            const chunk = chunkOf(fmp4Segment({ tfdt: 30720, durations: [512, 512], cts: [1024, 512] }));
+            await override._onMediaFragmentLoaded({ chunk, request: {} });
+            expect(mockParent.appendToBuffer.firstCall.args[0]).to.equal(chunk);
+        });
+
+        it('appends as it came a segment that meets the buffer', async function () {
+            ranges = [[0, 30750 / ts]];
+            const chunk = chunkOf(fmp4Segment({ tfdt: 30750, durations: [512, 512] }));
+            await override._onMediaFragmentLoaded({ chunk, request: {} });
+            expect(mockParent.appendToBuffer.firstCall.args[0]).to.equal(chunk);
+        });
+
+        it('appends as it came a segment of a stream that is not defended', async function () {
+            dashHandler.getIsDefended.returns(false);
+            const chunk = chunkOf(fmp4Segment({ tfdt: 30750, durations: [512, 512] }));
+            await override._onMediaFragmentLoaded({ chunk, request: {} });
+            expect(mockParent.appendToBuffer.firstCall.args[0]).to.equal(chunk);
+        });
+
+        it('appends audio as it came', async function () {
+            const audioOverride = DodgeBufferControllerOverride.call(
+                { context, parent: mockParent, factory: {} },
+                { dashHandler, playbackController, capabilities, type: 'audio', settings: Settings(context).getInstance() }
+            );
+            const chunk = chunkOf(fmp4Segment({ tfdt: 30750, durations: [512, 512] }));
+            await audioOverride._onMediaFragmentLoaded({ chunk, request: {} });
+            expect(mockParent.appendToBuffer.firstCall.args[0]).to.equal(chunk);
+        });
+
+        it('appends as it came a segment whose init segment it has not seen', async function () {
+            const chunk = chunkOf(fmp4Segment({ tfdt: 30750, durations: [512, 512] }), 'video_2000k');
+            await override._onMediaFragmentLoaded({ chunk, request: {} });
+            expect(mockParent.appendToBuffer.firstCall.args[0]).to.equal(chunk);
+        });
+
+        it('closes the hole before a quality override\'s media with the alternate representation\'s timing', async function () {
+            const alternateRep = { id: 'video_2000k' };
+            const homeRep = { id: 'video_4000k' };
+            mockParent.getInitChunkFromCache.withArgs('video_2000k').returns({ representation: alternateRep, bytes: fmp4Init({ timescale: 30000 }).buffer });
+            mockParent.getInitChunkFromCache.withArgs('video_4000k').returns({ representation: homeRep, bytes: fmp4Init({ timescale: ts }).buffer });
+            const bytes = fmp4Segment({ tfdt: 60060, durations: [1001, 1001] });
+            const chunk = { bytes: bytes.buffer, segmentType: 'MediaSegment', representation: alternateRep, homeRepresentationId: 'video_4000k', index: 2 };
+            await override._onMediaFragmentLoaded({ chunk, request: {} });
+            const media = mockParent.appendToBuffer.getCall(1).args[0];
+            expect(fmp4Read(new Uint8Array(media.bytes)).tfdt / 30000).to.be.closeTo(1.8, 1 / 30000);
+        });
+    });
+
+    // R5.15. Where a rung change brings a segment that begins before the buffer's
+    // end, MSE takes out the frames it overlaps; Chrome's video stream, having read
+    // them, reads on from the first keyframe after them, past the new segment's
+    // own. Moved later by the overlap, the segment overlaps nothing.
+    describe('an overlap a rung change leaves near the playhead', function () {
+        const ts = 15360;
+        const high = { id: 'video_4000k', bandwidth: 4000000 };
+        const mid = { id: 'video_2000k', bandwidth: 2000000 };
+        // The 4000k rung's segment 5 ends at 12.1333 s, a frame after the 2000k
+        // rung's segment 6 begins (its segments start 0.133 and 0.1 s after each
+        // 2 s mark).
+        const end = 186368 / ts;
+        let ranges, playheadClock;
+
+        function timeRanges(list) {
+            return { length: list.length, start: (i) => list[i][0], end: (i) => list[i][1] };
+        }
+
+        function segmentAt(rep, index, tfdt) {
+            return { bytes: fmp4Segment({ tfdt, durations: [512, 512, 512] }).buffer,
+                segmentType: 'MediaSegment', representation: rep, homeRepresentationId: null, index };
+        }
+
+        async function append(chunk) {
+            mockParent.appendToBuffer.resetHistory();
+            await override._onMediaFragmentLoaded({ chunk, request: {} });
+            return mockParent.appendToBuffer.firstCall.args[0];
+        }
+
+        beforeEach(async function () {
+            ranges = [[0, end]];
+            dashHandler.getIsDefended = sinon.stub().returns(true);
+            mockParent.getBuffer = () => ({
+                getAllBufferRanges: () => timeRanges(ranges),
+                getBuffer: () => ({ timestampOffset: 0 })
+            });
+            mockParent.getInitChunkFromCache.withArgs('video_4000k').returns({ bytes: fmp4Init({ timescale: ts }).buffer });
+            mockParent.getInitChunkFromCache.withArgs('video_2000k').returns({ bytes: fmp4Init({ timescale: ts }).buffer });
+            playheadClock = createPlayheadClock();
+            playheadClock.play(Date.now() / 1000, 0);
+            dodgeHandler.getPlayheadClock = () => playheadClock;
+            playbackController.getTime.returns(11.833);
+            await append(segmentAt(high, 5, 155648));
+        });
+
+        it('appends a segment from another representation that begins inside the buffer near the playhead moved later to the buffer\'s end', async function () {
+            const chunk = segmentAt(mid, 6, 185856);
+            const appended = await append(chunk);
+            expect(appended).to.not.equal(chunk);
+            const p = fmp4Read(new Uint8Array(appended.bytes));
+            expect(p.tfdt).to.equal(186368);
+            expect(p.durations).to.deep.equal([512, 512, 512]);
+            expect(appended.index).to.equal(6);
+            expect(appended.representation).to.equal(mid);
+        });
+
+        it('appends as it came a segment from the representation of the one before it', async function () {
+            const chunk = segmentAt(high, 6, 185856);
+            expect(await append(chunk)).to.equal(chunk);
+        });
+
+        it('appends as it came an overlap more than two seconds ahead of the playhead, which the decoder has not read', async function () {
+            playbackController.getTime.returns(10.0);
+            const chunk = segmentAt(mid, 6, 185856);
+            expect(await append(chunk)).to.equal(chunk);
+        });
+
+        it('appends as it came a segment from another representation that begins at the buffer\'s end', async function () {
+            const chunk = segmentAt(mid, 6, 186368);
+            expect(await append(chunk)).to.equal(chunk);
+        });
+
+        it('appends as it came an overlap before playback has begun', async function () {
+            playheadClock = createPlayheadClock();
+            const chunk = segmentAt(mid, 6, 185856);
+            expect(await append(chunk)).to.equal(chunk);
+        });
+    });
+
+    // R2.16. A segment the runtime fetched again after a resume replaces the
+    // buffered copy when it is a better one, the bytes having been downloaded
+    // either way, and nothing that paces the plan hears of it.
+    describe('upgrades', function () {
+        let sinkAppend, playheadClock;
+
+        const low = { id: 'video_1000k', bandwidth: 1000000 };
+        const high = { id: 'video_4000k', bandwidth: 4000000 };
+
+        function media(rep, index = 0) {
+            return { representation: rep, homeRepresentationId: null, segmentType: 'MediaSegment', index, start: 2 * index,
+                end: 2 * index + 2, bytes: new ArrayBuffer(4) };
+        }
+
+        // A held copy goes in behind the append that lets it, on the same chain.
+        function appendsSettled() {
+            return new Promise((resolve) => setTimeout(resolve, 0));
+        }
+
+        beforeEach(async function () {
+            sinkAppend = sinon.stub().resolves({});
+            mockParent.getBuffer = () => ({ append: sinkAppend });
+            // Upgrades come from defended streams, whose playhead clock says
+            // whether playback has begun.
+            playheadClock = createPlayheadClock();
+            dodgeHandler.getPlayheadClock = () => playheadClock;
+            dashHandler.getIsDefended = sinon.stub().returns(true);
+            playbackController.getTime.returns(0);
+            await override._onMediaFragmentLoaded({ chunk: media(low), request: {} });
+            mockParent.appendToBuffer.resetHistory();
+        });
+
+        it('before playback begins, appends a better copy of the segment the playhead stands at', async function () {
+            expect(await override.appendUpgrade(media(high))).to.be.true; // jshint ignore:line
+        });
+
+        it('takes out of the mock buffer what a better copy adds to the buffered time, so the level stays where it was', async function () {
+            // The copy goes in without an append event, so the mock buffer would not
+            // hear of it; where it ends later than the copy it replaces, the level
+            // would rise with it, by however each member's holes held its upgrades.
+            sinkAppend.resolves({ trace: [9.5, 10.0, 10.133] });
+            mockParent.setMockBuffer.resetHistory();
+            mockParent.updateBufferLevel.resetHistory();
+            expect(await override.appendUpgrade(media(high))).to.be.true; // jshint ignore:line
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(-0.133, 1e-9);
+            expect(mockParent.updateBufferLevel.calledAfter(mockParent.setMockBuffer)).to.be.true; // jshint ignore:line
+        });
+
+        it('leaves the mock buffer alone where a better copy adds nothing to the buffered time', async function () {
+            sinkAppend.resolves({ trace: [10.0, 10.0] });
+            mockParent.setMockBuffer.resetHistory();
+            expect(await override.appendUpgrade(media(high))).to.be.true; // jshint ignore:line
+            expect(mockParent.setMockBuffer.called).to.be.false; // jshint ignore:line
+        });
+
+        it('once playback is under way, appends no better copy of a segment the playhead is within half a second of', async function () {
+            // Chrome decodes ahead of the playhead, and replacing frames it has
+            // read stands the picture still.
+            await override._onMediaFragmentLoaded({ chunk: media(low, 1), request: {} });
+            playheadClock.play(Date.now() / 1000, 0);
+            playbackController.getTime.returns(1.6);
+            expect(await override.appendUpgrade(media(high, 1))).to.be.false; // jshint ignore:line
+            playbackController.getTime.returns(1.4);
+            expect(await override.appendUpgrade(media(high, 1))).to.be.true; // jshint ignore:line
+        });
+
+        it('holds a better copy while the next segment is buffered from another representation', async function () {
+            // On encodes whose rungs do not share frame boundaries the copy ends
+            // after that segment's first frame, and overwriting it takes the
+            // segment out of the buffer.
+            await override._onMediaFragmentLoaded({ chunk: media(low, 1), request: {} });
+            expect(await override.appendUpgrade(media(high, 0))).to.be.false; // jshint ignore:line
+            await appendsSettled();
+            expect(sinkAppend.called).to.be.false; // jshint ignore:line
+        });
+
+        it('appends a held copy once the next segment is upgraded to its representation, the later segment first', async function () {
+            await override._onMediaFragmentLoaded({ chunk: media(low, 1), request: {} });
+            const first = media(high, 0);
+            const second = media(high, 1);
+            await override.appendUpgrade(first);
+            expect(await override.appendUpgrade(second)).to.be.true; // jshint ignore:line
+            await appendsSettled();
+            expect(sinkAppend.callCount).to.equal(2);
+            expect(sinkAppend.firstCall.args[0]).to.equal(second);
+            expect(sinkAppend.secondCall.args[0]).to.equal(first);
+        });
+
+        it('drops a held copy the playhead comes near before the next segment is upgraded', async function () {
+            await override._onMediaFragmentLoaded({ chunk: media(low, 1), request: {} });
+            await override.appendUpgrade(media(high, 0));
+            playheadClock.play(Date.now() / 1000, 0);
+            playbackController.getTime.returns(0.3);
+            expect(await override.appendUpgrade(media(high, 1))).to.be.true; // jshint ignore:line
+            await appendsSettled();
+            expect(sinkAppend.callCount).to.equal(1);
+            expect(sinkAppend.firstCall.args[0].index).to.equal(1);
+        });
+
+        it('holds a better copy while the next segment has its first frame moved back to close a hole', async function () {
+            // That frame now begins where this segment's buffered copy ends, so
+            // even a copy from the next segment's own representation overruns it.
+            const ts = 15360;
+            mockParent.getBuffer = () => ({
+                append: sinkAppend,
+                getAllBufferRanges: () => ({ length: 1, start: () => 0, end: () => 1.8 }),
+                getBuffer: () => ({ timestampOffset: 0 })
+            });
+            mockParent.getInitChunkFromCache.withArgs('video_4000k').returns({ bytes: fmp4Init({ timescale: ts }).buffer });
+            const next = { bytes: fmp4Segment({ tfdt: 30750, durations: [512, 512] }).buffer, segmentType: 'MediaSegment',
+                representation: high, homeRepresentationId: null, index: 1, start: 2, end: 4 };
+            await override._onMediaFragmentLoaded({ chunk: next, request: {} });
+            expect(await override.appendUpgrade(media(high, 0))).to.be.false; // jshint ignore:line
+            await appendsSettled();
+            expect(sinkAppend.called).to.be.false; // jshint ignore:line
+        });
+
+        it('forgets a held copy on reset', async function () {
+            await override._onMediaFragmentLoaded({ chunk: media(low, 1), request: {} });
+            await override.appendUpgrade(media(high, 0));
+            override.reset();
+            await override._onMediaFragmentLoaded({ chunk: media(low, 0), request: {} });
+            await override._onMediaFragmentLoaded({ chunk: media(low, 1), request: {} });
+            expect(await override.appendUpgrade(media(high, 1))).to.be.true; // jshint ignore:line
+            await appendsSettled();
+            expect(sinkAppend.callCount).to.equal(1);
+        });
+
+        it('appends a better copy straight into the SourceBuffer', async function () {
+            const chunk = media(high);
+            expect(await override.appendUpgrade(chunk)).to.be.true; // jshint ignore:line
+            expect(sinkAppend.calledOnceWith(chunk)).to.be.true; // jshint ignore:line
+            expect(mockParent.appendToBuffer.called).to.be.false; // jshint ignore:line
+            expect(mockParent.setMockBuffer.called).to.be.false; // jshint ignore:line
+            expect(mockParent.updateBufferLevel.called).to.be.false; // jshint ignore:line
+        });
+
+        it('keeps the buffered copy when the refetch is no better', async function () {
+            expect(await override.appendUpgrade(media(low))).to.be.false; // jshint ignore:line
+            expect(await override.appendUpgrade(media({ id: 'video_500k', bandwidth: 500000 }))).to.be.false; // jshint ignore:line
+            expect(sinkAppend.called).to.be.false; // jshint ignore:line
+        });
+
+        it('keeps the buffered copy once the playhead has passed the segment', async function () {
+            playbackController.getTime.returns(2.5);
+            expect(await override.appendUpgrade(media(high))).to.be.false; // jshint ignore:line
+            expect(sinkAppend.called).to.be.false; // jshint ignore:line
+        });
+
+        it('appends nothing for a segment it never appended', async function () {
+            expect(await override.appendUpgrade(media(high, 7))).to.be.false; // jshint ignore:line
+            expect(sinkAppend.called).to.be.false; // jshint ignore:line
+        });
+
+        it('an upgraded copy is what a later refetch is measured against', async function () {
+            await override.appendUpgrade(media(high));
+            expect(await override.appendUpgrade(media({ id: 'video_2000k', bandwidth: 2000000 }))).to.be.false; // jshint ignore:line
+            expect(sinkAppend.calledOnce).to.be.true; // jshint ignore:line
         });
     });
 
@@ -321,15 +897,15 @@ describe('DodgeBufferControllerOverride', function () {
             expect(mockParent.appendToBuffer.callCount).to.equal(3);
 
             expect(mockParent.changeType.getCall(0).args[0]).to.equal(alternateRep);
-            expect(mockParent.changeType.getCall(0).calledBefore(mockParent.appendToBuffer.getCall(0))).to.be.true; // jshint ignore:line
+            expect(mockParent.changeType.getCall(0).calledBefore(mockParent.appendToBuffer.getCall(0))).to.be.true;
 
             expect(mockParent.appendToBuffer.getCall(0).args[0]).to.equal(alternateInit);
             expect(mockParent.appendToBuffer.getCall(1).args[0]).to.equal(chunk);
             expect(mockParent.appendToBuffer.getCall(1).args[1]).to.equal(request);
 
             expect(mockParent.changeType.getCall(1).args[0]).to.equal(homeRep);
-            expect(mockParent.changeType.getCall(1).calledAfter(mockParent.appendToBuffer.getCall(1))).to.be.true; // jshint ignore:line
-            expect(mockParent.changeType.getCall(1).calledBefore(mockParent.appendToBuffer.getCall(2))).to.be.true; // jshint ignore:line
+            expect(mockParent.changeType.getCall(1).calledAfter(mockParent.appendToBuffer.getCall(1))).to.be.true;
+            expect(mockParent.changeType.getCall(1).calledBefore(mockParent.appendToBuffer.getCall(2))).to.be.true;
 
             expect(mockParent.appendToBuffer.getCall(2).args[0]).to.equal(homeInit);
             expect(mockParent._onMediaFragmentLoaded.called).to.be.false; // jshint ignore:line
@@ -887,6 +1463,53 @@ describe('DodgeBufferControllerOverride', function () {
             expect(override.getIsBufferingCompleted()).to.be.true; // jshint ignore:line
         });
 
+        it('the trailing phase reads as open from its start until the stream leaves it', function () {
+            mockParent.getIsBufferingCompleted.returns(true);
+            expect(override.isTrailingPhaseOpen()).to.be.false; // jshint ignore:line
+            enterTrailing();
+            expect(override.isTrailingPhaseOpen()).to.be.true; // jshint ignore:line
+            dashHandler.getIsTrailing.returns(false); // last cycle requested, response in flight
+            expect(override.isTrailingPhaseOpen()).to.be.true; // jshint ignore:line
+            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            expect(override.isTrailingPhaseOpen()).to.be.true; // jshint ignore:line
+        });
+
+        it('reset() closes the trailing phase', function () {
+            mockParent.getIsBufferingCompleted.returns(true);
+            enterTrailing();
+            dashHandler.getIsTrailing.returns(false);
+            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            override.reset();
+            expect(override.isTrailingPhaseOpen()).to.be.false; // jshint ignore:line
+        });
+
+        it('a content cycle after the release closes the trailing phase', function () {
+            // A seek back into content after the phase completed: gap jumping is
+            // vanilla again from here, and the phase reopens when trailing resumes.
+            mockParent.getIsBufferingCompleted.returns(true);
+            enterTrailing();
+            dashHandler.getIsTrailing.returns(false);
+            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            override.onBufferCycleLoaded({ representation: { segmentDuration: 4 }, actualDuration: 4 });
+            expect(override.isTrailingPhaseOpen()).to.be.false; // jshint ignore:line
+        });
+
+        it('a non-trailing padding after the release closes the trailing phase', function () {
+            mockParent.getIsBufferingCompleted.returns(true);
+            enterTrailing();
+            dashHandler.getIsTrailing.returns(false);
+            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            override.onPaddingLoaded({ trail: false, buffer: false, representation: { segmentDuration: 4 } });
+            expect(override.isTrailingPhaseOpen()).to.be.false; // jshint ignore:line
+        });
+
+        it('a seek out of the phase before the release keeps it open while the deferral stands', function () {
+            enterTrailing();
+            dashHandler.getIsTrailing.returns(false);
+            override.onPaddingLoaded({ trail: false, buffer: false, representation: { segmentDuration: 4 } });
+            expect(override.isTrailingPhaseOpen()).to.be.true; // jshint ignore:line
+        });
+
         it('a seek out of the trailing phase does not lift the deferral', function () {
             mockParent.getIsBufferingCompleted.returns(true);
             enterTrailing();
@@ -918,10 +1541,10 @@ describe('DodgeBufferControllerOverride', function () {
             override.updateBufferLevel();
         }
 
-        it('re-asserts the parent completion on the final trailing padding so the stream can end', function () {
+        it('releases the parent completion on the final trailing padding so the stream can end', function () {
             // BufferController._checkIfBufferingCompleted is one-shot on its own
             // private flag, so nothing fires BUFFERING_COMPLETED a second time.
-            // Without this re-assert Stream never re-evaluates and the media source
+            // Without this release Stream never re-evaluates and the media source
             // is never ended.
             mockParent.getIsBufferingCompleted.returns(true);
             enterTrailing();
@@ -932,7 +1555,7 @@ describe('DodgeBufferControllerOverride', function () {
             expect(mockParent.setIsBufferingCompleted.calledOnceWith(true)).to.be.true; // jshint ignore:line
         });
 
-        it('does not re-assert on a trailing padding that is not the last one', function () {
+        it('does not release on a trailing padding that is not the last one', function () {
             mockParent.getIsBufferingCompleted.returns(true);
             enterTrailing();
 
@@ -941,7 +1564,7 @@ describe('DodgeBufferControllerOverride', function () {
             expect(mockParent.setIsBufferingCompleted.called).to.be.false; // jshint ignore:line
         });
 
-        it('does not re-assert when the parent never completed buffering', function () {
+        it('does not release when the parent never completed buffering', function () {
             mockParent.getIsBufferingCompleted.returns(false);
             enterTrailing();
             dashHandler.getIsTrailing.returns(false);
@@ -951,7 +1574,7 @@ describe('DodgeBufferControllerOverride', function () {
             expect(mockParent.setIsBufferingCompleted.called).to.be.false; // jshint ignore:line
         });
 
-        it('re-asserts only once even if further trailing padding lands', function () {
+        it('releases only once even if further trailing padding arrives', function () {
             mockParent.getIsBufferingCompleted.returns(true);
             enterTrailing();
             dashHandler.getIsTrailing.returns(false);
@@ -994,12 +1617,220 @@ describe('DodgeBufferControllerOverride', function () {
             expect(mockParent.setIsBufferingCompleted.calledOnceWith(true)).to.be.true; // jshint ignore:line
         });
 
-        it('does not re-assert when the defense never trailed at all', function () {
+        it('does not release when the defense never trailed at all', function () {
             mockParent.getIsBufferingCompleted.returns(true);
 
             override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
 
             expect(mockParent.setIsBufferingCompleted.called).to.be.false; // jshint ignore:line
+        });
+    });
+
+    describe('completion held while cycles remain unrequested', function () {
+
+        const content = { representation: { segmentDuration: 2 }, actualDuration: 2 };
+
+        it('hides the parent completion while the handler has unrequested cycles', function () {
+            mockParent.getIsBufferingCompleted.returns(true);
+            dashHandler.hasUnrequestedCycles.returns(true);
+            expect(override.getIsBufferingCompleted()).to.be.false; // jshint ignore:line
+        });
+
+        it('does not release on a content cycle while cycles still remain', function () {
+            mockParent.getIsBufferingCompleted.returns(true);
+            dashHandler.hasUnrequestedCycles.returns(true);
+            override.getIsBufferingCompleted();
+
+            override.onBufferCycleLoaded(content);
+
+            expect(mockParent.setIsBufferingCompleted.called).to.be.false; // jshint ignore:line
+        });
+
+        it('releases the parent completion on the content cycle that arrives after the last request', function () {
+            mockParent.getIsBufferingCompleted.returns(true);
+            dashHandler.hasUnrequestedCycles.returns(true);
+            override.getIsBufferingCompleted();
+
+            dashHandler.hasUnrequestedCycles.returns(false);
+            override.onBufferCycleLoaded(content);
+
+            expect(mockParent.setIsBufferingCompleted.calledOnceWith(true)).to.be.true; // jshint ignore:line
+            expect(override.getIsBufferingCompleted()).to.be.true; // jshint ignore:line
+        });
+
+        it('keeps hiding it after the last request until that response arrives', function () {
+            mockParent.getIsBufferingCompleted.returns(true);
+            dashHandler.hasUnrequestedCycles.returns(true);
+            override.getIsBufferingCompleted();
+
+            dashHandler.hasUnrequestedCycles.returns(false);
+            expect(override.getIsBufferingCompleted()).to.be.false; // jshint ignore:line
+        });
+
+        it('releases only once', function () {
+            mockParent.getIsBufferingCompleted.returns(true);
+            dashHandler.hasUnrequestedCycles.returns(true);
+            override.getIsBufferingCompleted();
+            dashHandler.hasUnrequestedCycles.returns(false);
+
+            override.onBufferCycleLoaded(content);
+            override.onBufferCycleLoaded(content);
+
+            expect(mockParent.setIsBufferingCompleted.calledOnce).to.be.true; // jshint ignore:line
+        });
+
+        it('does not release when nothing was hidden', function () {
+            mockParent.getIsBufferingCompleted.returns(true);
+            override.onBufferCycleLoaded(content);
+            expect(mockParent.setIsBufferingCompleted.called).to.be.false; // jshint ignore:line
+        });
+
+        it('releases on a non-trailing padding cycle that arrives after the last request', function () {
+            mockParent.getIsBufferingCompleted.returns(true);
+            dashHandler.hasUnrequestedCycles.returns(true);
+            override.getIsBufferingCompleted();
+            dashHandler.hasUnrequestedCycles.returns(false);
+
+            override.onPaddingLoaded({ trail: false, buffer: true, representation: { segmentDuration: 2 } });
+
+            expect(mockParent.setIsBufferingCompleted.calledOnceWith(true)).to.be.true; // jshint ignore:line
+        });
+
+        it('does not open the trailing phase, so gap handling stays vanilla', function () {
+            mockParent.getIsBufferingCompleted.returns(true);
+            dashHandler.hasUnrequestedCycles.returns(true);
+            override.getIsBufferingCompleted();
+            expect(override.isTrailingPhaseOpen()).to.be.false; // jshint ignore:line
+
+            dashHandler.hasUnrequestedCycles.returns(false);
+            override.onBufferCycleLoaded(content);
+            expect(override.isTrailingPhaseOpen()).to.be.false; // jshint ignore:line
+        });
+
+        it('hands over to the trailing deferral, which releases once at the final padding', function () {
+            mockParent.getIsBufferingCompleted.returns(true);
+            dashHandler.hasUnrequestedCycles.returns(true);
+            override.getIsBufferingCompleted();
+
+            // The last content segment lands with the trailing block still to go.
+            dashHandler.getIsTrailing.returns(true);
+            override.updateBufferLevel();
+            override.onBufferCycleLoaded(content);
+            expect(mockParent.setIsBufferingCompleted.called).to.be.false; // jshint ignore:line
+
+            dashHandler.getIsTrailing.returns(false);
+            dashHandler.hasUnrequestedCycles.returns(false);
+            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 2 } });
+
+            expect(mockParent.setIsBufferingCompleted.calledOnceWith(true)).to.be.true; // jshint ignore:line
+            expect(override.getIsBufferingCompleted()).to.be.true; // jshint ignore:line
+        });
+
+        it('reset() clears the hold', function () {
+            mockParent.getIsBufferingCompleted.returns(true);
+            dashHandler.hasUnrequestedCycles.returns(true);
+            override.getIsBufferingCompleted();
+            dashHandler.hasUnrequestedCycles.returns(false);
+
+            override.reset();
+
+            expect(override.getIsBufferingCompleted()).to.be.true; // jshint ignore:line
+        });
+    });
+
+    describe('merged into the real BufferController through FactoryMaker', function () {
+        let merged, mergedContext;
+
+        beforeEach(function () {
+            mergedContext = createDodgeContext();
+            Debug(mergedContext).getInstance();
+            mergedContext._dodgeHandler = dodgeHandler;
+            FactoryMaker.extend('BufferController', DodgeBufferControllerOverride, true, mergedContext);
+            merged = BufferController(mergedContext).create({
+                streamInfo: { id: 'DUMMY_STREAM-01' },
+                type: 'video',
+                dashHandler,
+                // The parent's own buffer-level code runs too, so it needs the full mock.
+                playbackController: Object.assign(new PlaybackControllerMock(),
+                    { getTime: playbackController.getTime }),
+                capabilities,
+                dashMetrics: new DashMetricsMock(),
+                errHandler: new ErrorHandlerMock(),
+                streamController: new StreamControllerMock(),
+                mediaController: new MediaControllerMock(),
+                adapter: new AdapterMock(),
+                textController: new TextControllerMock(),
+                abrController: new AbrControllerMock(),
+                representationController: new RepresentationControllerMock(),
+                mediaPlayerModel: new MediaPlayerModelMock(),
+                settings: Settings(mergedContext).getInstance(),
+            });
+        });
+
+        afterEach(function () {
+            merged.reset();
+        });
+
+        it('every method the override returns is installed on the merged instance', function () {
+            for (const name of Object.keys(override)) {
+                expect(merged[name], name).to.be.a('function');
+            }
+        });
+
+        function mergedStates(run) {
+            const states = [];
+            const listener = {};
+            const record = (e) => states.push(e.playheadState === undefined ? e.state : e.playheadState);
+            const bus = EventBus(mergedContext).getInstance();
+            bus.on(Events.BUFFER_LEVEL_STATE_CHANGED, record, listener);
+            try {
+                run();
+            } finally {
+                bus.off(Events.BUFFER_LEVEL_STATE_CHANGED, record, listener);
+            }
+            return states;
+        }
+
+        it('a defended stream\'s playhead stalls when its video runs out, whatever its mock buffer holds outside the trailing phase', function () {
+            const states = mergedStates(() => merged.onBufferCycleLoaded({
+                representation: { segmentDuration: 2 },
+                actualDuration: 0.5
+            }));
+            expect(states).to.deep.equal([MetricsConstants.BUFFER_EMPTY]);
+        });
+
+        it('a defended stream\'s ABR state follows the level the scheduler reads while its playhead stalls on real media', function () {
+            dashHandler.getIsDefended = sinon.stub().returns(true);
+            const seen = [];
+            const listener = {};
+            const record = (e) => seen.push([e.state, e.playheadState]);
+            const bus = EventBus(mergedContext).getInstance();
+            bus.on(Events.BUFFER_LEVEL_STATE_CHANGED, record, listener);
+            try {
+                merged.onBufferCycleLoaded({ representation: { segmentDuration: 2 }, actualDuration: 0.5 });
+            } finally {
+                bus.off(Events.BUFFER_LEVEL_STATE_CHANGED, record, listener);
+            }
+            expect(seen).to.deep.equal([[MetricsConstants.BUFFER_LOADED, MetricsConstants.BUFFER_EMPTY]]);
+        });
+
+        it('in the trailing phase the padding past the end of the content holds a stall off', function () {
+            dashHandler.getIsTrailing.returns(true);
+            const states = mergedStates(() => {
+                merged.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+                merged.updateBufferLevel();
+            });
+            expect(states).to.deep.equal([MetricsConstants.BUFFER_LOADED]);
+        });
+
+        it('the merged instance answers isTrailingPhaseOpen from the override', function () {
+            expect(merged.isTrailingPhaseOpen()).to.be.false; // jshint ignore:line
+            dashHandler.getIsTrailing.returns(true);
+            merged.updateBufferLevel();
+            dashHandler.getIsTrailing.returns(false); // last cycle requested, response in flight
+            expect(merged.isTrailingPhaseOpen()).to.be.true; // jshint ignore:line
+            merged.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            expect(merged.isTrailingPhaseOpen()).to.be.true; // jshint ignore:line
         });
     });
 });

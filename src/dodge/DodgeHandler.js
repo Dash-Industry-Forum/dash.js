@@ -31,7 +31,7 @@
 
 import DataChunk from '../streaming/vo/DataChunk.js';
 import DashJSError from '../streaming/vo/DashJSError.js';
-import DefenseRegistry from './DefenseRegistry.js';
+import DefenseRegistry, { getReleaseCycleIndex, getReleasedFloor } from './DefenseRegistry.js';
 import DodgeBufferControllerOverride from './overrides/DodgeBufferControllerOverride.js';
 import DodgeDashHandlerOverride from './overrides/DodgeDashHandlerOverride.js';
 import DodgeErrors from './errors/DodgeErrors.js';
@@ -47,6 +47,8 @@ import DashManifestModel from '../dash/models/DashManifestModel.js';
 import { getDodgeDebug, setDodgeDebug } from './utils/DodgeDebug.js';
 import { setDodgeSettings } from './utils/DodgeSettings.js';
 import { createStrictModeReader, resolveNumericSetting } from './utils/StrictMode.js';
+import { createPlayheadClock } from './utils/PlayheadClock.js';
+import { getSwitchDryTimeInSeconds } from './utils/SwitchCost.js';
 import FactoryMaker from '../core/FactoryMaker.js';
 import EventBus from '../core/EventBus.js';
 import { HTTPRequest } from '../streaming/vo/metrics/HTTPRequest.js';
@@ -101,6 +103,7 @@ function DodgeHandler(config) {
         defenseRegistry,
         dashManifestModel,
         getStrictMode,
+        playheadClock,
         instance;
 
     // Per-stream state, keeps track of partial segments and pending events.
@@ -113,6 +116,8 @@ function DodgeHandler(config) {
         dashManifestModel = DashManifestModel(context).getInstance();
         getStrictMode = createStrictModeReader(settings, logger);
         streamState = new Map();
+        // One clock per player instance, shared by the video and audio buffer controllers.
+        playheadClock = createPlayheadClock();
     }
 
     // ************************************************************************
@@ -146,13 +151,19 @@ function DodgeHandler(config) {
      */
     function registerEvents() {
         // Set high priority to intercept before FragmentController
-        eventBus.on(events.FRAGMENT_LOADING_COMPLETED, _onFragmentLoadingCompleted, instance, { priority: EventBus.EVENT_PRIORITY_HIGH });
+        eventBus.on(events.FRAGMENT_LOADING_COMPLETED, _onFragmentLoadingCompleted, instance,
+            { priority: EventBus.EVENT_PRIORITY_HIGH });
         // No special priority needed, these are Dodge-specific events
         eventBus.on(events.INIT_FRAGMENT_PARTIAL, _onPartialSegment, instance);
         eventBus.on(events.MEDIA_FRAGMENT_PARTIAL, _onPartialSegment, instance);
         eventBus.on(events.PADDING_LOADED, _onPaddingLoaded, instance);
         eventBus.on(events.REPRESENTATION_SWITCHED, _onRepresentationSwitched, instance);
         eventBus.on(events.STREAM_TEARDOWN_COMPLETE, _onStreamTeardownComplete, instance);
+        // The playhead clock follows playback.
+        eventBus.on(events.PLAYBACK_PLAYING, _onPlaybackPlaying, instance);
+        eventBus.on(events.PLAYBACK_PAUSED, _onPlaybackPaused, instance);
+        eventBus.on(events.PLAYBACK_SEEKING, _onPlaybackSeeking, instance);
+        eventBus.on(events.PLAYBACK_RATE_CHANGED, _onPlaybackRateChanged, instance);
         // NEED_KEY is observed for diagnostics only.
         if (events.NEED_KEY) {
             eventBus.on(events.NEED_KEY, _onNeedKey, instance);
@@ -195,6 +206,7 @@ function DodgeHandler(config) {
         // the previous one left behind.
         defenseRegistry.reset();
         streamState.clear();
+        playheadClock.forget();
 
         if (!defenseRegistry.addExtendedManifest(extended)) {
             logger.debug('Extended manifest rejected by DefenseRegistry');
@@ -241,6 +253,33 @@ function DodgeHandler(config) {
         // symmetric (always-refetch) behavior.
         if (strictMode !== DodgeConstants.STRICT_MODE.NONE && settings.get().streaming.cacheInitSegments) {
             logger.warn('streaming.cacheInitSegments is enabled - ABR-driven init refetches on quality switches are not controlled by the extended manifest');
+        }
+
+        // dash.js 5 buffers to bufferTimeAtTopQualityLongForm instead of
+        // bufferTimeAtTopQuality at the top quality when the MPD declares at
+        // least longFormContentDurationThreshold seconds. Burst timing then
+        // depends on the title's declared duration, which the members of an
+        // anonymity set need not share.
+        const buffer = settings.get().streaming.buffer;
+        if (strictMode !== DodgeConstants.STRICT_MODE.NONE &&
+                Number.isFinite(buffer.longFormContentDurationThreshold) &&
+                buffer.bufferTimeAtTopQualityLongForm !== buffer.bufferTimeAtTopQuality) {
+            logger.warn('streaming.buffer.longFormContentDurationThreshold is ' + buffer.longFormContentDurationThreshold +
+                ' s - titles at least that long buffer to ' + buffer.bufferTimeAtTopQualityLongForm + ' s at the top quality instead of ' +
+                buffer.bufferTimeAtTopQuality + ' s, so burst timing depends on the declared duration');
+        }
+
+        // A defended stream fetches in the defended streams's order, never by time.
+        // A playhead that runs on past its video, as some browsers (e.g., Chrome) let
+        // the sound carry it once the video runs out, would leave the video behind
+        // for good: what the defended stream fetches next lies behind the playhead,
+        // and dash.js prunes it. dash.js's synthetic stall events hold the playhead
+        // while a stream's buffer is at the stall threshold. Unlike the settings
+        // below, this one is needed for playback, so it is turned on.
+        if (!settings.get().streaming.buffer.syntheticStallEvents.enabled) {
+            settings.update({ streaming: { buffer: { syntheticStallEvents: { enabled: true } } } });
+            logger.warn('streaming.buffer.syntheticStallEvents turned on: a defended stream fetches in the defended stream\'s order and ' +
+                'cannot catch up with a playhead that runs on past its video');
         }
 
         // In 'max' mode, warn about settings that the defense designer
@@ -981,6 +1020,74 @@ function DodgeHandler(config) {
     }
 
     /**
+     * Cycle position of the last data request whose response has arrived, for
+     * one media type and home representation of a stream, or -1.
+     *
+     * @param {string} streamId
+     * @param {string} mediaType
+     * @param {string} label - Home representation id.
+     * @returns {number}
+     */
+    function getLastCompletedCycle(streamId, mediaType, label) {
+        const state = streamState.get(streamId);
+        const lastCompleted = state ? state.lastCompleted.get(mediaType + ':' + label) : undefined;
+        return lastCompleted === undefined ? -1 : lastCompleted;
+    }
+
+    /**
+     * Whether ABR's switch of a defended stream from `from` to `to` waits.
+     *
+     * @param {string} streamId
+     * @param {string} mediaType
+     * @param {Object} from - The representation playing.
+     * @param {Object} to - The representation ABR chose.
+     * @param {{bufferLevel: number, throughputInKbit: number, latencyInMs: number}} abrInputs - What ABR read.
+     * @returns {boolean}
+     */
+    function shouldHoldSwitch(streamId, mediaType, from, to, abrInputs) {
+        if (!from || !to || from.id === to.id) {
+            return false;
+        }
+        // Both representations must be defended; otherwise never hold.
+        const period = to.adaptation && to.adaptation.period ? to.adaptation.period.index : null;
+        const fromStream = defenseRegistry.getDefendedStreamInfo(from.id, period);
+        const toStream = defenseRegistry.getDefendedStreamInfo(to.id, period);
+        if (!fromStream || !toStream) {
+            return false;
+        }
+        // Cursor: the next position to complete. If no buffer directive releases anything
+        // from there on (every segment already released: trailing padding), hold every switch.
+        const position = getLastCompletedCycle(streamId, mediaType, from.id) + 1;
+        if (getReleaseCycleIndex(fromStream, getReleasedFloor(fromStream, position)) < 0) {
+            logger.debug('Holding the ' + mediaType + ' switch from ' + from.id + ' to ' + to.id +
+                ': every segment has been released');
+            return true;
+        }
+        // Never hold: a switch down, a target stream without prefetchBursts, or a switch before
+        // playback when a start level (initialBufferLevel) makes the player wait for the refetch
+        // anyway (it only lengthens startup).
+        const isBeforePlayback = isNaN(playheadClock.getTime(Date.now() / 1000));
+        if (!(to.bandwidth > from.bandwidth) || !(toStream['prefetchBursts'] > 0) ||
+                (isBeforePlayback && settings.get().streaming.buffer.initialBufferLevel > 0)) {
+            return false;
+        }
+        // Mean wait the scheduler adds before each request: base + half the random part.
+        const waitInMs = resolveNumericSetting(settings, 'scheduleWaitBase').value +
+            resolveNumericSetting(settings, 'scheduleWaitRandom').value / 2;
+        const dryTimeInSeconds = getSwitchDryTimeInSeconds(fromStream, toStream, position,
+            { throughputInKbit: abrInputs.throughputInKbit, latencyInMs: abrInputs.latencyInMs, waitInMs });
+        // Allow when the cost is unknown, or the buffer covers the refetch (dry time) plus one
+        // more segment.
+        if (dryTimeInSeconds === null || abrInputs.bufferLevel >= dryTimeInSeconds + (to.segmentDuration || 0)) {
+            return false;
+        }
+        logger.debug('Holding the ' + mediaType + ' switch from ' + from.id + ' to ' + to.id + ': its refetch takes about ' +
+            dryTimeInSeconds.toFixed(1) + ' s at ' + Math.round(abrInputs.throughputInKbit) + ' kbit/s, with ' +
+            abrInputs.bufferLevel.toFixed(1) + ' s buffered');
+        return true;
+    }
+
+    /**
      * True when a download failure has permanently stalled this stream and
      * media type, so nothing further should be scheduled for it.
      *
@@ -1038,14 +1145,45 @@ function DodgeHandler(config) {
     }
 
     /**
-     * True when Dodge playback has entered the trailing padding phase
-     * (at least one active stream processor is currently trailing).
+     * Whether the loader overrides pad a request: every request while
+     * the source is an extended manifest, from the moment
+     * tryProcessExtendedManifest() accepts it until the source is torn down,
+     * and a manifest request when strictMode is 'manifest' or 'max', which
+     * play nothing but extended manifests.
+     * @param {object} [request] - The request HTTPLoader hands the loader
+     * (`commonMediaRequest.customData.request`).
+     * @returns {boolean}
+     */
+    function shouldPadRequest(request) {
+        if (defenseRegistry.hasContent()) {
+            return true;
+        }
+        const strictMode = getStrictMode();
+        return !!request && request.type === HTTPRequest.MPD_TYPE &&
+            (strictMode === DodgeConstants.STRICT_MODE.MANIFEST || strictMode === DodgeConstants.STRICT_MODE.MAX);
+    }
+
+    /**
+     * True when Dodge playback is in the trailing padding phase: at least one
+     * active stream processor's handler is trailing, or its buffer controller
+     * still holds the phase open, from the first trailing cycle until the
+     * stream has left the phase (see DodgeBufferControllerOverride
+     * .isTrailingPhaseOpen). The gap controller reads this to suppress the
+     * jump to the declared end, so it has to cover the whole phase: the last
+     * response's flight, and the hand-off from the released completion to the
+     * media source's end-of-stream.
      * @returns {boolean}
      */
     function isDodgeTrailing() {
         if (!streamController) { return false; }
-        return streamController.getActiveStreamProcessors()
-            .some(sp => sp.getDashHandler() && sp.getDashHandler().getIsTrailing());
+        const stream = streamController.getActiveStream && streamController.getActiveStream();
+        if (stream && stream.getHasFinishedBuffering && stream.getHasFinishedBuffering()) { return false; }
+        return streamController.getActiveStreamProcessors().some((sp) => {
+            const dashHandler = sp.getDashHandler && sp.getDashHandler();
+            if (dashHandler && dashHandler.getIsTrailing && dashHandler.getIsTrailing()) { return true; }
+            const bc = sp.getBufferController && sp.getBufferController();
+            return !!(bc && bc.isTrailingPhaseOpen && bc.isTrailingPhaseOpen());
+        });
     }
 
     /**
@@ -1076,6 +1214,7 @@ function DodgeHandler(config) {
     }
     
     function _onStreamTeardownComplete() {
+        playheadClock.forget();
         if (!defenseRegistry.hasContent() && streamState.size === 0) {
             return;
         }
@@ -1091,6 +1230,10 @@ function DodgeHandler(config) {
         eventBus.off(events.PADDING_LOADED, _onPaddingLoaded, instance);
         eventBus.off(events.REPRESENTATION_SWITCHED, _onRepresentationSwitched, instance);
         eventBus.off(events.STREAM_TEARDOWN_COMPLETE, _onStreamTeardownComplete, instance);
+        eventBus.off(events.PLAYBACK_PLAYING, _onPlaybackPlaying, instance);
+        eventBus.off(events.PLAYBACK_PAUSED, _onPlaybackPaused, instance);
+        eventBus.off(events.PLAYBACK_SEEKING, _onPlaybackSeeking, instance);
+        eventBus.off(events.PLAYBACK_RATE_CHANGED, _onPlaybackRateChanged, instance);
         if (events.NEED_KEY) {
             eventBus.off(events.NEED_KEY, _onNeedKey, instance);
         }
@@ -1099,6 +1242,46 @@ function DodgeHandler(config) {
         }
         defenseRegistry.reset();
         streamState.clear();
+        playheadClock.forget();
+    }
+
+    // ************************************************************************
+    // THE PLAYHEAD CLOCK
+    // ************************************************************************
+
+    /**
+     * The playhead a player without holes would have, which a defended stream's
+     * buffer controller measures its level against (utils/PlayheadClock.js).
+     * One per player, since the media types share the playhead.
+     * @returns {Object}
+     */
+    // Read by DodgeBufferControllerOverride and by shouldHoldSwitch.
+    function getPlayheadClock() {
+        return playheadClock;
+    }
+
+    // dash.js playback events drive the clock; e.playingTime is the real playhead
+    // when playback (re)starts.
+    function _onPlaybackPlaying(e) {
+        playheadClock.play(Date.now() / 1000, e.playingTime);
+    }
+
+    function _onPlaybackPaused() {
+        playheadClock.pause(Date.now() / 1000);
+    }
+
+    // Not triggered for an internal seek, which is how the gap controller jumps
+    // a hole, so only a seek of the viewer's starts the clock again.
+    function _onPlaybackSeeking() {
+        playheadClock.forget();
+    }
+
+    // A synthetic stall halts the real playhead with a rate of 0 when a member's own media runs out;
+    // the clock stops where a player without holes would, at the buffer's nominal end, so it runs on.
+    function _onPlaybackRateChanged(e) {
+        if (e.playbackRate > 0) {
+            playheadClock.setRate(Date.now() / 1000, e.playbackRate);
+        }
     }
 
     // ************************************************************************
@@ -1209,6 +1392,12 @@ function DodgeHandler(config) {
             return taken.reverse();
         }
 
+        // Pieces of a refetch that the switch cut short would never complete.
+        // On a representation switch of this media type: drop collected refetch
+        // pieces (see _collectUpgrade); their segment's refetch was cut short by
+        // the switch and would never complete.
+        state.upgradePieces = state.upgradePieces.filter((p) => p.request.mediaType !== e.mediaType);
+
         const stale = take(state.pendingInit).concat(take(state.pendingMedia));
         if (stale.length === 0) {
             return;
@@ -1241,11 +1430,11 @@ function DodgeHandler(config) {
         }
     }
 
-    // Partial segment download: start schedule timer
+    // Partial segment download: start schedule timer. No quality switch after
+    // a piece unless it carried a buffer flag, as for padding.
     function _onPartialSegment(e) {
         if (!e.suppress) {
-            // No quality switches after partial segment downloads
-            _schedule(false, e.mediaType);
+            _schedule(e.bufferFlag || false, e.mediaType);
         }
     }
 
@@ -1276,6 +1465,8 @@ function DodgeHandler(config) {
                 pendingInit: [],
                 pendingMedia: [],
                 stalled: new Set(),
+                lastCompleted: new Map(),
+                upgradePieces: [],
             });
         }
         return streamState.get(streamId);
@@ -1380,6 +1571,19 @@ function DodgeHandler(config) {
 
         const state = _getStreamState(strInfo.id);
         const { partialSegments, pendingInit, pendingMedia } = state;
+        // Record the position this response completes (cyclePosition is set by
+        // the DashHandler override).
+        if (!isInit && request.cyclePosition !== undefined) {
+            state.lastCompleted.set(request.mediaType + ':' + (request.homeRepresentationId || request.representation.id),
+                request.cyclePosition);
+        }
+
+        // A demoted request: part of a segment the player already has, refetched
+        // after a switch (handled as padding). Its bytes are collected and may
+        // replace the buffered copy.
+        if (request.demoted && !isInit && !request.homeRepresentationId) {
+            _collectUpgrade(state, request, bytes, strInfo.id);
+        }
 
         // Check if any pending events should be fired first.
         // Pending events are stored in reverse chronological order.
@@ -1455,7 +1659,8 @@ function DodgeHandler(config) {
         // sequence, just propagate a partial event. If it's a padding
         // download, propagate a padding loaded event.
         if (request.full) {
-            const response = _concatPartialSegments(partialSegments, request.index, request.representation.id, request.mediaType);
+            const response = _concatPartialSegments(partialSegments, request.index, request.representation.id,
+                request.mediaType);
             const chunk = _createDataChunk(response, request, strInfo.id, true);
 
             // Buffer the current segment when buffer is boolean true, or when
@@ -1508,20 +1713,13 @@ function DodgeHandler(config) {
             };
         }
 
-        // Determine whether quality checks should be enabled. Rules:
-        //  - data fragment loaded with buffer = true or selective array: yes
-        //  - padding with active buffer and at least one data secondary: yes
-        //  - init fragment loaded: no
-        //  - partial (init or data): no
         const hasDataSecondary = secondaryEvents.some(
             ev => ev.event === events.MEDIA_FRAGMENT_LOADED
         );
-        let enableQualityCheck = false;
-        if (primaryEvent.event === events.MEDIA_FRAGMENT_LOADED) {
-            enableQualityCheck = _isBufferActive(request.buffer);
-        } else if (primaryEvent.event === events.PADDING_LOADED) {
-            enableQualityCheck = _isBufferActive(request.buffer) && hasDataSecondary;
-        }
+        // ABR may check quality at every buffer (a response carrying a buffer
+        // directive that releases media), never on an init response.
+        const enableQualityCheck = !isInit && _isBufferActive(request.buffer) &&
+            (primaryEvent.event === events.MEDIA_FRAGMENT_LOADED || hasDataSecondary);
 
         // Release order is segment order, not download order. A defense may
         // download segment 3 before segment 2, but the SourceBuffer must still
@@ -1557,12 +1755,9 @@ function DodgeHandler(config) {
             // needs its duration variance absorbed. BufferController._onAppended
             // gates that on e.request, so each release carries the request that
             // fetched it.
-            //
-            // The two flags that gate belong to the flush rather than to the
-            // fetch, though. Copy them from the flushing request.
             if (event.request) {
                 event.request.buffer = request.buffer;
-                event.request.trail = request.trail;
+                event.request.trail = request.trail && event.event !== events.MEDIA_FRAGMENT_LOADED;
             }
 
             eventBus.trigger(event.event,
@@ -1600,6 +1795,62 @@ function DodgeHandler(config) {
                 },
                 { streamId: strInfo.id, mediaType: request.mediaType }
             );
+        }
+    }
+
+    /**
+     * A segment the player already has, fetched again after a resume (its
+     * cycles are demoted to padding, since the plan's later cycles do not need
+     * it). Its pieces are kept aside, and once the cycle that completes it has
+     * arrived and they cover it from its first byte, the whole segment goes to
+     * the buffer controller, which appends it if it is a better copy than the
+     * buffered one (R2.16). Nothing else changes: the responses are padding
+     * in every event, so scheduling and the mock buffer go on as before.
+     *
+     * @param {Object} state - The stream's state.
+     * @param {Object} request - The demoted request that just completed.
+     * @param {ArrayBuffer} bytes - Its response.
+     * @param {string} streamId
+     */
+    function _collectUpgrade(state, request, bytes, streamId) {
+        state.upgradePieces.push({ request, response: new Uint8Array(bytes) });
+        if (!request.demotedFull) {
+            return;
+        }
+        // Pieces of this same segment (index, media type, representation),
+        // as byte spans [start, end] sorted by start.
+        const isSameSegment = (piece) => piece.request.index === request.index &&
+            piece.request.mediaType === request.mediaType &&
+            piece.request.representation.id === request.representation.id;
+        const spans = state.upgradePieces.filter(isSameSegment).map((piece) => {
+            const range = _parseRequestRange(piece.request);
+            return [range.start, range.end < 0 ? range.start + piece.response.byteLength - 1 : range.end];
+        }).sort((a, b) => a[0] - b[0]);
+        // Walk the spans from the segment's first byte: any uncovered bytes
+        // means the copy is incomplete (not offered).
+        let nextByte = request.originalRange ? _parseRequestRange({ originalRange: request.originalRange }).start : 0;
+        let isWhole = true;
+        for (const [start, end] of spans) {
+            if (start > nextByte) {
+                isWhole = false;
+                break;
+            }
+            nextByte = Math.max(nextByte, end + 1);
+        }
+        // Same assembler as for normal pieces (it also removes the used
+        // pieces from the list).
+        const assembled = _concatPartialSegments(state.upgradePieces, request.index, request.representation.id,
+            request.mediaType);
+        if (!isWhole) {
+            logger.debug('Refetched ' + request.mediaType + ' segment ' + request.index + ' is not whole, not offered as an upgrade');
+            return;
+        }
+        const sp = _getStreamProcessor(request.mediaType);
+        const bc = sp && sp.getBufferController ? sp.getBufferController() : null;
+        if (bc && bc.appendUpgrade) {
+            // DodgeBufferControllerOverride.appendUpgrade decides whether it
+            // goes in (better copy, safe to replace).
+            bc.appendUpgrade(_createDataChunk(assembled, request, streamId, true));
         }
     }
 
@@ -1728,7 +1979,11 @@ function DodgeHandler(config) {
         getStreamStats,
         isDodgeActive,
         isDodgeTrailing,
+        shouldPadRequest,
         isStalled,
+        getLastCompletedCycle,
+        getPlayheadClock,
+        shouldHoldSwitch,
         recordStall,
         setLastInitializedRepresentation,
         appendDataCycles,

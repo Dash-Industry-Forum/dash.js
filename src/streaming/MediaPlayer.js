@@ -994,7 +994,8 @@ function MediaPlayer() {
      * fired `ended`. Primarily useful with Dodge's trailing padding phase; can be
      * used to update the UI to indicate "finishing up", for example.
      * @returns {number} Time since stream end in seconds
-     * @throws {@link module:MediaPlayer~PLAYBACK_NOT_INITIALIZED_ERROR PLAYBACK_NOT_INITIALIZED_ERROR} if called before initializePlayback function
+     * @throws {@link module:MediaPlayer~PLAYBACK_NOT_INITIALIZED_ERROR PLAYBACK_NOT_INITIALIZED_ERROR} if called before
+     * initializePlayback function
      * @memberof module:MediaPlayer
      * @instance
      */
@@ -1011,7 +1012,8 @@ function MediaPlayer() {
      * source is a plain MPD, or when all active stream processors fell back
      * to vanilla DASH.
      * @returns {boolean}
-     * @throws {@link module:MediaPlayer~PLAYBACK_NOT_INITIALIZED_ERROR PLAYBACK_NOT_INITIALIZED_ERROR} if called before initializePlayback function
+     * @throws {@link module:MediaPlayer~PLAYBACK_NOT_INITIALIZED_ERROR PLAYBACK_NOT_INITIALIZED_ERROR} if called before
+     * initializePlayback function
      * @memberof module:MediaPlayer
      * @instance
      */
@@ -1027,7 +1029,8 @@ function MediaPlayer() {
      * post-`ended` cycles that continue to fetch padding to shape content's
      * apparent duration on the wire.
      * @returns {boolean}
-     * @throws {@link module:MediaPlayer~PLAYBACK_NOT_INITIALIZED_ERROR PLAYBACK_NOT_INITIALIZED_ERROR} if called before initializePlayback function
+     * @throws {@link module:MediaPlayer~PLAYBACK_NOT_INITIALIZED_ERROR PLAYBACK_NOT_INITIALIZED_ERROR} if called before
+     * initializePlayback function
      * @memberof module:MediaPlayer
      * @instance
      */
@@ -1050,7 +1053,8 @@ function MediaPlayer() {
      * @param {number|null} periodIndex - Optional period index for multi-period MPDs.
      * @param {Array} cycles - Data cycles to append.
      * @returns {boolean} True if the batch was accepted.
-     * @throws {@link module:MediaPlayer~PLAYBACK_NOT_INITIALIZED_ERROR PLAYBACK_NOT_INITIALIZED_ERROR} if called before initializePlayback function
+     * @throws {@link module:MediaPlayer~PLAYBACK_NOT_INITIALIZED_ERROR PLAYBACK_NOT_INITIALIZED_ERROR} if called before
+     * initializePlayback function
      * @memberof module:MediaPlayer
      * @instance
      */
@@ -1070,7 +1074,8 @@ function MediaPlayer() {
      * @param {number|null} periodIndex - Optional period index for multi-period MPDs.
      * @param {Array} [paddingCycles] - Trailing padding cycles to append.
      * @returns {boolean} True if the stream was finalized.
-     * @throws {@link module:MediaPlayer~PLAYBACK_NOT_INITIALIZED_ERROR PLAYBACK_NOT_INITIALIZED_ERROR} if called before initializePlayback function
+     * @throws {@link module:MediaPlayer~PLAYBACK_NOT_INITIALIZED_ERROR PLAYBACK_NOT_INITIALIZED_ERROR} if called before
+     * initializePlayback function
      * @memberof module:MediaPlayer
      * @instance
      */

@@ -1,6 +1,11 @@
 import DefenseRegistry, {
     isValidExtendedManifest,
-    getCycleIndexBySegmentIndex
+    getCycleIndexBySegmentIndex,
+    getResumeCycleIndex,
+    getIncompleteFloor,
+    getReleasedFloor,
+    getBurstOrdinal,
+    getBurstStart
 } from '../../../../src/dodge/DefenseRegistry.js';
 import Debug from '../../../../src/core/Debug.js';
 import { createDodgeContext, releaseDodgeContexts } from '../../helpers/DodgeContexts.js';
@@ -1279,7 +1284,7 @@ describe('DefenseRegistry', function () {
         }
 
         it('stream with progressive = true, true', function () {
-            expect(isValidExtendedManifest(progressiveManifest([{ index: 0, buffer: true }]))).to.be.true; // jshint ignore:line
+            expect(isValidExtendedManifest(progressiveManifest([{ index: 0, buffer: true }]))).to.be.true;
         });
 
         it('stream with progressive = false, true', function () {
@@ -1310,12 +1315,15 @@ describe('DefenseRegistry', function () {
         });
 
         it('progressive stream with self-contained data (all introduced indices flushed), true', function () {
-            expect(isValidExtendedManifest(progressiveManifest([{ index: 0 }, { index: 1, buffer: true }]))).to.be.true; // jshint ignore:line
+            expect(isValidExtendedManifest(progressiveManifest([{ index: 0 }, { index: 1, buffer: true }]))).to.be.true;
         });
 
-        it('progressive stream leaving an introduced index unflushed, false', function () {
-            // A progressive seed must flush every index it introduces; index 0 is never buffered.
-            expect(isValidExtendedManifest(progressiveManifest([{ index: 0 }]))).to.be.false; // jshint ignore:line
+        // A progressive seed may leave an index for a later batch to flush.
+        // finalizeStream refuses a stream that never flushes it.
+        it('progressive stream leaving an introduced index for a later batch, true', function () {
+            const m = progressiveManifest([{ index: 0 }, { index: 1, buffer: [1] }]);
+            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            expect([...m.streams[0].pendingIndices]).to.deep.equal([0]);
         });
 
         it('progressive stream with empty data (init-only seed), true', function () {
@@ -1380,7 +1388,7 @@ describe('DefenseRegistry', function () {
         });
 
         it('a padding cycle carrying the buffer flag closes the window, true', function () {
-            expect(rejectionFor([{ index: 0 }, { index: 0, padding: true, buffer: true }]).accepted).to.be.true; // jshint ignore:line
+            expect(rejectionFor([{ index: 0 }, { index: 0, padding: true, buffer: true }]).accepted).to.be.true;
         });
 
         it('a post-flush decoy expressed as a padding cycle, true', function () {
@@ -1540,6 +1548,139 @@ describe('DefenseRegistry', function () {
             expect(getCycleIndexBySegmentIndex(m.streams[0], 3)).to.equal(0);
         });
 
+        // A resume (a quality switch, the buffer replaced after an upswitch, a
+        // media-source reset) asks for one segment. In a window that interleaves
+        // slots, pieces of that segment and of later ones can precede its first
+        // cycle. The resume starts the window over instead.
+        it('getResumeCycleIndex resumes at the start of the window holding the segment', function () {
+            const m = manifest([
+                { index: 0, buffer: true },
+                { index: 4 }, { index: 3 }, { index: 1 }, { index: 2 }, { index: 1 },
+                { index: 3 }, { index: 4, buffer: [1, 2, 3, 4] },
+                { index: 5, buffer: true }
+            ]);
+            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            expect(getCycleIndexBySegmentIndex(m.streams[0], 1)).to.equal(3);
+            expect(getResumeCycleIndex(m.streams[0], 1)).to.equal(1);
+            expect(getResumeCycleIndex(m.streams[0], 3)).to.equal(1);
+            expect(getResumeCycleIndex(m.streams[0], 0)).to.equal(0);
+            expect(getResumeCycleIndex(m.streams[0], 5)).to.equal(8);
+        });
+
+        it('getResumeCycleIndex does not treat a selective release as a window start', function () {
+            const m = manifest([
+                { index: 1 }, { index: 0, buffer: [0] }, { index: 1, buffer: true }
+            ]);
+            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            expect(getResumeCycleIndex(m.streams[0], 1)).to.equal(0);
+        });
+
+        function lookahead() {
+            return manifest([
+                { index: 0 }, { index: 1 }, { index: 0, buffer: [0] },
+                { index: 2 }, { index: 1, buffer: [1] },
+                { index: 3 }, { index: 2, buffer: [2] },
+                { index: 3, buffer: [3] }
+            ]);
+        }
+
+        it('getResumeCycleIndex walks back from the first real cycle of the segment or a later one to the start of its group', function () {
+            const m = lookahead();
+            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            expect(getResumeCycleIndex(m.streams[0], 0)).to.equal(0);
+            expect(getResumeCycleIndex(m.streams[0], 1)).to.equal(0);
+            expect(getResumeCycleIndex(m.streams[0], 2)).to.equal(3);
+            expect(getResumeCycleIndex(m.streams[0], 3)).to.equal(5);
+        });
+
+        it('getIncompleteFloor is the lowest segment with a real cycle at or after the position', function () {
+            const s = lookahead().streams[0];
+            expect(getIncompleteFloor(s, 0)).to.equal(0);
+            expect(getIncompleteFloor(s, 2)).to.equal(0); // the cursor's own request may be in flight
+            expect(getIncompleteFloor(s, 3)).to.equal(1); // older than segment 2, the last requested
+            expect(getIncompleteFloor(s, 5)).to.equal(2);
+            // Padding names any segment and is left out.
+            const seq = manifest([{ index: 0, buffer: true }, { index: 0, padding: true }, { index: 1 },
+                { index: 1, buffer: true }, { index: 2, buffer: true }]).streams[0];
+            expect(getIncompleteFloor(seq, 1)).to.equal(1);
+            expect(getIncompleteFloor(seq, 4)).to.equal(2);
+            // Past every real cycle, nothing is left: the floor is past the last segment.
+            expect(getIncompleteFloor(seq, 5)).to.equal(3);
+        });
+
+        // A resume must start where every member of an anonymity set starts:
+        // members share request sizes, order and buffer directives, and differ
+        // only in which requests are real.
+        it('getResumeCycleIndex is the same for two set members whose real and padding cycles differ', function () {
+            const a = manifest([
+                { index: 0 }, { index: 0, buffer: true },
+                { index: 1, padding: true }, { index: 1 }, { index: 1, buffer: true },
+                { index: 2 }, { index: 2, padding: true }, { index: 2, buffer: true }
+            ]);
+            const b = manifest([
+                { index: 0 }, { index: 0, buffer: true },
+                { index: 1 }, { index: 1 }, { index: 1, buffer: true },
+                { index: 9, padding: true }, { index: 2 }, { index: 2, buffer: true }
+            ]);
+            expect(isValidExtendedManifest(a)).to.be.true; // jshint ignore:line
+            expect(isValidExtendedManifest(b)).to.be.true; // jshint ignore:line
+            for (const f of [0, 1, 2]) {
+                expect(getResumeCycleIndex(a.streams[0], f)).to.equal(getResumeCycleIndex(b.streams[0], f));
+            }
+            expect(getResumeCycleIndex(a.streams[0], 1)).to.equal(2); // the burst's leading decoy
+            expect(getResumeCycleIndex(b.streams[0], 2)).to.equal(5);
+        });
+
+        it('getBurstOrdinal counts the handovers before a position, and getBurstStart inverts it', function () {
+            const s = lookahead().streams[0]; // handovers at 2, 4, 6, 7
+            expect([0, 2, 3, 4, 5, 7].map((p) => getBurstOrdinal(s, p))).to.deep.equal([0, 0, 1, 1, 2, 3]);
+            expect([0, 1, 2, 3].map((b) => getBurstStart(s, b))).to.deep.equal([0, 3, 5, 7]);
+            expect(getBurstStart(s, 4)).to.equal(-1); // past the last handover
+        });
+
+        // A stream may declare how many bursts before its buffer directive a segment's
+        // pieces can come (`prefetchBursts`). The resume then goes back that many
+        // bursts before the burst releasing the segment.
+        it('getResumeCycleIndex goes back the declared bursts when the stream declares prefetchBursts', function () {
+            const carriesEarly = manifest([
+                { index: 0 }, { index: 2 }, { index: 0, buffer: [0] },
+                { index: 1 }, { index: 1, buffer: [1] },
+                { index: 2 }, { index: 2, buffer: [2] }
+            ], { prefetchBursts: 2 });
+            const carriesNothing = manifest([
+                { index: 0 }, { index: 0 }, { index: 0, buffer: [0] },
+                { index: 1 }, { index: 1, buffer: [1] },
+                { index: 2 }, { index: 2, buffer: [2] }
+            ], { prefetchBursts: 2 });
+            expect(isValidExtendedManifest(carriesEarly)).to.be.true; // jshint ignore:line
+            expect(isValidExtendedManifest(carriesNothing)).to.be.true; // jshint ignore:line
+            for (const f of [0, 1, 2]) {
+                expect(getResumeCycleIndex(carriesEarly.streams[0], f))
+                    .to.equal(getResumeCycleIndex(carriesNothing.streams[0], f));
+            }
+            expect(getResumeCycleIndex(carriesNothing.streams[0], 2)).to.equal(0); // burst 2, two back
+            expect(getResumeCycleIndex(carriesNothing.streams[0], 1)).to.equal(0);
+            // Without the field, the walk back finds different groups for the two.
+            delete carriesEarly.streams[0].prefetchBursts;
+            delete carriesNothing.streams[0].prefetchBursts;
+            expect(getResumeCycleIndex(carriesEarly.streams[0], 2)).to.equal(0);
+            expect(getResumeCycleIndex(carriesNothing.streams[0], 2)).to.equal(5);
+        });
+
+        it('getReleasedFloor is the lowest segment whose buffer directive has not gone out before the position', function () {
+            const s = lookahead().streams[0];
+            expect(getReleasedFloor(s, 0)).to.equal(0);
+            expect(getReleasedFloor(s, 2)).to.equal(0); // the cursor's handover may be in flight
+            expect(getReleasedFloor(s, 3)).to.equal(1);
+            expect(getReleasedFloor(s, 5)).to.equal(2);
+            expect(getReleasedFloor(s, 8)).to.equal(4); // past every handover
+        });
+
+        it('getResumeCycleIndex is -1 for a segment no real cycle names', function () {
+            const m = manifest([{ index: 0, buffer: true }, { index: 9, padding: true }]);
+            expect(getResumeCycleIndex(m.streams[0], 9)).to.equal(-1);
+        });
+
         // The other two call sites of checkDataCycleFields are the progressive
         // runtime paths, which validate clones before pushing them.
         describe('progressive runtime paths', function () {
@@ -1598,6 +1739,64 @@ describe('DefenseRegistry', function () {
     });
 
     // getCycleIndexBySegmentIndex
+
+    describe('prefetchBursts', function () {
+
+        function manifest(data, extra) {
+            return {
+                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                streams: [Object.assign({ label: 'a', init: [{ range: '0-9' }], data: data }, extra || {})]
+            };
+        }
+
+        const AHEAD = [
+            { index: 0 }, { index: 1 }, { index: 0, buffer: [0] },
+            { index: 1, buffer: [1] }
+        ];
+
+        it('is optional, and a stream without it is not limited', function () {
+            const m = manifest(AHEAD);
+            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            expect(m.streams[0].prefetchBursts).to.be.undefined; // jshint ignore:line
+        });
+
+        it('must be a non-negative integer', function () {
+            for (const bad of [-1, 1.5, '1', true]) {
+                const m = manifest([{ index: 0, buffer: true }], { prefetchBursts: bad });
+                expect(isValidExtendedManifest(m), String(bad)).to.be.false; // jshint ignore:line
+            }
+        });
+
+        // The declared value sets where a resume starts, so a stream that fetches
+        // a segment further ahead than it declares would resume past that
+        // segment's early pieces and assemble it incomplete.
+        it('rejects a stream that fetches a segment earlier than it declares', function () {
+            expect(isValidExtendedManifest(manifest(AHEAD, { prefetchBursts: 0 }))).to.be.false; // jshint ignore:line
+            expect(isValidExtendedManifest(manifest(AHEAD, { prefetchBursts: 1 }))).to.be.true; // jshint ignore:line
+        });
+
+        // A piece's distance from its buffer directive is known only once the directive
+        // arrives, which in a progressive stream can be a later batch.
+        function progressiveRegistry(extra) {
+            const context = createDodgeContext();
+            Debug(context).getInstance();
+            const registry = DefenseRegistry(context).getInstance();
+            registry.reset();
+            registry.addExtendedManifest(manifest([{ index: 0, buffer: true }],
+                Object.assign({ progressive: true }, extra)));
+            return registry;
+        }
+
+        it('rejects a progressive batch whose buffer directive releases a segment fetched earlier than declared', function () {
+            let registry = progressiveRegistry({ prefetchBursts: 0 });
+            expect(registry.appendDataCycles('a', null, [{ index: 2 }, { index: 1, buffer: [1] }])).to.be.true; // jshint ignore:line
+            expect(registry.appendDataCycles('a', null, [{ index: 2, buffer: [2] }])).to.be.false; // jshint ignore:line
+
+            registry = progressiveRegistry({ prefetchBursts: 1 });
+            expect(registry.appendDataCycles('a', null, [{ index: 2 }, { index: 1, buffer: [1] }])).to.be.true; // jshint ignore:line
+            expect(registry.appendDataCycles('a', null, [{ index: 2, buffer: [2] }])).to.be.true; // jshint ignore:line
+        });
+    });
 
     describe('getCycleIndexBySegmentIndex', function () {
         let stream;
@@ -1767,10 +1966,29 @@ describe('DefenseRegistry', function () {
                 expect(registry.getDefendedStreamInfo('video_1000k').maxNoPad).to.equal(1);
             });
 
-            it('appendDataCycles rejects a batch that leaves an introduced index unflushed, changing nothing', function () {
+            it('appendDataCycles carries an index left unflushed to the batch that flushes it', function () {
+                addProgressive([{ index: 0 }, { index: 2 }, { index: 0, buffer: [0] }]);
+                expect([...registry.getDefendedStreamInfo('video_1000k').pendingIndices]).to.deep.equal([2]);
+                expect(registry.appendDataCycles('video_1000k', null, [{ index: 1, buffer: [1] }])).to.be.true; // jshint ignore:line
+                expect(registry.appendDataCycles('video_1000k', null, [{ index: 2, buffer: [2] }])).to.be.true; // jshint ignore:line
+                const s = registry.getDefendedStreamInfo('video_1000k');
+                expect(s.data.map((c) => c.full)).to.deep.equal([false, false, true, true, true]);
+                expect(s.pendingIndices.size).to.equal(0);
+                expect(registry.finalizeStream('video_1000k', null)).to.be.true; // jshint ignore:line
+            });
+
+            it('finalizeStream refuses a stream that left an index unflushed', function () {
                 addProgressive([{ index: 0, buffer: true }]);
+                expect(registry.appendDataCycles('video_1000k', null, [{ index: 1 }])).to.be.true; // jshint ignore:line
+                expect(registry.finalizeStream('video_1000k', null)).to.be.false; // jshint ignore:line
+                expect(registry.getDefendedStreamInfo('video_1000k').progressive).to.be.true; // jshint ignore:line
+            });
+
+            it('appendDataCycles rejects a buffer directive for a carried index whose last cycle came in an earlier batch', function () {
+                // Nothing in the batch could be marked full, so the segment would never assemble.
+                addProgressive([{ index: 0 }, { index: 2 }, { index: 0, buffer: [0] }]);
                 const before = registry.getDefendedStreamInfo('video_1000k').data.length;
-                expect(registry.appendDataCycles('video_1000k', null, [{ index: 1 }])).to.be.false; // jshint ignore:line
+                expect(registry.appendDataCycles('video_1000k', null, [{ index: 1, buffer: [1, 2] }])).to.be.false; // jshint ignore:line
                 expect(registry.getDefendedStreamInfo('video_1000k').data.length).to.equal(before);
             });
 

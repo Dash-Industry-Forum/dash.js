@@ -442,6 +442,67 @@ describe('AbrController', function () {
         });
     })
 
+    // Dodge: a defended stream that resumes several bursts back on a switch switches
+    // up only once its buffer covers the refetch. The rules propose 4 Mbps from 1 Mbps;
+    // the Dodge handler says which switches wait.
+    describe('checkPlaybackQuality() with Dodge\'s switch guard', function () {
+        const reps = [1000000, 2000000, 4000000].map((bandwidth) => ({
+            id: 'video_' + bandwidth / 1000 + 'k', bandwidth, bitrateInKbit: bandwidth / 1000, mediaInfo: dummyMediaInfo
+        }));
+        let held, spy;
+
+        beforeEach(function () {
+            context.ABRRulesCollection = {
+                override: true,
+                instance: function () {
+                    return { getBestPossibleSwitchRequest: () => ({ representation: reps[2], reason: { rule: 'test' } }) };
+                }
+            };
+            held = new Set();
+            context._dodgeHandler = { shouldHoldSwitch: (streamId, type, from, to) => held.has(to.id) };
+            adapterMock.getVoRepresentations = () => reps;
+            streamProcessor.getRepresentationController = () => ({ getCurrentCompositeRepresentation: () => reps[0] });
+            streamProcessor.getRepresentation = () => reps[0];
+            streamProcessor.getScheduleController = () => ({ setTimeToLoadDelay: () => {} });
+            streamProcessor.getLastSegment = () => undefined;
+            abrCtrl.initialize();
+            abrCtrl.registerStreamType(Constants.VIDEO, streamProcessor);
+            spy = sinon.spy();
+            eventBus.on(MediaPlayerEvents.QUALITY_CHANGE_REQUESTED, spy, this);
+        });
+
+        afterEach(function () {
+            delete context.ABRRulesCollection;
+            delete context._dodgeHandler;
+        });
+
+        const streamId = () => streamProcessor.getStreamInfo().id;
+
+        it('switches as the rules say when the guard holds nothing', function () {
+            expect(abrCtrl.checkPlaybackQuality(Constants.VIDEO, streamId())).to.be.true; // jshint ignore:line
+            expect(spy.lastCall.args[0].newRepresentation.id).to.equal('video_4000k');
+        });
+
+        it('switches to the highest representation in between whose switch the buffer covers', function () {
+            held.add('video_4000k');
+            expect(abrCtrl.checkPlaybackQuality(Constants.VIDEO, streamId())).to.be.true; // jshint ignore:line
+            expect(spy.lastCall.args[0].newRepresentation.id).to.equal('video_2000k');
+        });
+
+        it('stays when every switch up waits', function () {
+            held.add('video_4000k');
+            held.add('video_2000k');
+            expect(abrCtrl.checkPlaybackQuality(Constants.VIDEO, streamId())).to.be.false; // jshint ignore:line
+            expect(spy.called).to.be.false; // jshint ignore:line
+        });
+
+        it('switches as the rules say without Dodge', function () {
+            delete context._dodgeHandler;
+            expect(abrCtrl.checkPlaybackQuality(Constants.VIDEO, streamId())).to.be.true; // jshint ignore:line
+            expect(spy.lastCall.args[0].newRepresentation.id).to.equal('video_4000k');
+        });
+    });
+
     describe('canPerformQualitySwitch()', function () {
 
         it('should return true if lastSegment is undefined', function() {

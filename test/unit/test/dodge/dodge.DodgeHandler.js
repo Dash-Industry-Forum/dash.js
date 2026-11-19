@@ -12,6 +12,7 @@ import { getDodgeSettings } from '../../../../src/dodge/utils/DodgeSettings.js';
 import Debug from '../../../../src/core/Debug.js';
 import DodgeScheduleControllerOverride from '../../../../src/dodge/overrides/DodgeScheduleControllerOverride.js';
 import { createDodgeContext, releaseDodgeContexts } from '../../helpers/DodgeContexts.js';
+import { HTTPRequest } from '../../../../src/streaming/vo/metrics/HTTPRequest.js';
 
 import sinon from 'sinon';
 import { expect } from 'chai';
@@ -61,6 +62,55 @@ describe('DodgeHandler', function () {
     afterEach(function () {
         dodgeHandler.reset();
         releaseDodgeContexts();
+    });
+    
+    describe('shouldPadRequest', function () {
+        const manifestRequest = { type: HTTPRequest.MPD_TYPE };
+        const mediaRequest = { type: HTTPRequest.MEDIA_SEGMENT_TYPE };
+
+        function setStrictMode(strictMode) {
+            Settings(context).getInstance().update({ dodge: { strictMode } });
+        }
+
+        it('a plain source: neither the manifest nor a segment is padded', function () {
+            expect(dodgeHandler.shouldPadRequest(manifestRequest)).to.be.false;
+            expect(dodgeHandler.shouldPadRequest(mediaRequest)).to.be.false;
+            expect(dodgeHandler.shouldPadRequest({ type: HTTPRequest.INIT_SEGMENT_TYPE })).to.be.false;
+        });
+
+        it('while an extended manifest is in force: every request is padded', function () {
+            dodgeHandler.tryProcessExtendedManifest(JSON.stringify(makeValidManifest()));
+
+            expect(dodgeHandler.shouldPadRequest(manifestRequest)).to.be.true;
+            expect(dodgeHandler.shouldPadRequest(mediaRequest)).to.be.true;
+            expect(dodgeHandler.shouldPadRequest({ type: HTTPRequest.INDEX_SEGMENT_TYPE })).to.be.true;
+            expect(dodgeHandler.shouldPadRequest(undefined)).to.be.true;
+        });
+
+        it('once the source is torn down: nothing is padded', function () {
+            dodgeHandler.registerEvents();
+            dodgeHandler.tryProcessExtendedManifest(JSON.stringify(makeValidManifest()));
+
+            EventBus(context).getInstance().trigger(Events.STREAM_TEARDOWN_COMPLETE);
+
+            expect(dodgeHandler.shouldPadRequest(mediaRequest)).to.be.false;
+        });
+
+        it('strictMode manifest or max: the manifest request is padded before it arrives, a segment is not', function () {
+            // These modes play nothing but extended manifests, so the request that fetches one is the source's.
+            ['manifest', 'max'].forEach((strictMode) => {
+                setStrictMode(strictMode);
+                expect(dodgeHandler.shouldPadRequest(manifestRequest)).to.be.true;
+                expect(dodgeHandler.shouldPadRequest(mediaRequest)).to.be.false;
+            });
+        });
+
+        it('strictMode representation or off: the manifest request is not padded', function () {
+            ['representation', false].forEach((strictMode) => {
+                setStrictMode(strictMode);
+                expect(dodgeHandler.shouldPadRequest(manifestRequest)).to.be.false;
+            });
+        });
     });
 
     // tryProcessExtendedManifest
@@ -693,15 +743,20 @@ describe('DodgeHandler', function () {
             });
         });
 
-        it('release: a trailing flush marks every released request as trailing', function () {
+        // Past a stream's last real cycle every padding cycle is trailing, and a
+        // trailing cycle may release the last real segment. That segment is content,
+        // not trailing padding, so its duration correction applies, as for a track
+        // whose last cycle is real.
+        it('release: real segments released by a trailing-position padding flush are not trailing', function () {
             triggerFragmentLoaded(makeRequest({ full: true, buffer: false, index: 3 }));
             mediaLoadedSpy.resetHistory();
 
-            triggerFragmentLoaded(makeRequest({ full: true, buffer: true, trail: true, index: 2 }));
+            triggerFragmentLoaded(makeRequest({ full: false, padding: true, buffer: true, trail: true, index: 1 }));
 
-            mediaLoadedSpy.getCalls().map(c => c.args[0]).forEach((payload) => {
-                expect(payload.request.trail).to.be.true; // jshint ignore:line
-            });
+            const payloads = mediaLoadedSpy.getCalls().map(c => c.args[0]);
+            expect(payloads.length).to.equal(1);
+            expect(payloads[0].request.buffer).to.be.ok; // jshint ignore:line
+            expect(payloads[0].request.trail).to.be.false; // jshint ignore:line
         });
 
         // A padding cycle carrying a buffer directive flushes real segments, and
@@ -1072,7 +1127,8 @@ describe('DodgeHandler', function () {
 
         it('MEDIA_FRAGMENT_PARTIAL: startScheduleTimer called, quality check disabled', function () {
             eventBus.trigger(Events.MEDIA_FRAGMENT_PARTIAL,
-                { index: 0, suppress: false, representation: {}, quality: 0, byteLength: 100, trail: false, buffer: false },
+                { index: 0, suppress: false, representation: {}, quality: 0, byteLength: 100, trail: false,
+                    buffer: false },
                 { streamId: 'stream-1', mediaType: 'video' }
             );
             expect(startTimerSpy.calledOnce).to.be.true; // jshint ignore:line
@@ -1081,7 +1137,8 @@ describe('DodgeHandler', function () {
 
         it('MEDIA_FRAGMENT_PARTIAL (suppressed): startScheduleTimer not called', function () {
             eventBus.trigger(Events.MEDIA_FRAGMENT_PARTIAL,
-                { index: 0, suppress: true, representation: {}, quality: 0, byteLength: 100, trail: false, buffer: false },
+                { index: 0, suppress: true, representation: {}, quality: 0, byteLength: 100, trail: false,
+                    buffer: false },
                 { streamId: 'stream-1', mediaType: 'video' }
             );
             expect(startTimerSpy.called).to.be.false; // jshint ignore:line
@@ -1089,7 +1146,8 @@ describe('DodgeHandler', function () {
 
         it('PADDING_LOADED with bufferFlag = true (data secondary flushed): quality check enabled', function () {
             eventBus.trigger(Events.PADDING_LOADED,
-                { index: 0, suppress: false, representation: { segmentDuration: 4 }, quality: 0, byteLength: 100, trail: true, buffer: true, bufferFlag: true },
+                { index: 0, suppress: false, representation: { segmentDuration: 4 }, quality: 0, byteLength: 100,
+                    trail: true, buffer: true, bufferFlag: true },
                 { streamId: 'stream-1', mediaType: 'video' }
             );
             expect(startTimerSpy.calledOnce).to.be.true; // jshint ignore:line
@@ -1098,7 +1156,8 @@ describe('DodgeHandler', function () {
 
         it('PADDING_LOADED with bufferFlag = false: startScheduleTimer called, quality check disabled', function () {
             eventBus.trigger(Events.PADDING_LOADED,
-                { index: 0, suppress: false, representation: { segmentDuration: 4 }, quality: 0, byteLength: 100, trail: true, buffer: false, bufferFlag: false },
+                { index: 0, suppress: false, representation: { segmentDuration: 4 }, quality: 0, byteLength: 100,
+                    trail: true, buffer: false, bufferFlag: false },
                 { streamId: 'stream-1', mediaType: 'video' }
             );
             expect(startTimerSpy.calledOnce).to.be.true; // jshint ignore:line
@@ -1107,7 +1166,8 @@ describe('DodgeHandler', function () {
 
         it('PADDING_LOADED (suppressed): startScheduleTimer not called', function () {
             eventBus.trigger(Events.PADDING_LOADED,
-                { index: 0, suppress: true, representation: { segmentDuration: 4 }, quality: 0, byteLength: 100, trail: true, buffer: false },
+                { index: 0, suppress: true, representation: { segmentDuration: 4 }, quality: 0, byteLength: 100,
+                    trail: true, buffer: false },
                 { streamId: 'stream-1', mediaType: 'video' }
             );
             expect(startTimerSpy.called).to.be.false; // jshint ignore:line
@@ -1178,7 +1238,8 @@ describe('DodgeHandler', function () {
             // is registered for INIT_FRAGMENT_PARTIAL just as it is for
             // MEDIA_FRAGMENT_PARTIAL, and must disable quality checks.
             eventBus.trigger(Events.INIT_FRAGMENT_PARTIAL,
-                { index: NaN, suppress: false, representation: {}, quality: 0, byteLength: 100, trail: false, buffer: false },
+                { index: NaN, suppress: false, representation: {}, quality: 0, byteLength: 100, trail: false,
+                    buffer: false },
                 { streamId: 'stream-1', mediaType: 'video' }
             );
             expect(startTimerSpy.calledOnce).to.be.true; // jshint ignore:line
@@ -1274,6 +1335,52 @@ describe('DodgeHandler', function () {
 
             expect(startTimerSpy.called).to.be.false; // jshint ignore:line
             expect(setQualitySpy.calledOnceWith(true)).to.be.true; // jshint ignore:line
+        });
+
+        function mediaRequest(over) {
+            return Object.assign({
+                full: false, buffer: false, padding: false, trail: false, index: 0,
+                mediaType: 'video', type: 'MediaSegment', quality: 0, duration: 4, startTime: 0,
+                mediaStartTime: 0, originalRange: null, range: null, bandwidth: 1000, adaptationIndex: 0,
+                timescale: 1, availabilityStartTime: 0, availabilityEndTime: Infinity,
+                availabilityTimeComplete: true, wallStartTime: 0, replacementNumber: 0, replacementTime: 0,
+                representation: {
+                    id: 'rep0', bandwidth: 1000,
+                    adaptation: { index: 0, period: { index: 0, start: 0, duration: 100 } },
+                    mediaInfo: { type: 'video', streamInfo: { id: 'stream-1' } }
+                },
+                isInitializationRequest: () => false,
+            }, over);
+        }
+
+        function complete(request) {
+            eventBus.trigger(Events.FRAGMENT_LOADING_COMPLETED,
+                { sender: { context: 'test' }, request, response: new ArrayBuffer(8), error: null },
+                { streamId: 'stream-1' });
+        }
+
+        it('a buffer directive on an early piece of a later segment that releases a segment enables the quality check', function () {
+            complete(mediaRequest({ index: 0, full: true })); // segment 0 complete, queued
+            setQualitySpy.resetHistory();
+            // a piece of segment 1 carries segment 0's buffer directive
+            complete(mediaRequest({ index: 1, buffer: [0] }));
+            expect(setQualitySpy.lastCall.args[0]).to.be.true; // jshint ignore:line
+        });
+
+        // A representation switch resumes from what the outgoing representation
+        // has handed over. Whether the buffer directive at the handler's cursor has
+        // already been answered is known only here, where responses arrive.
+        it('records the cycle position of the last completed data request per representation', function () {
+            expect(handler.getLastCompletedCycle('stream-1', 'video', 'rep0')).to.equal(-1);
+            complete(mediaRequest({ index: 0, full: true, cyclePosition: 3 }));
+            complete(mediaRequest({ index: 1, cyclePosition: 4 }));
+            expect(handler.getLastCompletedCycle('stream-1', 'video', 'rep0')).to.equal(4);
+            expect(handler.getLastCompletedCycle('stream-1', 'video', 'rep1')).to.equal(-1);
+        });
+
+        it('a piece of a segment that carries no buffer directive leaves the quality check off', function () {
+            complete(mediaRequest({ index: 1 }));
+            expect(setQualitySpy.lastCall.args[0]).to.be.false; // jshint ignore:line
         });
 
         it('full = true, buffer = false: fires MEDIA_FRAGMENT_PARTIAL', function () {
@@ -1393,7 +1500,8 @@ describe('DodgeHandler', function () {
 
             settings.update({ dodge: { scheduleWaitBase: 100, scheduleWaitRandom: 50 } });
             eventBus.trigger(Events.MEDIA_FRAGMENT_PARTIAL,
-                { index: 0, suppress: false, representation: {}, quality: 0, byteLength: 100, trail: false, buffer: false },
+                { index: 0, suppress: false, representation: {}, quality: 0, byteLength: 100, trail: false,
+                    buffer: false },
                 { streamId: 'stream-1', mediaType: 'video' }
             );
 
@@ -1410,7 +1518,8 @@ describe('DodgeHandler', function () {
             for (let i = 0; i < 5; i++) {
                 timerSpy.resetHistory();
                 eventBus.trigger(Events.MEDIA_FRAGMENT_PARTIAL,
-                    { index: i, suppress: false, representation: {}, quality: 0, byteLength: 100, trail: false, buffer: false },
+                    { index: i, suppress: false, representation: {}, quality: 0, byteLength: 100, trail: false,
+                        buffer: false },
                     { streamId: 'stream-1', mediaType: 'video' }
                 );
                 expect(timerSpy.firstCall.args[0]).to.equal(200);
@@ -1418,7 +1527,9 @@ describe('DodgeHandler', function () {
         });
 
         it('with scheduleWaitRandom < 0, delay is clamped to scheduleWaitBase and warns exactly once', function () {
-            const loggerSpy = { fatal: sinon.spy(), error: sinon.spy(), warn: sinon.spy(), info: sinon.spy(), debug: sinon.spy() };
+            const loggerSpy = {
+                fatal: sinon.spy(), error: sinon.spy(), warn: sinon.spy(), info: sinon.spy(), debug: sinon.spy()
+            };
             sinon.stub(Debug(context).getInstance(), 'getLogger').returns(loggerSpy);
 
             const timerSpy = sinon.spy();
@@ -1428,7 +1539,8 @@ describe('DodgeHandler', function () {
             for (let i = 0; i < 10; i++) {
                 timerSpy.resetHistory();
                 eventBus.trigger(Events.MEDIA_FRAGMENT_PARTIAL,
-                    { index: i, suppress: false, representation: {}, quality: 0, byteLength: 100, trail: false, buffer: false },
+                    { index: i, suppress: false, representation: {}, quality: 0, byteLength: 100, trail: false,
+                        buffer: false },
                     { streamId: 'stream-1', mediaType: 'video' }
                 );
                 // Clamped: delay is exactly the base on every call (no downward jitter).
@@ -1442,7 +1554,9 @@ describe('DodgeHandler', function () {
         });
 
         it('with scheduleWaitBase < 0, delay is clamped to 0 + random and warns exactly once', function () {
-            const loggerSpy = { fatal: sinon.spy(), error: sinon.spy(), warn: sinon.spy(), info: sinon.spy(), debug: sinon.spy() };
+            const loggerSpy = {
+                fatal: sinon.spy(), error: sinon.spy(), warn: sinon.spy(), info: sinon.spy(), debug: sinon.spy()
+            };
             sinon.stub(Debug(context).getInstance(), 'getLogger').returns(loggerSpy);
 
             const timerSpy = sinon.spy();
@@ -1452,7 +1566,8 @@ describe('DodgeHandler', function () {
             for (let i = 0; i < 20; i++) {
                 timerSpy.resetHistory();
                 eventBus.trigger(Events.MEDIA_FRAGMENT_PARTIAL,
-                    { index: i, suppress: false, representation: {}, quality: 0, byteLength: 100, trail: false, buffer: false },
+                    { index: i, suppress: false, representation: {}, quality: 0, byteLength: 100, trail: false,
+                        buffer: false },
                     { streamId: 'stream-1', mediaType: 'video' }
                 );
                 // Clamped base = 0, so delay is exactly the random jitter in [0, 50].
@@ -1468,7 +1583,9 @@ describe('DodgeHandler', function () {
         });
 
         it('with a non-numeric scheduleWaitBase, delay is a finite number and warns exactly once', function () {
-            const loggerSpy = { fatal: sinon.spy(), error: sinon.spy(), warn: sinon.spy(), info: sinon.spy(), debug: sinon.spy() };
+            const loggerSpy = {
+                fatal: sinon.spy(), error: sinon.spy(), warn: sinon.spy(), info: sinon.spy(), debug: sinon.spy()
+            };
             sinon.stub(Debug(context).getInstance(), 'getLogger').returns(loggerSpy);
 
             const timerSpy = sinon.spy();
@@ -1478,7 +1595,8 @@ describe('DodgeHandler', function () {
             for (let i = 0; i < 10; i++) {
                 timerSpy.resetHistory();
                 eventBus.trigger(Events.MEDIA_FRAGMENT_PARTIAL,
-                    { index: i, suppress: false, representation: {}, quality: 0, byteLength: 100, trail: false, buffer: false },
+                    { index: i, suppress: false, representation: {}, quality: 0, byteLength: 100, trail: false,
+                        buffer: false },
                     { streamId: 'stream-1', mediaType: 'video' }
                 );
                 // Without validation this is NaN, which setTimeout runs as 0:
@@ -1504,7 +1622,8 @@ describe('DodgeHandler', function () {
             const randomStub = sinon.stub(Math, 'random').returns(0.5);
             try {
                 eventBus.trigger(Events.MEDIA_FRAGMENT_PARTIAL,
-                    { index: 0, suppress: false, representation: {}, quality: 0, byteLength: 100, trail: false, buffer: false },
+                    { index: 0, suppress: false, representation: {}, quality: 0, byteLength: 100, trail: false,
+                        buffer: false },
                     { streamId: 'stream-1', mediaType: 'video' }
                 );
             } finally {
@@ -1527,7 +1646,8 @@ describe('DodgeHandler', function () {
             randomStub.returns(1);
             try {
                 eventBus.trigger(Events.MEDIA_FRAGMENT_PARTIAL,
-                    { index: 0, suppress: false, representation: {}, quality: 0, byteLength: 100, trail: false, buffer: false },
+                    { index: 0, suppress: false, representation: {}, quality: 0, byteLength: 100, trail: false,
+                        buffer: false },
                     { streamId: 'stream-1', mediaType: 'video' }
                 );
             } finally {
@@ -1545,7 +1665,8 @@ describe('DodgeHandler', function () {
             for (let i = 0; i < 10; i++) {
                 timerSpy.resetHistory();
                 eventBus.trigger(Events.MEDIA_FRAGMENT_PARTIAL,
-                    { index: i, suppress: false, representation: {}, quality: 0, byteLength: 100, trail: false, buffer: false },
+                    { index: i, suppress: false, representation: {}, quality: 0, byteLength: 100, trail: false,
+                        buffer: false },
                     { streamId: 'stream-1', mediaType: 'video' }
                 );
                 expect(timerSpy.firstCall.args[0]).to.equal(200);
@@ -1558,19 +1679,24 @@ describe('DodgeHandler', function () {
 
             makeHandler([
                 {
-                    getScheduleController: () => ({ startScheduleTimer: timerSpy1, setShouldCheckPlaybackQuality: sinon.spy() }),
+                    getScheduleController: () => ({
+                        startScheduleTimer: timerSpy1, setShouldCheckPlaybackQuality: sinon.spy()
+                    }),
                     getType: () => 'video',
                     getBufferController: () => ({ onPaddingLoaded: sinon.spy() }),
                 },
                 {
-                    getScheduleController: () => ({ startScheduleTimer: timerSpy2, setShouldCheckPlaybackQuality: sinon.spy() }),
+                    getScheduleController: () => ({
+                        startScheduleTimer: timerSpy2, setShouldCheckPlaybackQuality: sinon.spy()
+                    }),
                     getType: () => 'audio',
                     getBufferController: () => ({ onPaddingLoaded: sinon.spy() }),
                 },
             ]);
 
             eventBus.trigger(Events.MEDIA_FRAGMENT_PARTIAL,
-                { index: 0, suppress: false, representation: {}, quality: 0, byteLength: 100, trail: false, buffer: false },
+                { index: 0, suppress: false, representation: {}, quality: 0, byteLength: 100, trail: false,
+                    buffer: false },
                 { streamId: 'stream-1', mediaType: 'video' }
             );
 
@@ -1637,19 +1763,24 @@ describe('DodgeHandler', function () {
 
             makeHandler([
                 {
-                    getScheduleController: () => ({ startScheduleTimer: videoTimerSpy, setShouldCheckPlaybackQuality: videoQualitySpy }),
+                    getScheduleController: () => ({
+                        startScheduleTimer: videoTimerSpy, setShouldCheckPlaybackQuality: videoQualitySpy
+                    }),
                     getType: () => 'video',
                     getBufferController: () => ({ onPaddingLoaded: sinon.spy() }),
                 },
                 {
-                    getScheduleController: () => ({ startScheduleTimer: audioTimerSpy, setShouldCheckPlaybackQuality: audioQualitySpy }),
+                    getScheduleController: () => ({
+                        startScheduleTimer: audioTimerSpy, setShouldCheckPlaybackQuality: audioQualitySpy
+                    }),
                     getType: () => 'audio',
                     getBufferController: () => ({ onPaddingLoaded: sinon.spy() }),
                 },
             ]);
 
             eventBus.trigger(Events.MEDIA_FRAGMENT_PARTIAL,
-                { index: 0, suppress: false, representation: {}, quality: 0, byteLength: 100, trail: false, buffer: false },
+                { index: 0, suppress: false, representation: {}, quality: 0, byteLength: 100, trail: false,
+                    buffer: false },
                 { streamId: 'stream-1', mediaType: 'audio' }
             );
 
@@ -1665,19 +1796,24 @@ describe('DodgeHandler', function () {
 
             makeHandler([
                 {
-                    getScheduleController: () => ({ startScheduleTimer: sinon.spy(), setShouldCheckPlaybackQuality: sinon.spy() }),
+                    getScheduleController: () => ({
+                        startScheduleTimer: sinon.spy(), setShouldCheckPlaybackQuality: sinon.spy()
+                    }),
                     getType: () => 'video',
                     getBufferController: () => ({ onPaddingLoaded: videoPaddingSpy }),
                 },
                 {
-                    getScheduleController: () => ({ startScheduleTimer: sinon.spy(), setShouldCheckPlaybackQuality: sinon.spy() }),
+                    getScheduleController: () => ({
+                        startScheduleTimer: sinon.spy(), setShouldCheckPlaybackQuality: sinon.spy()
+                    }),
                     getType: () => 'audio',
                     getBufferController: () => ({ onPaddingLoaded: audioPaddingSpy }),
                 },
             ]);
 
             eventBus.trigger(Events.PADDING_LOADED,
-                { index: 0, suppress: false, representation: { segmentDuration: 4 }, quality: 0, byteLength: 100, trail: true, buffer: true, bufferFlag: true },
+                { index: 0, suppress: false, representation: { segmentDuration: 4 }, quality: 0, byteLength: 100,
+                    trail: true, buffer: true, bufferFlag: true },
                 { streamId: 'stream-1', mediaType: 'video' }
             );
 
@@ -1753,6 +1889,46 @@ describe('DodgeHandler', function () {
                 makeSP(true, true), // video, trailing
             ]);
             expect(handler.isDodgeTrailing()).to.be.true; // jshint ignore:line
+        });
+
+        it('isDodgeTrailing stays true while a buffer controller still holds the trailing phase open', function () {
+            // The handler's flag clears at the request of the last trailing
+            // cycle; the buffer controller keeps the phase open until that
+            // cycle's response arrives and completion is released.
+            const sp = makeSP(true, false);
+            sp.getBufferController = () => ({ isTrailingPhaseOpen: () => true });
+            handler = createHandlerWithSPs([sp]);
+            expect(handler.isDodgeTrailing()).to.be.true; // jshint ignore:line
+        });
+
+        it('isDodgeTrailing is false once the buffer controller has closed the phase', function () {
+            const sp = makeSP(true, false);
+            sp.getBufferController = () => ({ isTrailingPhaseOpen: () => false });
+            handler = createHandlerWithSPs([sp]);
+            expect(handler.isDodgeTrailing()).to.be.false; // jshint ignore:line
+        });
+
+        // The buffer controller keeps the phase open after releasing the
+        // completion, so a jump to the declared end cannot seek between the
+        // release and end-of-stream. Once the stream has finished buffering,
+        // end-of-stream has been signaled in the same task and that race is
+        // over; a video track ending short needs the jump.
+        it('isDodgeTrailing is false once the active stream has finished buffering', function () {
+            const sp = makeSP(true, false);
+            sp.getBufferController = () => ({ isTrailingPhaseOpen: () => true });
+            const eventBus = EventBus(context).getInstance();
+            const settings = Settings(context).getInstance();
+            handler = DodgeHandler(context).create({
+                eventBus,
+                events: Events,
+                settings,
+                streamController: {
+                    getActiveStreamProcessors: () => [sp],
+                    getActiveStream: () => ({ getHasFinishedBuffering: () => true })
+                },
+                mediaPlayer: { extend: () => {} }
+            });
+            expect(handler.isDodgeTrailing()).to.be.false; // jshint ignore:line
         });
 
         it('isDodgeActive returns false when streamController is null', function () {
@@ -2115,6 +2291,112 @@ describe('DodgeHandler', function () {
         });
     });
 
+    describe('long-form buffer target warning in tryProcessExtendedManifest', function () {
+
+        const MPD = '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet mimeType="video/mp4"><Representation id="video_1000k" bandwidth="1000000"/></AdaptationSet></Period></MPD>';
+
+        function makeManifest() {
+            return { start: { mpd: MPD, base_uri: 'https://example.com/' },
+                streams: [{ label: 'video_1000k', init: [{ range: '0-855' }], data: [{ index: 0, buffer: true }] }] };
+        }
+
+        let eventBus, settings, logMessages, testListener;
+
+        beforeEach(function () {
+            context = createDodgeContext();
+            eventBus = EventBus(context).getInstance();
+            settings = Settings(context).getInstance();
+            settings.update({ debug: { dispatchEvent: true, logLevel: Debug.LOG_LEVEL_WARNING } });
+            Debug(context).getInstance({ settings: settings });
+            testListener = {};
+            logMessages = [];
+            eventBus.on(Events.LOG, (e) => { logMessages.push(e); }, testListener);
+        });
+
+        function load(buffer, strictMode) {
+            settings.update({ streaming: { buffer }, dodge: { strictMode } });
+            const handler = DodgeHandler(context).create({
+                eventBus, events: Events, settings,
+                streamController: null,
+                mediaPlayer: { extend: () => {}, updateSettings: () => {} }
+            });
+            handler.tryProcessExtendedManifest(JSON.stringify(makeManifest()), 'test.exmfst.json');
+            handler.reset();
+            return logMessages.some(m => m.level === Debug.LOG_LEVEL_WARNING && m.message.includes('longFormContentDurationThreshold'));
+        }
+
+        it('the dash.js defaults, strict: warns', function () {
+            expect(load({}, 'representation')).to.be.true; // jshint ignore:line
+        });
+
+        it('threshold set to Infinity: no warning', function () {
+            expect(load({ longFormContentDurationThreshold: Infinity }, 'representation')).to.be.false; // jshint ignore:line
+        });
+
+        it('long-form target equal to the top-quality target: no warning', function () {
+            expect(load({ bufferTimeAtTopQualityLongForm: 30, bufferTimeAtTopQuality: 30 }, 'representation')).to.be.false; // jshint ignore:line
+        });
+
+        it('strictMode off: no warning', function () {
+            expect(load({}, false)).to.be.false; // jshint ignore:line
+        });
+    });
+
+    describe('synthetic stalls for defended playback in tryProcessExtendedManifest', function () {
+
+        const MPD = '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet mimeType="video/mp4"><Representation id="video_1000k" bandwidth="1000000"/></AdaptationSet></Period></MPD>';
+
+        function makeManifest() {
+            return { start: { mpd: MPD, base_uri: 'https://example.com/' },
+                streams: [{ label: 'video_1000k', init: [{ range: '0-855' }], data: [{ index: 0, buffer: true }] }] };
+        }
+
+        let eventBus, settings, logMessages, testListener;
+
+        beforeEach(function () {
+            context = createDodgeContext();
+            eventBus = EventBus(context).getInstance();
+            settings = Settings(context).getInstance();
+            settings.update({ debug: { dispatchEvent: true, logLevel: Debug.LOG_LEVEL_WARNING } });
+            Debug(context).getInstance({ settings: settings });
+            testListener = {};
+            logMessages = [];
+            eventBus.on(Events.LOG, (e) => { logMessages.push(e); }, testListener);
+        });
+
+        afterEach(function () {
+            eventBus.off(Events.LOG, null, testListener);
+            settings.reset();
+        });
+
+        function load(enabled, bytes) {
+            settings.update({ streaming: { buffer: { syntheticStallEvents: { enabled } } } });
+            const handler = DodgeHandler(context).create({
+                eventBus, events: Events, settings,
+                streamController: null,
+                mediaPlayer: { extend: () => {}, updateSettings: () => {} }
+            });
+            handler.tryProcessExtendedManifest(bytes || JSON.stringify(makeManifest()), 'test.exmfst.json');
+            handler.reset();
+            return logMessages.some(m => m.level === Debug.LOG_LEVEL_WARNING && m.message.includes('syntheticStallEvents'));
+        }
+
+        it('turns them on for a defended manifest, with a warning', function () {
+            expect(load(false)).to.be.true; // jshint ignore:line
+            expect(settings.get().streaming.buffer.syntheticStallEvents.enabled).to.be.true; // jshint ignore:line
+        });
+
+        it('says nothing when they are on already', function () {
+            expect(load(true)).to.be.false; // jshint ignore:line
+            expect(settings.get().streaming.buffer.syntheticStallEvents.enabled).to.be.true; // jshint ignore:line
+        });
+
+        it('leaves them as they are when the source is not an extended manifest', function () {
+            expect(load(false, MPD)).to.be.false; // jshint ignore:line
+            expect(settings.get().streaming.buffer.syntheticStallEvents.enabled).to.be.false; // jshint ignore:line
+        });
+    });
+
     // paddingLengthBase is the only request-side normalization Dodge has: with
     // it at 0, applyRequestPadding returns immediately and URL, Range header and
     // CMCD lengths all vary with the content being requested.
@@ -2418,6 +2700,66 @@ describe('DodgeHandler', function () {
             expect(Array.from(new Uint8Array(chunk.bytes))).to.deep.equal([0x11, 0x22, 0x33, 0x44]);
         });
 
+        // R2.16: a segment the player already has, fetched again after a resume.
+        describe('a refetched segment', function () {
+            let bufferController, paddingSpy, paddingListener;
+
+            beforeEach(function () {
+                handler.reset();
+                bufferController = { appendUpgrade: sinon.stub().resolves(true), onPaddingLoaded: sinon.stub() };
+                const scheduleController = {
+                    setShouldCheckPlaybackQuality: sinon.stub(), startScheduleTimer: sinon.stub()
+                };
+                handler = DodgeHandler(context).create({
+                    eventBus, events: Events, settings,
+                    streamController: { getActiveStreamProcessors: () => [{ getType: () => 'video',
+                        getBufferController: () => bufferController,
+                        getScheduleController: () => scheduleController }] },
+                    mediaPlayer: { extend: () => {} }
+                });
+                handler.registerEvents();
+                paddingListener = {};
+                paddingSpy = sinon.spy();
+                eventBus.on(Events.PADDING_LOADED, paddingSpy, paddingListener);
+            });
+
+            afterEach(function () {
+                eventBus.off(Events.PADDING_LOADED, paddingSpy, paddingListener);
+            });
+
+            it('goes to the buffer controller whole once its last piece is in, and its responses stay padding', function () {
+                const rep = { id: 'rep4', bandwidth: 4000000, adaptation: { index: 0, period: { index: 0, start: 0, duration: 100 } },
+                    mediaInfo: { type: 'video', streamInfo: { id: 'stream-1' } } };
+                triggerFragmentLoaded(makeRequest({ padding: true, demoted: true, range: '0-3', representation: rep }), new Uint8Array([1, 2, 3, 4]).buffer);
+                expect(bufferController.appendUpgrade.called).to.be.false; // jshint ignore:line
+                triggerFragmentLoaded(makeRequest({ padding: true, demoted: true, demotedFull: true, range: '4-5', representation: rep }), new Uint8Array([5, 6]).buffer);
+                expect(bufferController.appendUpgrade.calledOnce).to.be.true; // jshint ignore:line
+                const chunk = bufferController.appendUpgrade.firstCall.args[0];
+                expect(Array.from(new Uint8Array(chunk.bytes))).to.deep.equal([1, 2, 3, 4, 5, 6]);
+                expect(chunk.index).to.equal(0);
+                expect(chunk.representation).to.equal(rep);
+                expect(paddingSpy.callCount).to.equal(2);
+                expect(loadedSpy.called).to.be.false; // jshint ignore:line
+            });
+
+            it('is not handed over when its first bytes were never fetched again', function () {
+                triggerFragmentLoaded(makeRequest({ padding: true, demoted: true, demotedFull: true, range: '4-5' }), new Uint8Array([5, 6]).buffer);
+                expect(bufferController.appendUpgrade.called).to.be.false; // jshint ignore:line
+            });
+
+            it('is not handed over when it came from an alternate representation', function () {
+                triggerFragmentLoaded(makeRequest({ padding: true, demoted: true, demotedFull: true, range: '0-1', homeRepresentationId: 'rep9' }), new Uint8Array([5, 6]).buffer);
+                expect(bufferController.appendUpgrade.called).to.be.false; // jshint ignore:line
+            });
+
+            it('keeps a decoy out of it', function () {
+                triggerFragmentLoaded(makeRequest({ padding: true, range: '0-1' }), new Uint8Array([9, 9]).buffer);
+                triggerFragmentLoaded(makeRequest({ padding: true, demoted: true, demotedFull: true, range: '0-1' }), new Uint8Array([5, 6]).buffer);
+                expect(Array.from(new Uint8Array(bufferController.appendUpgrade.firstCall.args[0].bytes)))
+                    .to.deep.equal([5, 6]);
+            });
+        });
+
         it('a padding cycle response is not accumulated as a partial', function () {
             triggerFragmentLoaded(makeRequest({ full: false, buffer: false, padding: true, range: '0-3' }),
                 new Uint8Array(4).buffer);
@@ -2519,7 +2861,9 @@ describe('DodgeHandler', function () {
             eventBus = EventBus(context).getInstance();
             settings = Settings(context).getInstance();
 
-            loggerSpy = { fatal: sinon.spy(), error: sinon.spy(), warn: sinon.spy(), info: sinon.spy(), debug: sinon.spy() };
+            loggerSpy = {
+                fatal: sinon.spy(), error: sinon.spy(), warn: sinon.spy(), info: sinon.spy(), debug: sinon.spy()
+            };
             sinon.stub(Debug(context).getInstance(), 'getLogger').returns(loggerSpy);
 
             handler = DodgeHandler(context).create({
@@ -2840,7 +3184,9 @@ describe('DodgeHandler', function () {
             eventBus = EventBus(context).getInstance();
             settings = Settings(context).getInstance();
 
-            loggerSpy = { fatal: sinon.spy(), error: sinon.spy(), warn: sinon.spy(), info: sinon.spy(), debug: sinon.spy() };
+            loggerSpy = {
+                fatal: sinon.spy(), error: sinon.spy(), warn: sinon.spy(), info: sinon.spy(), debug: sinon.spy()
+            };
             sinon.stub(Debug(context).getInstance(), 'getLogger').returns(loggerSpy);
 
             handler = DodgeHandler(context).create({
@@ -3023,7 +3369,9 @@ describe('DodgeHandler', function () {
             eventBus = EventBus(context).getInstance();
             settings = Settings(context).getInstance();
 
-            loggerSpy = { fatal: sinon.spy(), error: sinon.spy(), warn: sinon.spy(), info: sinon.spy(), debug: sinon.spy() };
+            loggerSpy = {
+                fatal: sinon.spy(), error: sinon.spy(), warn: sinon.spy(), info: sinon.spy(), debug: sinon.spy()
+            };
             sinon.stub(Debug(context).getInstance(), 'getLogger').returns(loggerSpy);
 
             handler = DodgeHandler(context).create({
@@ -3230,6 +3578,12 @@ describe('DodgeHandler', function () {
                         + '<ContentProtection schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"/>'
                         + '<SegmentTemplate initialization="init.m4s" media="$Number$.m4s"/>'
                         + '<Representation id="v0" bandwidth="1000"/></AdaptationSet>'));
+                // gateAll loads the extended manifest under the default strict mode,
+                // where dash.js's default long-form buffer target warns, and turning on
+                // synthetic stall events (R5.14) warns too; both off here, so only
+                // the MPD gate under strictMode false is being asked about.
+                settings.update({ streaming: { buffer: { longFormContentDurationThreshold: Infinity,
+                    syntheticStallEvents: { enabled: true } } } });
                 gateAll(false, xml);
                 expect(loggerSpy.warn.called).to.be.false; // jshint ignore:line
             });
@@ -3301,7 +3655,9 @@ describe('DodgeHandler', function () {
             eventBus = EventBus(context).getInstance();
             settings = Settings(context).getInstance();
 
-            loggerSpy = { fatal: sinon.spy(), error: sinon.spy(), warn: sinon.spy(), info: sinon.spy(), debug: sinon.spy() };
+            loggerSpy = {
+                fatal: sinon.spy(), error: sinon.spy(), warn: sinon.spy(), info: sinon.spy(), debug: sinon.spy()
+            };
             sinon.stub(Debug(context).getInstance(), 'getLogger').returns(loggerSpy);
 
             handler = DodgeHandler(context).create({
@@ -3527,7 +3883,9 @@ describe('DodgeHandler', function () {
             eventBus = EventBus(context).getInstance();
             settings = Settings(context).getInstance();
 
-            loggerSpy = { fatal: sinon.spy(), error: sinon.spy(), warn: sinon.spy(), info: sinon.spy(), debug: sinon.spy() };
+            loggerSpy = {
+                fatal: sinon.spy(), error: sinon.spy(), warn: sinon.spy(), info: sinon.spy(), debug: sinon.spy()
+            };
             sinon.stub(Debug(context).getInstance(), 'getLogger').returns(loggerSpy);
 
             handler = DodgeHandler(context).create({
@@ -4085,4 +4443,234 @@ describe('DodgeHandler', function () {
         });
     });
 
+
+    // R5.12: the clock a defended stream's buffer level is measured against.
+    describe('the playhead clock', function () {
+        let bus, timers;
+
+        function now() {
+            return Date.now() / 1000;
+        }
+
+        beforeEach(function () {
+            timers = sinon.useFakeTimers({ now: 1700000000000, toFake: ['Date'] });
+            bus = EventBus(context).getInstance();
+            dodgeHandler.registerEvents();
+        });
+
+        afterEach(function () {
+            timers.restore();
+        });
+
+        it('starts where playback starts', function () {
+            expect(dodgeHandler.getPlayheadClock().getTime(now())).to.be.NaN; // jshint ignore:line
+            bus.trigger(Events.PLAYBACK_PLAYING, { playingTime: 4 });
+            timers.tick(1500);
+            expect(dodgeHandler.getPlayheadClock().getTime(now())).to.be.closeTo(5.5, 1e-9);
+        });
+
+        it('stands still while playback is paused', function () {
+            bus.trigger(Events.PLAYBACK_PLAYING, { playingTime: 0 });
+            timers.tick(1000);
+            bus.trigger(Events.PLAYBACK_PAUSED, { ended: false });
+            timers.tick(5000);
+            expect(dodgeHandler.getPlayheadClock().getTime(now())).to.be.closeTo(1, 1e-9);
+        });
+
+        it('runs at the playback rate', function () {
+            bus.trigger(Events.PLAYBACK_PLAYING, { playingTime: 0 });
+            bus.trigger(Events.PLAYBACK_RATE_CHANGED, { playbackRate: 2 });
+            timers.tick(1000);
+            expect(dodgeHandler.getPlayheadClock().getTime(now())).to.be.closeTo(2, 1e-9);
+        });
+
+        // R5.14: a synthetic stall halts the real playhead with a rate of 0 when a member's own
+        // media runs out; the clock stops where a player without holes would, at the buffer's
+        // nominal end, so it runs on.
+        it('runs on through a synthetic stall\'s rate of 0', function () {
+            bus.trigger(Events.PLAYBACK_PLAYING, { playingTime: 0 });
+            timers.tick(1000);
+            bus.trigger(Events.PLAYBACK_RATE_CHANGED, { playbackRate: 0 });
+            timers.tick(1000);
+            bus.trigger(Events.PLAYBACK_RATE_CHANGED, { playbackRate: 1 });
+            timers.tick(1000);
+            expect(dodgeHandler.getPlayheadClock().getTime(now())).to.be.closeTo(3, 1e-9);
+        });
+
+        it('a seek of the viewer\'s starts it again from where playback resumes', function () {
+            bus.trigger(Events.PLAYBACK_PLAYING, { playingTime: 0 });
+            timers.tick(1000);
+            bus.trigger(Events.PLAYBACK_SEEKING, { seekTime: 60, streamId: 'stream-1' });
+            expect(dodgeHandler.getPlayheadClock().getTime(now())).to.be.NaN; // jshint ignore:line
+            bus.trigger(Events.PLAYBACK_PLAYING, { playingTime: 60 });
+            timers.tick(1000);
+            expect(dodgeHandler.getPlayheadClock().getTime(now())).to.be.closeTo(61, 1e-9);
+        });
+
+        it('a torn-down source forgets it', function () {
+            bus.trigger(Events.PLAYBACK_PLAYING, { playingTime: 0 });
+            bus.trigger(Events.STREAM_TEARDOWN_COMPLETE);
+            expect(dodgeHandler.getPlayheadClock().getTime(now())).to.be.NaN; // jshint ignore:line
+        });
+
+        it('a new extended manifest forgets it', function () {
+            bus.trigger(Events.PLAYBACK_PLAYING, { playingTime: 0 });
+            dodgeHandler.tryProcessExtendedManifest(JSON.stringify(makeValidManifest()));
+            expect(dodgeHandler.getPlayheadClock().getTime(now())).to.be.NaN; // jshint ignore:line
+        });
+    });
+
+    describe('shouldHoldSwitch, a switch up whose refetch the buffer cannot absorb', function () {
+        let handler, bus, settings;
+
+        // Two qualities of one plan: a burst a segment of 2 s, each carrying the next
+        // segment's first piece, so a switch resumes a burst back (prefetchBursts 1).
+        // With the cursor at cycle 4 (segments 0 and 1 released), a switch fetches
+        // cycles 2 to 5 of the new quality, four requests of 50 kB, before segment
+        // 2 is released: at 1600 kbit/s and 50 ms a request, 1.2 s.
+        function rung(label, prefetchBursts) {
+            const stream = {
+                label,
+                init: [{ range: '0-855' }],
+                data: [
+                    { index: 0, range: '0-99999' },
+                    { index: 1, range: '0-49999', buffer: [0] },
+                    { index: 1, range: '50000-99999' },
+                    { index: 2, range: '0-49999', buffer: [1] },
+                    { index: 2, range: '50000-99999' },
+                    { index: 3, range: '0-49999', buffer: [2] },
+                    { index: 3, range: '50000-99999' },
+                    { index: 4, range: '0-49999', buffer: [3] },
+                    { index: 4, range: '50000-99999', buffer: [4] }
+                ]
+            };
+            if (prefetchBursts !== undefined) {
+                stream.prefetchBursts = prefetchBursts;
+            }
+            return stream;
+        }
+
+        function load(prefetchBursts) {
+            handler.tryProcessExtendedManifest(JSON.stringify({
+                start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
+                streams: [rung('video_1000k', prefetchBursts), rung('video_2000k', prefetchBursts)]
+            }));
+        }
+
+        function representation(id, bandwidth) {
+            return { id, bandwidth, segmentDuration: 2, adaptation: { index: 0, period: { index: 0 } } };
+        }
+
+        // The response of the cycle before `position` on a quality (1000k unless said) has come in.
+        function cursorAt(position, label = 'video_1000k') {
+            bus.trigger(Events.FRAGMENT_LOADING_COMPLETED, {
+                sender: { context: 'test' },
+                request: {
+                    full: true, buffer: false, padding: false, trail: false, index: 0, cyclePosition: position - 1,
+                    mediaType: 'video', type: 'MediaSegment', quality: 0, duration: 2, startTime: 0,
+                    mediaStartTime: 0, originalRange: null, range: null, bandwidth: 1000000, adaptationIndex: 0,
+                    timescale: 1, availabilityStartTime: 0, availabilityEndTime: Infinity,
+                    availabilityTimeComplete: true, wallStartTime: 0, replacementNumber: 0, replacementTime: 0,
+                    representation: {
+                        id: label, bandwidth: label === 'video_1000k' ? 1000000 : 2000000,
+                        adaptation: { index: 0, period: { index: 0, start: 0, duration: 10 } },
+                        mediaInfo: { type: 'video', streamInfo: { id: 'stream-1' } }
+                    },
+                    isInitializationRequest: () => false
+                },
+                response: new ArrayBuffer(8),
+                error: null
+            }, { streamId: 'stream-1' });
+        }
+
+        function holds(from, to, bufferLevel) {
+            return handler.shouldHoldSwitch('stream-1', 'video', from, to,
+                { bufferLevel, throughputInKbit: 1600, latencyInMs: 12.5 });
+        }
+
+        const r1000 = representation('video_1000k', 1000000);
+        const r2000 = representation('video_2000k', 2000000);
+
+        beforeEach(function () {
+            bus = EventBus(context).getInstance();
+            settings = Settings(context).getInstance();
+            settings.update({ dodge: { scheduleWaitBase: 25, scheduleWaitRandom: 25 } });
+            handler = DodgeHandler(context).create({
+                eventBus: bus,
+                events: Events,
+                settings,
+                streamController: {
+                    getActiveStreamProcessors: () => [{
+                        getScheduleController: () => ({
+                            startScheduleTimer: () => {}, setShouldCheckPlaybackQuality: () => {}
+                        }),
+                        getType: () => 'video',
+                        getBufferController: () => ({ onPaddingLoaded: () => {} })
+                    }]
+                },
+                mediaPlayer: { extend: () => {} }
+            });
+            handler.registerEvents();
+        });
+
+        afterEach(function () {
+            handler.reset();
+            settings.reset();
+        });
+
+        it('holds a switch up, once playback has begun, while the buffer does not cover the refetch and a segment', function () {
+            load(1);
+            bus.trigger(Events.PLAYBACK_PLAYING, { playingTime: 0 });
+            cursorAt(4);
+            expect(holds(r1000, r2000, 3.1)).to.be.true; // jshint ignore:line
+            expect(holds(r1000, r2000, 3.3)).to.be.false; // jshint ignore:line
+        });
+
+        it('never holds a switch down: staying would drain the buffer faster', function () {
+            load(1);
+            bus.trigger(Events.PLAYBACK_PLAYING, { playingTime: 0 });
+            cursorAt(4);
+            expect(holds(r2000, r1000, 0)).to.be.false; // jshint ignore:line
+        });
+
+        it('never holds before playback has begun while a start level holds playback through the refetch', function () {
+            settings.update({ streaming: { buffer: { initialBufferLevel: 3 } } });
+            load(1);
+            cursorAt(4);
+            expect(holds(r1000, r2000, 0)).to.be.false; // jshint ignore:line
+        });
+
+        it('holds a switch up before playback has begun without a start level, since playback begins with the first segment', function () {
+            load(1);
+            cursorAt(4);
+            expect(holds(r1000, r2000, 3.1)).to.be.true; // jshint ignore:line
+            expect(holds(r1000, r2000, 3.3)).to.be.false; // jshint ignore:line
+        });
+
+        it('never holds a stream without prefetchBursts, which resumes at the burst of the segment it needs', function () {
+            load(undefined);
+            bus.trigger(Events.PLAYBACK_PLAYING, { playingTime: 0 });
+            cursorAt(4);
+            expect(holds(r1000, r2000, 0)).to.be.false; // jshint ignore:line
+        });
+
+        it('holds every switch, down too, once every segment has been released', function () {
+            // Nothing new can come of it, and the new representation's init, which
+            // the runtime does not fetch again once the plan is done (R2.14), would
+            // leave the stream without an end.
+            load(1);
+            bus.trigger(Events.PLAYBACK_PLAYING, { playingTime: 0 });
+            cursorAt(9);
+            cursorAt(9, 'video_2000k');
+            expect(holds(r1000, r2000, 100)).to.be.true; // jshint ignore:line
+            expect(holds(r2000, r1000, 0)).to.be.true; // jshint ignore:line
+        });
+
+        it('holds a switch of a stream without prefetchBursts once every segment has been released', function () {
+            load(undefined);
+            bus.trigger(Events.PLAYBACK_PLAYING, { playingTime: 0 });
+            cursorAt(9, 'video_2000k');
+            expect(holds(r2000, r1000, 0)).to.be.true; // jshint ignore:line
+        });
+    });
 });

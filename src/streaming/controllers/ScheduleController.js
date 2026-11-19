@@ -173,7 +173,7 @@ function ScheduleController(config) {
         // are a no-op for non-Dodge playback. A quality change or AdaptationSet
         // switch still takes the init path via the original condition.
         if (needsInitSegment && remainingInitCycles === 0) {
-            remainingInitCycles = dashHandler.restartInitCycles();
+            remainingInitCycles = dashHandler.restartInitCycles(currentRepresentation);
         }
 
         const dodgeNeedsMoreInits = remainingInitCycles > 0;

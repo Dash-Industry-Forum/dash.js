@@ -51,7 +51,8 @@ let warnedRandom = false;
  * carries in a `Host` header either way, so it would go out shorter than an
  * absolute request padded to the same target.
  *
- * When the Dodge module is loaded, this runs on all requests.
+ * The loader overrides call it for the requests DodgeHandler.shouldPadRequest()
+ * selects; every request of a defended source.
  *
  * @param {Object} commonMediaRequest - The CommonMediaRequest about to be sent.
  * @param {Object} settings - dash.js Settings instance.

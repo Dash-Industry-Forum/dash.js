@@ -419,7 +419,8 @@ function StreamProcessor(config) {
             // (primary partials or alternate representation inits), skip the init
             // cache short-circuit - we need to drive every init cycle through
             // getInitRequest so the wire shape matches the extended manifest.
-            const hasMoreInitCycles = dashHandler && dashHandler.getIsDefended && dashHandler.getIsDefended() && dashHandler.getRemainingInitCycles() > 0;
+            const hasMoreInitCycles = dashHandler && dashHandler.getIsDefended && dashHandler.getIsDefended() &&
+                dashHandler.getRemainingInitCycles() > 0;
             if (hasMoreInitCycles || !bufferController.appendInitSegmentFromCache(e.representationId)) {
                 const rep = representationController.getCurrentRepresentation();
                 // Dummy init segment (fragmented tracks without initialization segment)
@@ -497,7 +498,11 @@ function StreamProcessor(config) {
         // There is no point in trying again. We need to adjust the time in order to find a valid request. This can happen if the user/app seeked into a gap.
         // For dynamic manifests this can also happen especially if we jump over the gap in the previous period and are using SegmentTimeline and in case there is a positive eptDelta at the beginning of the period we are stuck.
         try {
-            if (settings.get().streaming.gaps.enableSeekFix && (shouldUseExplicitTimeForRequest || playbackController.getTime() === 0)) {
+            // Dodge: a defended stream that has gone out is finished, not in a
+            // gap; stepping back would only loop with the gap controller.
+            if (settings.get().streaming.gaps.enableSeekFix &&
+                (shouldUseExplicitTimeForRequest || playbackController.getTime() === 0) &&
+                !dashHandler.isDefendedPlanFinished(representation, bufferingTime)) {
                 let adjustedTime;
                 if (!isDynamic) {
                     adjustedTime = _getAdjustedTimeForStaticManifest(representation);
@@ -634,6 +639,10 @@ function StreamProcessor(config) {
     }
 
     function _onBufferLevelStateChanged(e) {
+        // An event for the playhead's stall alone leaves the buffer state ABR reads as it was.
+        if (e.isStateChanged === false) {
+            return;
+        }
         dashMetrics.addBufferState(type, e.state, scheduleController.getBufferTarget());
         if (e.state === MetricsConstants.BUFFER_EMPTY && !playbackController.isSeeking()) {
             logger.info('Buffer is empty! Stalling!');
