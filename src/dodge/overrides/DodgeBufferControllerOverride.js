@@ -117,6 +117,7 @@ function DodgeBufferControllerOverride(config) {
     const _parentSetIsBufferingCompleted = parent.setIsBufferingCompleted;
     const _parentPrepareForPlaybackSeek = parent.prepareForPlaybackSeek;
     const _parentHasBufferAtTime = parent.hasBufferAtTime;
+    const _parentGetRealBufferLength = parent._getRealBufferLengthInSeconds;
 
     const dashHandler = config.dashHandler;
     const capabilities = config.capabilities;
@@ -139,6 +140,9 @@ function DodgeBufferControllerOverride(config) {
         movedBack,
         // segment index -> a better copy of the segment waiting until the next segment is upgraded too.
         heldUpgrades,
+        // the better copy whose append is under way: the segment it replaces, and where the buffer at the playhead
+        // ended when the append began; null when none is.
+        upgradeInFlight,
         // a promise chain that serializes every append (releases, inits, upgrades) in order.
         appendChain,
         // set while the handler is trailing; keeps the parent's completion hidden after the last trailing request goes
@@ -169,6 +173,7 @@ function DodgeBufferControllerOverride(config) {
         appendedBandwidths = new Map();
         movedBack = new Set();
         heldUpgrades = new Map();
+        upgradeInFlight = null;
         appendChain = Promise.resolve();
         completionDeferred = false;
         completionReleased = false;
@@ -186,6 +191,7 @@ function DodgeBufferControllerOverride(config) {
         appendedBandwidths.clear();
         movedBack.clear();
         heldUpgrades.clear();
+        upgradeInFlight = null;
         appendChain = Promise.resolve();
         completionDeferred = false;
         completionReleased = false;
@@ -746,8 +752,16 @@ function DodgeBufferControllerOverride(config) {
         const appended = appendChain
             // Appended straight into the sink (not via appendToBuffer),
             // so no BYTES_APPENDED event: the scheduler does not see it.
-            .then(() => sink.append(chunk))
+            .then(() => {
+                upgradeInFlight = {
+                    startInSeconds: chunk.start,
+                    endInSeconds: chunk.end,
+                    bufferedEndInSeconds: _getBufferedEndAtPlayhead()
+                };
+                return sink.append(chunk);
+            })
             .then((result) => {
+                upgradeInFlight = null;
                 const trace = result && result.trace;
                 const addedInSeconds = trace && trace.length >= 2
                     ? trace[trace.length - 1] - trace[trace.length - 2]
@@ -767,6 +781,7 @@ function DodgeBufferControllerOverride(config) {
                 return true;
             })
             .catch((err) => {
+                upgradeInFlight = null;
                 logger.warn('Upgrade of ' + type + ' segment ' + chunk.index + ' failed: ' + (err && err.message ? err.message : err));
                 return false;
             });
@@ -780,6 +795,58 @@ function DodgeBufferControllerOverride(config) {
             appendUpgrade(heldBefore);
         }
         return appended;
+    }
+
+    /**
+     * Where the buffer that runs on from the playhead ends now, bridging holes up to smallGapLimit as the gap
+     * controller would; -Infinity where nothing is buffered there.
+     */
+    function _getBufferedEndAtPlayhead() {
+        if (!parent.getRangeAt || !playbackController) {
+            return -Infinity;
+        }
+        const gaps = settings.get().streaming.gaps;
+        const range = parent.getRangeAt(playbackController.getTime(), gaps.jumpGaps ? gaps.smallGapLimit : NaN);
+        return range ? range.end : -Infinity;
+    }
+
+    /**
+     * Where the buffer read as ending at `endInSeconds` ends once the hole a better copy's append leaves is bridged.
+     * As the copy's first frame goes in, MSE takes the buffered copy's frames out up to the next keyframe, and the
+     * copy's own frames come in one by one, so read while the append is under way, the buffer ends inside the segment
+     * it replaces. A defended stream's level, which the scheduler, dash.js's dynamic ABR strategy, and the playhead
+     * clock read, would fall by up to a segment for as long as the append takes, which each member's own bytes set.
+     * The bridge goes to the end of what is buffered from the segment's end on, or to where the buffer ended when
+     * the append began; a buffer that ends short of the segment is left as it is.
+     *
+     * @param {number} endInSeconds - Where the buffer at the playhead ends, holes up to `tolerance` bridged.
+     * @param {number} tolerance - The largest hole bridged (NaN: none).
+     * @returns {number}
+     */
+    function _bridgeUpgrade(endInSeconds, tolerance) {
+        const slackInSeconds = isNaN(tolerance) ? 0 : tolerance;
+        if (!upgradeInFlight || endInSeconds < upgradeInFlight.startInSeconds - slackInSeconds ||
+                endInSeconds >= upgradeInFlight.endInSeconds) {
+            return endInSeconds;
+        }
+        const after = parent.getRangeAt ? parent.getRangeAt(upgradeInFlight.endInSeconds, tolerance) : null;
+        return Math.max(endInSeconds, upgradeInFlight.bufferedEndInSeconds, after ? after.end : -Infinity);
+    }
+
+    /**
+     * Real buffered seconds ahead of `time` for the parent's level and stall level, the hole a better copy's append
+     * leaves bridged while it is under way (_bridgeUpgrade).
+     *
+     * @param {number} time
+     * @param {number} tolerance
+     * @returns {number}
+     */
+    function _getRealBufferLengthInSeconds(time, tolerance) {
+        const lengthInSeconds = _parentGetRealBufferLength.call(parent, time, tolerance);
+        if (!upgradeInFlight) {
+            return lengthInSeconds;
+        }
+        return Math.max(lengthInSeconds, _bridgeUpgrade(time + lengthInSeconds, tolerance) - time);
     }
 
     /**
@@ -974,9 +1041,10 @@ function DodgeBufferControllerOverride(config) {
         const gaps = settings.get().streaming.gaps;
         // The buffered range containing the playhead, bridging holes up to
         // smallGapLimit (as the gap controller would).
-        const range = parent.getRangeAt(playheadInSeconds, gaps.jumpGaps ? gaps.smallGapLimit : NaN);
-        const realEndInSeconds = playheadInSeconds + Math.max(range ? range.end - playheadInSeconds : 0, 0) +
-            _getReleaseCreditInSeconds();
+        const toleranceInSeconds = gaps.jumpGaps ? gaps.smallGapLimit : NaN;
+        const range = parent.getRangeAt(playheadInSeconds, toleranceInSeconds);
+        const realEndInSeconds = _bridgeUpgrade(playheadInSeconds +
+            Math.max(range ? range.end - playheadInSeconds : 0, 0), toleranceInSeconds) + _getReleaseCreditInSeconds();
         // Until the first release after a seek to where nothing was buffered, the variance banked describes media
         // the seek cleared, and a player without holes stands at the target.
         const varianceInSeconds = isVarianceStale ? 0 : currentMockBuffer;
@@ -1077,6 +1145,7 @@ function DodgeBufferControllerOverride(config) {
         _getMockBufferForStalls,
         _getPlayheadStallThreshold,
         _getPlayheadLag,
+        _getRealBufferLengthInSeconds,
         _onInitFragmentLoaded,
         appendUpgrade,
         _onMediaFragmentLoaded,

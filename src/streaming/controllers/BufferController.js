@@ -929,7 +929,7 @@ function BufferController(config) {
             const tolerance = settings.get().streaming.gaps.jumpGaps && !isNaN(settings.get().streaming.gaps.smallGapLimit) ? settings.get().streaming.gaps.smallGapLimit : NaN;
             // bufferedAheadInSeconds: real buffered seconds from the playhead (bridging holes <= smallGapLimit) plus
             // Dodge's mock buffer.
-            const realAheadInSeconds = Math.max(_getBufferLength(referenceTime, tolerance), 0);
+            const realAheadInSeconds = Math.max(instance._getRealBufferLengthInSeconds(referenceTime, tolerance), 0);
             const bufferedAheadInSeconds = realAheadInSeconds + (mockBuffer || 0);
             // The level the scheduler and ABR read. _getPlayheadLag() is 0 in vanilla dash.js; for a defended stream
             // it is (playhead clock - real playhead), i.e. the level is measured against the clock.
@@ -941,6 +941,18 @@ function BufferController(config) {
             _triggerEvent(Events.BUFFER_LEVEL_UPDATED, { mediaType: type, bufferLevel: bufferLevel });
             checkIfSufficientBuffer();
         }
+    }
+
+    /**
+     * Real buffered seconds ahead of `time`, bridging holes up to `tolerance`. Exposed in the instance object so it
+     * can be overridden by DodgeBufferControllerOverride, which also bridges the hole a better copy's append leaves in
+     * the segment it replaces while that append is under way.
+     * @param {number} time
+     * @param {number} tolerance
+     * @return {number}
+     */
+    function _getRealBufferLengthInSeconds(time, tolerance) {
+        return _getBufferLength(time, tolerance);
     }
 
     /**
@@ -1453,6 +1465,7 @@ function BufferController(config) {
         _getLevelForBufferState,
         _getMockBufferForStalls,
         _getPlayheadLag,
+        _getRealBufferLengthInSeconds,
         _getPlayheadStallThreshold,
         _onInitFragmentLoaded,
         _onMediaFragmentLoaded,

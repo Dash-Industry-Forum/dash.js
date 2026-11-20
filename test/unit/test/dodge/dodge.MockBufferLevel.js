@@ -98,6 +98,21 @@ describe('Dodge mock buffer reporting', function () {
 
     // A defended stream measures its level against the playhead a player without
     // holes would have, which DodgeBufferControllerOverride answers for.
+    // While a better copy of a buffered segment goes in (SW-7),
+    // DodgeBufferControllerOverride bridges the hole the
+    // append leaves inside that segment.
+    it('takes the real buffered length from the buffered ranges unless overridden', function () {
+        expect(bufferController._getRealBufferLengthInSeconds(10, NaN)).to.equal(0);
+    });
+
+    it('adds the real buffered length the hook gives to the level', function () {
+        bufferController._getRealBufferLengthInSeconds = () => 3;
+        bufferController.setMockBuffer(0.5);
+        bufferController.updateBufferLevel();
+
+        expect(bufferController.getBufferLevel()).to.be.closeTo(3.5, 1e-9);
+    });
+
     it('measures against the real playhead unless overridden', function () {
         expect(bufferController._getPlayheadLag()).to.equal(0);
     });

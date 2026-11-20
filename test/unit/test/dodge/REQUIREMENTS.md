@@ -2150,6 +2150,8 @@ Two guards keep a better copy from disturbing what plays. The decoder: before pl
 
 No append event announces a better copy, so the mock buffer does not hear of it, but where the copy ends later than the copy it replaces (another rung's frames end elsewhere), the buffered time grows, and the level the scheduler reads would grow with it. Which copies go in depends on each member's holes (the second guard holds a copy while the next segment is moved back), so under a varying rate the members of a set would pace their requests by their holes. What a copy adds to the buffered time, the last step of the sink's trace, is therefore taken out of the mock buffer, and the level is what it would be without the copy.
 
+While a copy goes in, the buffer read at the playhead ends inside the segment it replaces: as the copy's first frame goes in, MSE takes the buffered copy's frames out up to the next keyframe, and the copy's own frames come in one by one. A defended stream's level read then falls by up to a segment for as long as the append takes, which each member's own bytes set, and the scheduler, dash.js's dynamic ABR strategy (each level reported is a sample that can move it between BOLA and the throughput rule) and the playhead clock (PACE-11) all read it. So while the append is under way, the real buffered length `BufferController._updateBufferLevel` asks for (`_getRealBufferLengthInSeconds`) and the buffered end the clock is told bridge that hole, to the end of what is buffered from the segment's end on, or to where the buffer ended when the append began. A buffer that ends short of the segment is left as it is.
+
 | File | Suite | Test |
 |---|---|---|
 | `dodge.DodgeDashHandlerOverride.js` | ABR home representation switch | marks the cycles of a segment the player already has as demoted, and the one that completes it (SW-7) |
@@ -2172,6 +2174,12 @@ No append event announces a better copy, so the mock buffer does not hear of it,
 | `dodge.DodgeBufferControllerOverride.js` | upgrades | drops a held copy the playhead comes near before the next segment is upgraded |
 | `dodge.DodgeBufferControllerOverride.js` | upgrades | holds a better copy while the next segment has its first frame moved back to close a hole |
 | `dodge.DodgeBufferControllerOverride.js` | upgrades | forgets a held copy on reset |
+| `dodge.DodgeBufferControllerOverride.js` | upgrades > while a better copy goes in | bridges the hole its append leaves in the segment it replaces, so the level does not fall |
+| `dodge.DodgeBufferControllerOverride.js` | upgrades > while a better copy goes in | bridges it up to where the buffer ended when the append began when nothing follows the segment |
+| `dodge.DodgeBufferControllerOverride.js` | upgrades > while a better copy goes in | bridges nothing short of the segment it replaces |
+| `dodge.DodgeBufferControllerOverride.js` | upgrades > while a better copy goes in | tells the playhead clock the buffer ends where it ended before |
+| `dodge.MockBufferLevel.js` | Dodge mock buffer reporting | takes the real buffered length from the buffered ranges unless overridden |
+| `dodge.MockBufferLevel.js` | Dodge mock buffer reporting | adds the real buffered length the hook gives to the level |
 
 ### SW-8 - A prefetching stream switches up only once its buffer covers the refetch
 
@@ -2676,7 +2684,7 @@ ABR decides at buffer directives (SW-2), from a level measured against the playh
 | SW-4 ABR and a switch see the same thing in every member of a set | 10 |
 | SW-5 A home representation switch releases what the outgoing representation queued | 12 |
 | SW-6 A re-requested init segment replays the defense's init cycles | 27 |
-| SW-7 A segment fetched again after a resume replaces the buffered copy when it is a better one | 20 |
+| SW-7 A segment fetched again after a resume replaces the buffered copy when it is a better one | 26 |
 | SW-8 A prefetching stream switches up only once its buffer covers the refetch | 26 |
 | END-1 `getIsTrailing()` correctly reflects the trailing phase | 3 |
 | END-2 Segment downloading is not marked complete during trailing | 3 |
@@ -2698,9 +2706,9 @@ ABR decides at buffer directives (SW-2), from a level measured against the playh
 | SET-3 Members send each request at the same moment, whatever their media's timing | 15 |
 | SET-4 A shorter member trails while a longer one plays, and their traffic is the same to its end | 2 |
 | SET-5 ABR is shown the same buffer level at the same moments in every member | 3 |
-| **Total** | **1274** |
+| **Total** | **1280** |
 
-The tables list 1,269 tests: 1,229 in the 14 files of
+The tables list 1,275 tests: 1,235 in the 14 files of
 `test/unit/test/dodge/`, and 40 in dash.js's own test files that pin a hook the Dodge overrides
-use or a change Dodge makes to dash.js's own code. The column above sums to 1,274 because five tests each pin two requirements and are listed
+use or a change Dodge makes to dash.js's own code. The column above sums to 1,280 because five tests each pin two requirements and are listed
 under both: `rejects an override group fetched after its index was flushed` under MAN-4 and MAN-6; `a complete manifest is held to the same rule as a progressive batch` under MAN-6 and PROG-1; `an index past the end of the timeline stalls without advancing` under REQ-8 and STALL-2; `release: real segments released by a trailing-position padding flush are not trailing` under REL-5 and END-7; `two segments released together are each measured by their own append` under REL-9 and PACE-6.

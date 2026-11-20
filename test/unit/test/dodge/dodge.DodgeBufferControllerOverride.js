@@ -52,6 +52,7 @@ describe('DodgeBufferControllerOverride', function () {
             setIsBufferingCompleted: sinon.stub(),
             prepareForPlaybackSeek: sinon.stub().resolves(),
             hasBufferAtTime: sinon.stub().returns(false),
+            _getRealBufferLengthInSeconds: sinon.stub().returns(0),
         };
 
         dashHandler = {
@@ -1125,6 +1126,55 @@ describe('DodgeBufferControllerOverride', function () {
             await override.appendUpgrade(media(high));
             expect(await override.appendUpgrade(media({ id: 'video_2000k', bandwidth: 2000000 }))).to.be.false; // jshint ignore:line
             expect(sinkAppend.calledOnce).to.be.true; // jshint ignore:line
+        });
+
+        describe('while a better copy goes in', function () {
+            // Mid-append, the SourceBuffer has taken the buffered copy's frames out up to the next keyframe and put in
+            // only some of the new copy's, so read then, the buffer at the playhead ends inside the segment.
+            let ranges, finishAppend, upgraded;
+
+            beforeEach(async function () {
+                await override._onMediaFragmentLoaded({ chunk: media(low, 1), request: {} });
+                await override._onMediaFragmentLoaded({ chunk: media(high, 2), request: {} });
+                ranges = [{ start: 0, end: 6 }];
+                mockParent.getRangeAt = (time) =>
+                    ranges.find((range) => range.start <= time && time < range.end) || null;
+                mockParent._getRealBufferLengthInSeconds.callsFake((time) => {
+                    const range = mockParent.getRangeAt(time);
+                    return range ? range.end - time : 0;
+                });
+                sinkAppend.returns(new Promise((resolve) => {
+                    finishAppend = resolve;
+                }));
+                upgraded = override.appendUpgrade(media(high, 1));
+                await appendsSettled();
+            });
+
+            it('bridges the hole its append leaves in the segment it replaces, so the level does not fall', async function () {
+                ranges = [{ start: 0, end: 2.4 }, { start: 4, end: 6 }];
+                expect(override._getRealBufferLengthInSeconds(0, 0.3)).to.equal(6);
+                finishAppend({});
+                await upgraded;
+                expect(override._getRealBufferLengthInSeconds(0, 0.3)).to.equal(2.4);
+            });
+
+            it('bridges it up to where the buffer ended when the append began when nothing follows the segment', function () {
+                ranges = [{ start: 0, end: 2.4 }];
+                expect(override._getRealBufferLengthInSeconds(0, 0.3)).to.equal(6);
+            });
+
+            it('bridges nothing short of the segment it replaces', function () {
+                ranges = [{ start: 0, end: 1 }, { start: 4, end: 6 }];
+                expect(override._getRealBufferLengthInSeconds(0, 0.3)).to.equal(1);
+            });
+
+            it('tells the playhead clock the buffer ends where it ended before', function () {
+                playheadClock.play(Date.now() / 1000, 0);
+                const setEnd = sinon.spy(playheadClock, 'setEnd');
+                ranges = [{ start: 0, end: 2.4 }, { start: 4, end: 6 }];
+                override.updateBufferLevel();
+                expect(setEnd.lastCall.args[1]).to.be.closeTo(6, 1e-9);
+            });
         });
     });
 
