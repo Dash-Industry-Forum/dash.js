@@ -31,7 +31,7 @@
 
 import DefenseRegistry, {
     getResumeCycleIndex, getIncompleteFloor, getReleasedFloor, getBurstOrdinal, getBurstStart,
-    getFirstTrailingIndex, getTrailingReleaseIndex
+    getFirstTrailingIndex, getTrailingReleaseIndex, getPlanIndexCount
 } from '../DefenseRegistry.js';
 import DashConstants from '../../dash/constants/DashConstants.js';
 import DodgeConstants from '../constants/DodgeConstants.js';
@@ -976,6 +976,22 @@ function DodgeDashHandlerOverride(config) {
         return switchFloors ? switchFloors.from : -Infinity;
     }
 
+    /**
+     * The plan's length at the representation's segment duration: its segments and its trailing buffer
+     * directives, each of which the mock buffer credits a segment duration. The long-form buffer target
+     * follows it rather than the declared duration, which the members of an anonymity set do not share
+     * (POL-8). NaN for a stream no defense covers and for one generated during playback.
+     * @param {Object} representation - The representation playing.
+     * @returns {number}
+     */
+    function getDefendedPlanDurationInSeconds(representation) {
+        if (!defendedStreamInfo) {
+            return NaN;
+        }
+
+        return getPlanIndexCount(defendedStreamInfo) * representation.segmentDuration;
+    }
+
     // Whether a finalized stream still has cycles to request, trailing padding
     // included. A progressive stream answers false: its end is settled by
     // finalizeStream, which isLastSegmentRequested already waits for.
@@ -1016,6 +1032,7 @@ function DodgeDashHandlerOverride(config) {
         getIsTrailing,
         getSwitchFloor,
         hasUnrequestedCycles,
+        getDefendedPlanDurationInSeconds,
     };
 }
 

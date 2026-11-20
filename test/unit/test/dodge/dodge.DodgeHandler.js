@@ -1141,6 +1141,13 @@ describe('DodgeHandler', function () {
             expect(rules.abandonRequestsRule).to.deep.equal({ active: false });
         });
 
+        // Its input is the decoder's dropped frames, which follow each title's resolution, frame rate and codec.
+        it('disables droppedFramesRule', function () {
+            handler.registerExtensions();
+            const rules = updateSettingsSpy.firstCall.args[0].streaming.abr.rules;
+            expect(rules.droppedFramesRule).to.deep.equal({ active: false });
+        });
+
         it('does not disable supported rules', function () {
             handler.registerExtensions();
             const rules = updateSettingsSpy.firstCall.args[0].streaming.abr.rules;
@@ -1148,7 +1155,54 @@ describe('DodgeHandler', function () {
             expect(rules.throughputRule).to.be.undefined; // jshint ignore:line
             expect(rules.insufficientBufferRule).to.be.undefined; // jshint ignore:line
             expect(rules.switchHistoryRule).to.be.undefined; // jshint ignore:line
-            expect(rules.droppedFramesRule).to.be.undefined; // jshint ignore:line
+        });
+    });
+
+    // An application can turn a rule back on at any time: updateSettings, or resetSettings and a new source.
+    describe('ABR rules turned back on', function () {
+        let handler, settings, abrRules;
+
+        const MPD = '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet mimeType="video/mp4">'
+            + '<Representation id="video_1000k" bandwidth="1000000"/></AdaptationSet></Period></MPD>';
+
+        beforeEach(function () {
+            const eventBus = EventBus(context).getInstance();
+            settings = Settings(context).getInstance();
+            abrRules = () => settings.get().streaming.abr.rules;
+            handler = DodgeHandler(context).create({
+                eventBus,
+                events: Events,
+                settings,
+                streamController: null,
+                mediaPlayer: { extend: () => {}, updateSettings: (s) => settings.update(s) }
+            });
+            handler.registerExtensions();
+            handler.registerEvents();
+        });
+
+        afterEach(function () {
+            handler.reset();
+            settings.reset();
+        });
+
+        it('a rule Dodge does not support is turned off again', function () {
+            settings.update({ streaming: { abr: { rules: { abandonRequestsRule: { active: true } } } } });
+            expect(abrRules().abandonRequestsRule.active).to.be.false; // jshint ignore:line
+        });
+
+        it('a supported rule is left on', function () {
+            settings.update({ streaming: { abr: { rules: { bolaRule: { active: true } } } } });
+            expect(abrRules().bolaRule.active).to.be.true; // jshint ignore:line
+        });
+
+        it('rules reset to dash.js\'s defaults are turned off again when an extended manifest is accepted', function () {
+            settings.reset();
+            expect(abrRules().abandonRequestsRule.active).to.be.true; // jshint ignore:line
+            handler.tryProcessExtendedManifest(JSON.stringify({
+                start: { mpd: MPD, base_uri: 'https://example.com/' },
+                streams: [{ label: 'video_1000k', init: [{ range: '0-855' }], data: [{ index: 0, buffer: true }] }]
+            }), 'test.exmfst.json');
+            expect(abrRules().abandonRequestsRule.active).to.be.false; // jshint ignore:line
         });
     });
 
@@ -2180,9 +2234,12 @@ describe('DodgeHandler', function () {
         });
     });
 
-    // cacheInitSegments warning in tryProcessExtendedManifest
+    // cacheInitSegments in tryProcessExtendedManifest. A defended stream's init segments reach
+    // the wire as its init cycles, which StreamProcessor requests whatever dash.js has cached
+    // (streaming.StreamProcessor.js), so the setting changes nothing a defended stream sends
+    // and is not reported.
 
-    describe('cacheInitSegments warning in tryProcessExtendedManifest', function () {
+    describe('cacheInitSegments in tryProcessExtendedManifest', function () {
 
         const MULTI_REP_MPD = '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet mimeType="video/mp4"><Representation id="video_500k" bandwidth="500000"/><Representation id="video_1000k" bandwidth="1000000"/></AdaptationSet></Period></MPD>';
         const SINGLE_REP_MPD = '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet mimeType="video/mp4"><Representation id="video_1000k" bandwidth="1000000"/></AdaptationSet></Period></MPD>';
@@ -2218,17 +2275,17 @@ describe('DodgeHandler', function () {
             return logMessages.some(m => m.level === Debug.LOG_LEVEL_WARNING && m.message.includes('cacheInitSegments'));
         }
 
-        it('cacheInitSegments enabled, multiple representations, strict: warns', function () {
+        it('cacheInitSegments enabled, multiple representations, strict: no warning', function () {
             const handler = createDodgeHandler(true, 'representation');
             handler.tryProcessExtendedManifest(JSON.stringify(makeManifest(MULTI_REP_MPD)), 'test.exmfst.json');
-            expect(hasCacheWarn()).to.be.true; // jshint ignore:line
+            expect(hasCacheWarn()).to.be.false; // jshint ignore:line
             handler.reset();
         });
 
-        it('cacheInitSegments enabled, single representation, strict: still warns', function () {
-            const handler = createDodgeHandler(true, 'representation');
+        it('cacheInitSegments enabled, strict max: no warning', function () {
+            const handler = createDodgeHandler(true, 'max');
             handler.tryProcessExtendedManifest(JSON.stringify(makeManifest(SINGLE_REP_MPD)), 'test.exmfst.json');
-            expect(hasCacheWarn()).to.be.true; // jshint ignore:line
+            expect(hasCacheWarn()).to.be.false; // jshint ignore:line
             handler.reset();
         });
 
@@ -2247,7 +2304,9 @@ describe('DodgeHandler', function () {
         });
     });
 
-    describe('long-form buffer target warning in tryProcessExtendedManifest', function () {
+    // The long-form rule does not apply to a defended stream (streaming.controllers.ScheduleController.js), so
+    // there is nothing to report.
+    describe('long-form buffer target in tryProcessExtendedManifest', function () {
 
         const MPD = '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet mimeType="video/mp4"><Representation id="video_1000k" bandwidth="1000000"/></AdaptationSet></Period></MPD>';
 
@@ -2281,8 +2340,12 @@ describe('DodgeHandler', function () {
             return logMessages.some(m => m.level === Debug.LOG_LEVEL_WARNING && m.message.includes('longFormContentDurationThreshold'));
         }
 
-        it('the dash.js defaults, strict: warns', function () {
-            expect(load({}, 'representation')).to.be.true; // jshint ignore:line
+        it('the dash.js defaults, strict: no warning', function () {
+            expect(load({}, 'representation')).to.be.false; // jshint ignore:line
+        });
+
+        it('the dash.js defaults, strict max: no warning', function () {
+            expect(load({}, 'max')).to.be.false; // jshint ignore:line
         });
 
         it('threshold set to Infinity: no warning', function () {
@@ -2923,12 +2986,25 @@ describe('DodgeHandler', function () {
             expect(rangeErrors().length).to.equal(0);
         });
 
-        // A range that runs past the end of the resource is answered with a
-        // short 206 and a correct Content-Range. That is a well-behaved origin.
-        it('a response shorter than the declared range is accepted', function () {
+        // A range that runs past the end of the resource is answered with a short 206, which a well-behaved
+        // origin gives too; so is a file changed since its sizes were measured. Either way, the response is not
+        // the size the plan put on the wire for it, and another member of the set sends the size the plan says.
+        it('a response shorter than its declared range stalls the stream, as a longer one does', function () {
             triggerFragmentLoaded(makeRequest({ full: true, buffer: true, range: '0-99' }), 10);
-            expect(loadedSpy.calledOnce).to.be.true; // jshint ignore:line
-            expect(rangeErrors().length).to.equal(0);
+            expect(loadedSpy.called).to.be.false; // jshint ignore:line
+            expect(rangeErrors().length).to.equal(1);
+            expect(handler.isStalled('stream-1', 'video')).to.be.true; // jshint ignore:line
+        });
+
+        it('a padding response shorter than its declared range stalls the stream too', function () {
+            triggerFragmentLoaded(makeRequest({ full: false, padding: true, buffer: false, range: '0-99' }), 10);
+            expect(handler.isStalled('stream-1', 'video')).to.be.true; // jshint ignore:line
+        });
+
+        it('an empty response stalls the stream', function () {
+            triggerFragmentLoaded(makeRequest({ full: true, buffer: true, range: '0-99' }), 0);
+            expect(loadedSpy.called).to.be.false; // jshint ignore:line
+            expect(handler.isStalled('stream-1', 'video')).to.be.true; // jshint ignore:line
         });
 
         it('an open-ended range pins no length and is not checked', function () {
@@ -3034,6 +3110,21 @@ describe('DodgeHandler', function () {
             const payload = errorSpy.firstCall.args[0];
             expect(payload.manifest).to.be.null; // jshint ignore:line
             expect(payload.error.code).to.equal(DodgeErrors.DODGE_DYNAMIC_MANIFEST_ERROR_CODE);
+        });
+
+        // SRC-5: dash.js reports an error to the application only through errHandler, which a Dodge refusal
+        // does not reach, so without Events.ERROR a refused source looks like a player that hung.
+        it('rejection is reported to the application with the dynamic manifest error code', function () {
+            const errorEventSpy = sinon.spy();
+            const errorListener = {};
+            eventBus.on(Events.ERROR, errorEventSpy, errorListener);
+            try {
+                dodgeHandler.rejectIfDynamic(parsed('dynamic'), 'http://example.com/v.json');
+            } finally {
+                eventBus.off(Events.ERROR, errorEventSpy, errorListener);
+            }
+            expect(errorEventSpy.calledOnce).to.be.true; // jshint ignore:line
+            expect(errorEventSpy.firstCall.args[0].error.code).to.equal(DodgeErrors.DODGE_DYNAMIC_MANIFEST_ERROR_CODE);
         });
 
         it('the error is distinct from the strict mode error', function () {
@@ -3535,11 +3626,15 @@ describe('DodgeHandler', function () {
                         + '<SegmentTemplate initialization="init.m4s" media="$Number$.m4s"/>'
                         + '<Representation id="v0" bandwidth="1000"/></AdaptationSet>'));
                 // gateAll loads the extended manifest under the default strict mode,
-                // where dash.js's default long-form buffer target warns, and turning on
-                // synthetic stall events (PLAY-3) warns too; both off here, so only
-                // the MPD gate under strictMode false is being asked about.
-                settings.update({ streaming: { buffer: { longFormContentDurationThreshold: Infinity,
-                    syntheticStallEvents: { enabled: true } } } });
+                // where turning on synthetic stall events (PLAY-3) warns, and so does
+                // turning off the ABR rules Dodge does not support, which registerExtensions
+                // has not done here (SW-1); both settled here, so only the MPD gate under
+                // strictMode false is being asked about.
+                settings.update({ streaming: {
+                    buffer: { syntheticStallEvents: { enabled: true } },
+                    abr: { rules: { abandonRequestsRule: { active: false }, droppedFramesRule: { active: false },
+                        l2ARule: { active: false }, loLPRule: { active: false } } }
+                } });
                 gateAll(false, xml);
                 expect(loggerSpy.warn.called).to.be.false; // jshint ignore:line
             });

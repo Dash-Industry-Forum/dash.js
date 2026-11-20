@@ -268,6 +268,10 @@ describe('DodgeDashHandlerOverride', function () {
         it('hasUnrequestedCycles() with no defended stream info, returns false', function () {
             expect(override.hasUnrequestedCycles()).to.be.false; // jshint ignore:line
         });
+
+        it('getDefendedPlanDurationInSeconds() with no defended stream info, returns NaN', function () {
+            expect(override.getDefendedPlanDurationInSeconds(rep)).to.be.NaN; // jshint ignore:line
+        });
     });
 
     // Progressive manifests
@@ -319,6 +323,16 @@ describe('DodgeDashHandlerOverride', function () {
             const next = override.getNextSegmentRequest({}, rep); // now cycle 1 exists
             expect(next).to.exist; // jshint ignore:line
             expect(next.index).to.equal(1);
+        });
+
+        // Its length is not known when playback starts, so the long-form buffer target never applies to it
+        // (POL-8), and it does not start applying at the finalize.
+        it('getDefendedPlanDurationInSeconds() is NaN while progressive and after finalizeStream', function () {
+            addProgressive([{ index: 0, buffer: true }]);
+            expect(override.getDefendedPlanDurationInSeconds(rep)).to.be.NaN; // jshint ignore:line
+            defenseController.finalizeStream('rep0', 0, [{ index: 0, padding: true, buffer: true }]);
+            override.updateDefendedStreamInfo(rep);
+            expect(override.getDefendedPlanDurationInSeconds(rep)).to.be.NaN; // jshint ignore:line
         });
 
         it('after finalizeStream, getNextSegmentRequest finishes when running off the end', function () {
@@ -683,6 +697,53 @@ describe('DodgeDashHandlerOverride', function () {
     });
 
     // Selective buffer (array buffer on data cycles)
+
+    // The long-form buffer target follows a defended stream's plan length (POL-8): its segments and trailing
+    // buffer directives, each of which the mock buffer credits a nominal segment, at the segment duration.
+    describe('the length of a defended plan', function () {
+
+        function load(data) {
+            defenseController.addExtendedManifest({
+                start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
+                streams: [{ label: 'rep0', init: [{ range: '0-855', buffer: true }], data }]
+            });
+            override.updateDefendedStreamInfo(rep);
+            return override.getDefendedPlanDurationInSeconds(rep);
+        }
+
+        it('is the segments at the segment duration when no buffer directive trails', function () {
+            expect(load([
+                { index: 0, buffer: true },
+                { index: 1, buffer: true },
+                { index: 1, padding: true }
+            ])).to.equal(8);
+        });
+
+        it('counts each trailing buffer directive as a segment', function () {
+            expect(load([
+                { index: 0, buffer: true },
+                { index: 1, buffer: true },
+                { index: 1, padding: true, buffer: true },
+                { index: 1, padding: true, buffer: true }
+            ])).to.equal(16);
+        });
+
+        it('is the same for a shorter member whose trailing buffer directives make up its segments', function () {
+            const longer = load([
+                { index: 0, buffer: true },
+                { index: 1, buffer: true },
+                { index: 2, buffer: true },
+                { index: 2, padding: true, buffer: true }
+            ]);
+            const shorter = load([
+                { index: 0, buffer: true },
+                { index: 1, buffer: true },
+                { index: 1, padding: true, buffer: true },
+                { index: 1, padding: true, buffer: true }
+            ]);
+            expect([longer, shorter]).to.deep.equal([16, 16]);
+        });
+    });
 
     describe('Selective buffer (array buffer on data cycles)', function () {
 

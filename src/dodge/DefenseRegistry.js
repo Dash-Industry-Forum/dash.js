@@ -894,6 +894,9 @@ function isValidExtendedManifest(manifest, logger) {
                 return false;
             }
             stream['progressive'] = progressive;
+            // Kept once finalizeStream has cleared `progressive`: the plan's length was not known where playback
+            // started (getPlanIndexCount).
+            stream['progressiveAtLoad'] = progressive;
         }
 
         // prefetchBursts is optional: how many bursts before the buffer directive
@@ -1043,6 +1046,24 @@ export function getReleaseCycleIndex(stream, segmentIndex) {
  */
 export function getFirstTrailingIndex(stream) {
     return _computeFirstTrailingIndex(stream['data'] || []);
+}
+
+/**
+ * How many indices a plan releases: one past its last real segment, and a trailing index for each trailing
+ * buffer directive (_computeReleasesWithTrailing). Trailing padding makes it the same in every member of an
+ * anonymity set, whose segment counts differ. NaN for a stream generated during playback, finalized or not,
+ * whose length was not known where playback started.
+ *
+ * @param {Object} stream - A defended stream with a `data` array.
+ * @returns {number}
+ */
+export function getPlanIndexCount(stream) {
+    if (stream['progressiveAtLoad']) {
+        return NaN;
+    }
+    const { firstTrailingIndex, trailingIndexByPosition } = _computeReleasesWithTrailing(stream);
+
+    return firstTrailingIndex + trailingIndexByPosition.size;
 }
 
 /**

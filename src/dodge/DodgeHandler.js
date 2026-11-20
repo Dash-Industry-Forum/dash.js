@@ -55,7 +55,9 @@ import { HTTPRequest } from '../streaming/vo/metrics/HTTPRequest.js';
 
 // ABR rules that are compatible with Dodge's cycle-based download model.
 // All built-in rules not in these sets are disabled at module load time.
-const SUPPORTED_QUALITY_SWITCH_RULES = new Set(['bolaRule', 'throughputRule', 'insufficientBufferRule', 'switchHistoryRule', 'droppedFramesRule']);
+// droppedFramesRule reads the decoder's dropped frames, which follow
+// each title's resolution, frame, rate and codec.
+const SUPPORTED_QUALITY_SWITCH_RULES = new Set(['bolaRule', 'throughputRule', 'insufficientBufferRule', 'switchHistoryRule']);
 const SUPPORTED_ABANDON_FRAGMENT_RULES = new Set();
 
 /**
@@ -104,6 +106,7 @@ function DodgeHandler(config) {
         dashManifestModel,
         getStrictMode,
         playheadClock,
+        isTurningAbrRulesOff = false,
         instance;
 
     // Per-stream state, keeps track of partial segments and pending events.
@@ -165,6 +168,7 @@ function DodgeHandler(config) {
         eventBus.on(events.PLAYBACK_PAUSED, _onPlaybackPaused, instance);
         eventBus.on(events.PLAYBACK_SEEKING, _onPlaybackSeeking, instance);
         eventBus.on(events.PLAYBACK_RATE_CHANGED, _onPlaybackRateChanged, instance);
+        eventBus.on(events.SETTING_UPDATED_ABR_ACTIVE_RULES, _keepUnsupportedAbrRulesOff, instance);
         // NEED_KEY is observed for diagnostics only.
         if (events.NEED_KEY) {
             eventBus.on(events.NEED_KEY, _onNeedKey, instance);
@@ -244,31 +248,9 @@ function DodgeHandler(config) {
             logger.warn('CMCD is enabled during Dodge playback - CMCD data is encrypted and is unlikely to aid passive fingerprinting; nor/nrr fields are suppressed');
         }
 
-        // Init segment caching is outside Dodge's cycle control: an ABR-driven
-        // home representation switch triggers an init fetch only when the new
-        // rep's init is not already cached. Two videos in an anonymity set
-        // with differing init segment structures can therefore produce
-        // different wire patterns on switch. Defense designers should
-        // either ensure identical init segment structures across their
-        // anonymity set, or disable streaming.cacheInitSegments for
-        // symmetric (always-refetch) behavior.
-        if (strictMode !== DodgeConstants.STRICT_MODE.NONE && settings.get().streaming.cacheInitSegments) {
-            logger.warn('streaming.cacheInitSegments is enabled - ABR-driven init refetches on quality switches are not controlled by the extended manifest');
-        }
-
-        // dash.js 5 buffers to bufferTimeAtTopQualityLongForm instead of
-        // bufferTimeAtTopQuality at the top quality when the MPD declares at
-        // least longFormContentDurationThreshold seconds. Burst timing then
-        // depends on the title's declared duration, which the members of an
-        // anonymity set need not share.
-        const buffer = settings.get().streaming.buffer;
-        if (strictMode !== DodgeConstants.STRICT_MODE.NONE &&
-                Number.isFinite(buffer.longFormContentDurationThreshold) &&
-                buffer.bufferTimeAtTopQualityLongForm !== buffer.bufferTimeAtTopQuality) {
-            logger.warn('streaming.buffer.longFormContentDurationThreshold is ' + buffer.longFormContentDurationThreshold +
-                ' s - titles at least that long buffer to ' + buffer.bufferTimeAtTopQualityLongForm + ' s at the top quality instead of ' +
-                buffer.bufferTimeAtTopQuality + ' s, so burst timing depends on the declared duration');
-        }
+        // Rules reset to dash.js's defaults since the module loaded (resetSettings raises
+        // no event) are turned off again for this source.
+        _keepUnsupportedAbrRulesOff();
 
         // A defended stream fetches in the defended streams's order, never by time.
         // A playhead that runs on past its video, as some browsers (e.g., Chrome) let
@@ -337,13 +319,16 @@ function DodgeHandler(config) {
         // pick up a defense belonging to a manifest that was refused.
         defenseRegistry.reset();
 
+        const error = new DashJSError(
+            DodgeErrors.DODGE_DYNAMIC_MANIFEST_ERROR_CODE,
+            DodgeErrors.DODGE_DYNAMIC_MANIFEST_ERROR_MESSAGE + (url || '')
+        );
         eventBus.trigger(events.INTERNAL_MANIFEST_LOADED, {
             manifest: null,
-            error: new DashJSError(
-                DodgeErrors.DODGE_DYNAMIC_MANIFEST_ERROR_CODE,
-                DodgeErrors.DODGE_DYNAMIC_MANIFEST_ERROR_MESSAGE + (url || '')
-            )
+            error: error
         });
+        // Reported to the application as every other refusal is (_triggerStrictModeError).
+        eventBus.trigger(events.ERROR, { error: error });
         return true;
     }
 
@@ -1275,6 +1260,7 @@ function DodgeHandler(config) {
         eventBus.off(events.PLAYBACK_PAUSED, _onPlaybackPaused, instance);
         eventBus.off(events.PLAYBACK_SEEKING, _onPlaybackSeeking, instance);
         eventBus.off(events.PLAYBACK_RATE_CHANGED, _onPlaybackRateChanged, instance);
+        eventBus.off(events.SETTING_UPDATED_ABR_ACTIVE_RULES, _keepUnsupportedAbrRulesOff, instance);
         if (events.NEED_KEY) {
             eventBus.off(events.NEED_KEY, _onNeedKey, instance);
         }
@@ -1607,18 +1593,26 @@ function DodgeHandler(config) {
         // The crash is the smaller half. If ranges are not being served, every
         // cycle fetches the whole segment, so the defense is broken. Stall rather
         // than play on: a defense that cannot run correctly must not run at all.
+        //
+        // A shorter response is the same failure from the other side: a range
+        // past the end of the resource, or a file changed since its sizes were
+        // measured. Its size on the wire is not the one the plan sent for it,
+        // and every other member of the set sends the plan's.
         const requested = _parseRequestRange(request);
         const requestedLength = requested.end - requested.start + 1;
-        if (requested.end >= requested.start && bytes.byteLength > requestedLength) {
+        if (requested.end >= requested.start && bytes.byteLength !== requestedLength) {
             // Record the stall, for the same reason the download failure above
             // records it: returning here stops this response, but not the next
             // request. StreamProcessor restarts the schedule timer for text on
             // every fragment completion, before it reads the error or the sender,
             // and a seek or PLAYBACK_STARTED restarts it for any media type.
             _getStreamState(strInfo.id).stalled.add(request.mediaType);
+            const cause = bytes.byteLength > requestedLength
+                ? 'the origin ignored the Range header, so cycles are fetching whole segments'
+                : 'the origin answered the Range header with fewer bytes than the plan measured';
             logger.error(request.mediaType + ' response is ' + bytes.byteLength + ' bytes for a ' +
-                requestedLength + '-byte range request; the origin ignored the Range header, so cycles are ' +
-                'fetching whole segments and the defense is not running. Stalling. URL: ' + request.url);
+                requestedLength + '-byte range request; ' + cause + ', and the defense is not running. ' +
+                'Stalling. URL: ' + request.url);
             return;
         }
 
@@ -2010,7 +2004,7 @@ function DodgeHandler(config) {
         return chunk;
     }
 
-    function _applyAbrRules() {
+    function _unsupportedAbrRules() {
         const rules = {};
 
         Object.values(Constants.QUALITY_SWITCH_RULES).forEach(name => {
@@ -2027,7 +2021,36 @@ function DodgeHandler(config) {
             }
         });
 
-        mediaPlayer.updateSettings({ streaming: { abr: { rules } } });
+        return rules;
+    }
+
+    function _applyAbrRules() {
+        mediaPlayer.updateSettings({ streaming: { abr: { rules: _unsupportedAbrRules() } } });
+    }
+
+    /**
+     * An application can turn a rule back on at any time: updateSettings, or
+     * resetSettings (which raises no event) and a new source. The rules Dodge
+     * does not support stay off.
+     */
+    function _keepUnsupportedAbrRulesOff() {
+        // Settings raises the event for each rule as it sets it, before the next.
+        if (isTurningAbrRulesOff) {
+            return;
+        }
+        const rules = settings.get().streaming.abr.rules;
+        const unsupported = _unsupportedAbrRules();
+        const active = Object.keys(unsupported).filter(key => rules[key] && rules[key].active);
+        if (active.length === 0) {
+            return;
+        }
+        logger.warn('ABR rules ' + active.join(', ') + ' turned on, which Dodge does not support; turned off again');
+        isTurningAbrRulesOff = true;
+        try {
+            settings.update({ streaming: { abr: { rules: unsupported } } });
+        } finally {
+            isTurningAbrRulesOff = false;
+        }
     }
 
     instance = {

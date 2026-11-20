@@ -313,4 +313,117 @@ describe('StreamProcessor', function () {
         });
     });
 
+    // With streaming.cacheInitSegments on, dash.js appends an init segment it has cached instead of requesting it.
+    // A defended stream's init segments reach the wire as its init cycles, which a switch or a seek replays (SW-3,
+    // SW-6), so while any are left they are requested whatever dash.js has cached (POL-7).
+    describe('Dodge: an init segment dash.js holds in its cache', function () {
+        const REPRESENTATION = { id: 'video_1000k', range: null };
+        const MEDIA_INFO = { type: 'video', isText: false, isFragmented: true };
+        let spContext, streamProcessor, dashHandler, bufferController, scheduleController, fragmentModel;
+
+        function replace(name, instance) {
+            FactoryMaker.extend(name, function () {
+                return instance;
+            }, false, spContext);
+        }
+
+        beforeEach(async function () {
+            spContext = {};
+            Debug(spContext).getInstance();
+            dashHandler = {
+                initialize: () => {},
+                reset: () => {},
+                updateDefendedStreamInfo: () => {},
+                getIsDefended: sinon.stub().returns(true),
+                getRemainingInitCycles: sinon.stub().returns(2),
+                getInitRequest: sinon.stub().returns({ url: 'init.mp4', range: '0-99' })
+            };
+            replace('DashHandler', dashHandler);
+            replace('SegmentsController', {});
+            replace('RepresentationController', {
+                getCurrentRepresentation: () => REPRESENTATION,
+                getCurrentCompositeRepresentation: () => REPRESENTATION,
+                updateData: () => Promise.resolve(),
+                reset: () => {}
+            });
+            bufferController = {
+                initialize: () => {},
+                getIsBufferingCompleted: () => true,
+                appendInitSegmentFromCache: sinon.stub().returns(true),
+                reset: () => {}
+            };
+            replace('BufferController', bufferController);
+            scheduleController = {
+                initialize: () => {},
+                startScheduleTimer: sinon.spy(),
+                setLastInitializedRepresentationId: sinon.spy(),
+                setInitSegmentRequired: sinon.spy(),
+                clearScheduleTimer: () => {},
+                reset: () => {}
+            };
+            replace('ScheduleController', scheduleController);
+            fragmentModel = { executeRequest: sinon.spy(), abortRequests: () => {}, reset: () => {} };
+            streamProcessor = StreamProcessor(spContext).create({
+                streamInfo: { id: 'streamId', manifestInfo: { isDynamic: false } },
+                type: 'video',
+                adapter: { areMediaInfosEqual: () => false },
+                abrController: {
+                    registerStreamType: () => {},
+                    unRegisterStreamType: () => {},
+                    handleNewMediaInfo: () => {},
+                    getInitialBitrateFor: () => 1000,
+                    getOptimalRepresentationForBitrate: () => REPRESENTATION,
+                    getPossibleVoRepresentations: () => [REPRESENTATION]
+                },
+                fragmentModel,
+                mediaPlayerModel: { getScheduleTimeout: () => 500 },
+                playbackController: { getIsManifestUpdateInProgress: () => false },
+                settings: Settings(spContext).getInstance()
+            });
+            streamProcessor.initialize({}, true, true);
+            await streamProcessor.selectMediaInfo({ newMediaInfo: MEDIA_INFO });
+        });
+
+        afterEach(function () {
+            streamProcessor.reset();
+        });
+
+        function initNeeded() {
+            EventBus(spContext).getInstance().trigger(Events.INIT_FRAGMENT_NEEDED,
+                { representationId: REPRESENTATION.id, sender: {} },
+                { streamId: 'streamId', mediaType: 'video' });
+        }
+
+        it('a defended stream with init cycles left requests them, whatever dash.js has cached', function () {
+            initNeeded();
+
+            expect(bufferController.appendInitSegmentFromCache.called).to.be.false; // jshint ignore:line
+            expect(fragmentModel.executeRequest.calledOnceWith(dashHandler.getInitRequest.returnValues[0]))
+                .to.be.true; // jshint ignore:line
+        });
+
+        // A defended stream's append does not re-arm the schedule timer (PACE-13), and a cached init segment
+        // has no response to re-arm it, so it is armed here.
+        it('a defended stream with none left appends the cached init segment and arms the schedule timer', function () {
+            dashHandler.getRemainingInitCycles.returns(0);
+            initNeeded();
+
+            expect(bufferController.appendInitSegmentFromCache.calledOnceWith(REPRESENTATION.id)).to.be.true; // jshint ignore:line
+            expect(fragmentModel.executeRequest.called).to.be.false; // jshint ignore:line
+            expect(scheduleController.setLastInitializedRepresentationId.calledOnceWith(REPRESENTATION.id))
+                .to.be.true; // jshint ignore:line
+            expect(scheduleController.startScheduleTimer.calledOnceWith(0)).to.be.true; // jshint ignore:line
+        });
+
+        it('a stream no defense covers appends the cached init segment and leaves the timer to its append', function () {
+            dashHandler.getIsDefended.returns(false);
+            dashHandler.getRemainingInitCycles.returns(-1);
+            initNeeded();
+
+            expect(bufferController.appendInitSegmentFromCache.calledOnceWith(REPRESENTATION.id)).to.be.true; // jshint ignore:line
+            expect(fragmentModel.executeRequest.called).to.be.false; // jshint ignore:line
+            expect(scheduleController.startScheduleTimer.called).to.be.false; // jshint ignore:line
+        });
+    });
+
 });

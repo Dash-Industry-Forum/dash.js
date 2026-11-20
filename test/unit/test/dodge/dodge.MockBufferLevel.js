@@ -206,6 +206,27 @@ describe('Dodge mock buffer reporting', function () {
         ]);
     });
 
+    // ABR's buffer state is decided with the completion the instance reports, which Dodge holds back while a
+    // defended stream has cycles or trailing padding left (END-4, END-6): dash.js's own flag is set at a member's
+    // own last segment, so a member in its trailing padding could never run empty where a longer member at the
+    // same level does. The playhead's stall is decided with dash.js's flag, so playback ends where media does.
+    it('decides ABR\'s buffer state with the completion the instance reports, the playhead\'s with dash.js\'s', function () {
+        playbackController.setTime(10);
+        bufferController.setIsBufferingCompleted(true);
+        bufferController.getIsBufferingCompleted = () => false;
+        const seen = stateEvents(() => bufferController.updateBufferLevel());
+
+        expect(seen[0]).to.include({ state: MetricsConstants.BUFFER_EMPTY, playheadState: MetricsConstants.BUFFER_LOADED });
+    });
+
+    it('a stream dash.js has finished buffering is not empty for ABR or the playhead unless overridden', function () {
+        playbackController.setTime(10);
+        bufferController.setIsBufferingCompleted(true);
+        const seen = stateEvents(() => bufferController.updateBufferLevel());
+
+        expect(seen[0]).to.include({ state: MetricsConstants.BUFFER_LOADED, playheadState: MetricsConstants.BUFFER_LOADED });
+    });
+
     it('stalls the playhead against the stall threshold unless overridden', function () {
         expect(bufferController._getPlayheadStallThreshold(0.3)).to.equal(0.3);
     });

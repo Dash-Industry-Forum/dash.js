@@ -60,6 +60,9 @@ export function createPlayheadClock() {
     let timeInSeconds = 0;
     let wallClockInSeconds = 0;
     let playbackRate = 1;
+    // Media time played while running, at the playback rate, never capped by the buffer ends:
+    // how far a player whose media never ran out would have played.
+    let runInSeconds = 0;
     // Per media type ('video', 'audio'), where its buffered media ends; the clock never passes the lowest.
     const bufferEndsInSeconds = new Map();
 
@@ -76,9 +79,11 @@ export function createPlayheadClock() {
     // capped at the earliest buffer end.
     function _advance(nowInSeconds) {
         if (isRunning) {
+            const stepInSeconds = playbackRate * (nowInSeconds - wallClockInSeconds);
+            runInSeconds += stepInSeconds;
             // Never back: an end reported below the clock leaves it where it is.
             timeInSeconds = Math.max(timeInSeconds,
-                Math.min(timeInSeconds + playbackRate * (nowInSeconds - wallClockInSeconds), _getEarliestBufferEnd()));
+                Math.min(timeInSeconds + stepInSeconds, _getEarliestBufferEnd()));
         }
         wallClockInSeconds = nowInSeconds;
     }
@@ -170,6 +175,20 @@ export function createPlayheadClock() {
         return timeInSeconds;
     }
 
+    /**
+     * Media time played since the clock was created, while it ran, and at the
+     * playback rate, past the buffer ends: what a player whose media never ran
+     * out would have played. Only differences mean anything. The trailing phase
+     * drains a shorter member's level by it, as a longer member's falls.
+     *
+     * @param {number} nowInSeconds - Wall clock.
+     * @returns {number}
+     */
+    function getRunTime(nowInSeconds) {
+        _advance(nowInSeconds);
+        return runInSeconds;
+    }
+
     return {
         play,
         pause,
@@ -177,5 +196,6 @@ export function createPlayheadClock() {
         setRate,
         setEnd,
         getTime,
+        getRunTime,
     };
 }

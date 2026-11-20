@@ -70,6 +70,30 @@ describe('Dodge playhead clock', function () {
         expect(clock.getTime(103)).to.be.closeTo(4, 1e-9);
     });
 
+    // What a player whose media never ran out would have played: the trailing phase drains by it
+    // (END-8), so a shorter member's level falls as a longer member's does, and not while paused.
+    it('its run time goes on past the buffer ends, at the playback rate, and not while paused', function () {
+        clock.play(100, 0);
+        clock.setEnd('video', 1);
+        expect(clock.getRunTime(102)).to.be.closeTo(2, 1e-9);
+        expect(clock.getTime(102)).to.be.closeTo(1, 1e-9);
+        clock.setRate(102, 2);
+        expect(clock.getRunTime(103)).to.be.closeTo(4, 1e-9);
+        clock.pause(103);
+        expect(clock.getRunTime(110)).to.be.closeTo(4, 1e-9);
+        clock.play(110, 1);
+        expect(clock.getRunTime(111)).to.be.closeTo(6, 1e-9);
+    });
+
+    it('has run no time before playback starts, nor while forgotten', function () {
+        expect(clock.getRunTime(100)).to.equal(0);
+        clock.play(100, 0);
+        clock.forget();
+        expect(clock.getRunTime(105)).to.be.closeTo(0, 1e-9);
+        clock.play(105, 60);
+        expect(clock.getRunTime(106)).to.be.closeTo(1, 1e-9);
+    });
+
     it('forgets everything on a seek of the viewer\'s, and starts again where playback resumes', function () {
         clock.play(100, 0);
         clock.setEnd('video', 4);

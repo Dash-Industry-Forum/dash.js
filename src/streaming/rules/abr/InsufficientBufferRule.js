@@ -56,6 +56,7 @@ function InsufficientBufferRule(config) {
         _resetInitialSettings();
         eventBus.on(MediaPlayerEvents.PLAYBACK_SEEKING, _onPlaybackSeeking, instance);
         eventBus.on(Events.BYTES_APPENDED_END_FRAGMENT, _onBytesAppended, instance);
+        eventBus.on(Events.MEDIA_FRAGMENT_LOADED, _onMediaFragmentLoaded, instance);
     }
 
 
@@ -134,11 +135,31 @@ function InsufficientBufferRule(config) {
         _resetInitialSettings();
     }
 
-    function _onBytesAppended(e) {
-        if (!isNaN(e.startTime) && (e.mediaType === Constants.AUDIO || e.mediaType === Constants.VIDEO)) {
-            if (bufferStateDict[e.mediaType].ignoreCount > 0) {
-                bufferStateDict[e.mediaType].ignoreCount--;
+    // Dodge: a defended stream's segments go in at moments of the video's own, its appends' ends, so
+    // it counts its segments as they are released, at the same buffer directives in every member of an
+    // anonymity set.
+    function _isDodgeActive() {
+        const dodgeHandler = context._dodgeHandler;
+        return !!(dodgeHandler && dodgeHandler.isDodgeActive && dodgeHandler.isDodgeActive());
+    }
+
+    function _countSegment(mediaType, startTime) {
+        if (!isNaN(startTime) && (mediaType === Constants.AUDIO || mediaType === Constants.VIDEO)) {
+            if (bufferStateDict[mediaType].ignoreCount > 0) {
+                bufferStateDict[mediaType].ignoreCount--;
             }
+        }
+    }
+
+    function _onBytesAppended(e) {
+        if (!_isDodgeActive()) {
+            _countSegment(e.mediaType, e.startTime);
+        }
+    }
+
+    function _onMediaFragmentLoaded(e) {
+        if (_isDodgeActive() && e.chunk) {
+            _countSegment(e.mediaType, e.chunk.start);
         }
     }
 
@@ -146,6 +167,7 @@ function InsufficientBufferRule(config) {
         _resetInitialSettings();
         eventBus.off(MediaPlayerEvents.PLAYBACK_SEEKING, _onPlaybackSeeking, instance);
         eventBus.off(Events.BYTES_APPENDED_END_FRAGMENT, _onBytesAppended, instance);
+        eventBus.off(Events.MEDIA_FRAGMENT_LOADED, _onMediaFragmentLoaded, instance);
     }
 
     instance = {

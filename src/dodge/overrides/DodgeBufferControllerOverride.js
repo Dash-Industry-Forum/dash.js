@@ -77,12 +77,14 @@ const PLAYHEAD_STALL_THRESHOLD_IN_SECONDS = 1;
  * segment buffered before the append has ended, and once it ends the variance
  * above takes the rest of its place.
  *
- * During the trailing phase, updateBufferLevel drains mockBuffer by the
- * wall-clock time during which the playhead has not advanced, so the reported
- * buffer level falls at playback rate once real content is exhausted and the
- * padding cycles go out one fake segment per segment duration. It deliberately
- * does not wait for the player to reach the declared stream end: actual media
- * routinely falls a fraction short of the nominal duration, and no end comes.
+ * During the trailing phase, updateBufferLevel drains mockBuffer by the time
+ * a longer member's playhead would have played (the playhead clock's run time:
+ * not while the viewer pauses, and at the playback rate) less what this
+ * playhead advanced, so the reported buffer level falls as a longer member's
+ * does once real content is exhausted and the padding cycles go out one fake
+ * segment per segment duration. It deliberately does not wait for the player
+ * to reach the declared stream end: actual media routinely falls a fraction
+ * short of the nominal duration, and no end comes.
  *
  * The playhead a defended stream's level is measured against, the trailing
  * drain's included, is the one a player without holes would have (utils/PlayheadClock.js),
@@ -924,10 +926,11 @@ function DodgeBufferControllerOverride(config) {
 
     /**
      * Update the buffer level. During the trailing phase, drain mockBuffer by
-     * the wall-clock time during which the playhead has not advanced since the
-     * phase began, so the reported level falls naturally to zero. For a defended
-     * stream, that is the playhead a player without holes would have, which
-     * stands still at the end of the real media as the real one does but
+     * the time played since the phase began (the playhead clock's run time, or
+     * the wall clock without one) minus what the playhead advanced, so the
+     * reported level falls naturally to zero. For a defended stream, that
+     * is the playhead a player without holes would have, which stands
+     * still at the end of the real media as the real one does but
      * not while the decoder restarts after a gap seek.
      *
      * Outside the trailing phase, mockBuffer is not drained here; it only
@@ -938,17 +941,21 @@ function DodgeBufferControllerOverride(config) {
             const playheadInSeconds = playbackController.getTime();
             // The clock runs up to now against the ends it already knows, then
             // learns this stream's. The trailing drain below measures standstill
-            // (wall time the clock did not advance) instead of getTimeSinceStreamEnd(),
-            // for the reasons in the comment above.
+            // (time played that the clock did not advance) instead of
+            // getTimeSinceStreamEnd(), for the reasons in the comment above.
             const clockTimeInSeconds = _getSimulatedTime(playheadInSeconds);
             _reportBufferedEnd(playheadInSeconds);
             if (dashHandler.getIsTrailing()) {
                 completionDeferred = true;
 
                 const nowInSeconds = Date.now() / 1000;
+                const playheadClock = _getPlayheadClock();
+                // How far a longer member's playhead has moved meanwhile: the clock's run
+                // time, which stands while the viewer pauses and follows the playback rate.
+                const playedInSeconds = playheadClock ? playheadClock.getRunTime(nowInSeconds) : nowInSeconds;
                 if (!trailClock) {
                     trailClock = {
-                        startWallClockInSeconds: nowInSeconds,
+                        startPlayedInSeconds: playedInSeconds,
                         startClockTimeInSeconds: clockTimeInSeconds,
                         drainedInSeconds: 0
                     };
@@ -957,7 +964,7 @@ function DodgeBufferControllerOverride(config) {
                 // the phase is only ever left through a reset.
                 const advancedInSeconds = Math.max(0, clockTimeInSeconds - trailClock.startClockTimeInSeconds);
                 const standstillInSeconds =
-                    Math.max(0, (nowInSeconds - trailClock.startWallClockInSeconds) - advancedInSeconds);
+                    Math.max(0, (playedInSeconds - trailClock.startPlayedInSeconds) - advancedInSeconds);
                 const diffInTime = Math.max(0, standstillInSeconds - trailClock.drainedInSeconds);
 
                 currentMockBuffer -= diffInTime;

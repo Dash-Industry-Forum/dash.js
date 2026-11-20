@@ -589,6 +589,54 @@ describe('DodgeBufferControllerOverride', function () {
             expect(override._getPlayheadLag()).to.be.closeTo(0, 1e-6);
         });
 
+        // A longer member of the set, still in content, holds its level while the viewer
+        // pauses: its clock stands, and with it the playhead the level is measured against.
+        // A shorter member in its trailing padding has to do the same.
+        it('the trailing drain stops while the viewer pauses, and goes on when playback does', function () {
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 1, representation: { segmentDuration: 4 }
+            });
+            mockParent.getRangeAt.returns({ start: 0, end: 100 });
+            dashHandler.getIsTrailing.returns(true);
+            override.updateBufferLevel();
+            mockParent.setMockBuffer.reset();
+
+            clock.tick(2000);
+            override.updateBufferLevel();
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(6, 1e-6);
+
+            playheadClock.pause(now());
+            clock.tick(5000);
+            override.updateBufferLevel();
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(6, 1e-6);
+
+            playheadClock.play(now(), 100);
+            clock.tick(1000);
+            override.updateBufferLevel();
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(5, 1e-6);
+        });
+
+        it('the trailing drain runs at the playback rate', function () {
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 1, representation: { segmentDuration: 4 }
+            });
+            mockParent.getRangeAt.returns({ start: 0, end: 100 });
+            dashHandler.getIsTrailing.returns(true);
+            override.updateBufferLevel();
+            mockParent.setMockBuffer.reset();
+
+            playheadClock.setRate(now(), 2);
+            clock.tick(1500);
+            override.updateBufferLevel();
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(5, 1e-6);
+        });
+
         it('the trailing drain counts the simulated playhead standing still, not the real one', function () {
             override.onPaddingLoaded({
                 trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }

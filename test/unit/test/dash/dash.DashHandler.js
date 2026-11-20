@@ -140,6 +140,10 @@ describe('DashHandler', function () {
         it('isDefendedPlanFinished() is present and false', () => {
             expect(dashHandler.isDefendedPlanFinished()).to.be.false;
         });
+
+        it('getDefendedPlanDurationInSeconds() is present and NaN', () => {
+            expect(dashHandler.getDefendedPlanDurationInSeconds()).to.be.NaN;
+        });
     });
 
     describe('getNextSegmentRequest', () => {

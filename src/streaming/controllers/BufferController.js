@@ -984,13 +984,16 @@ function BufferController(config) {
         //Set stall threshold based on player mode
         const stallThreshold = playbackController.getLowLatencyModeEnabled() ? settings.get().streaming.buffer.lowLatencyStallThreshold : settings.get().streaming.buffer.stallThreshold;
         
-        const state = _getBufferStateFor(instance._getLevelForBufferState(stallLevel, bufferLevel), stallThreshold);
+        // ABR's state reads the completion the instance reports, which an override can hold back while
+        // a stream still has requests to send; the playhead's reads the media's, so playback can end.
+        const state = _getBufferStateFor(instance._getLevelForBufferState(stallLevel, bufferLevel), stallThreshold,
+            instance.getIsBufferingCompleted());
         _notifyBufferStateChanged(state,
-            _getBufferStateFor(stallLevel, instance._getPlayheadStallThreshold(stallThreshold)));
+            _getBufferStateFor(stallLevel, instance._getPlayheadStallThreshold(stallThreshold), isBufferingCompleted));
     }
 
-    function _getBufferStateFor(levelInSeconds, stallThreshold) {
-        return levelInSeconds <= stallThreshold && !isBufferingCompleted
+    function _getBufferStateFor(levelInSeconds, stallThreshold, isCompleted) {
+        return levelInSeconds <= stallThreshold && !isCompleted
             ? MetricsConstants.BUFFER_EMPTY
             : MetricsConstants.BUFFER_LOADED;
     }

@@ -348,7 +348,14 @@ function ScheduleController(config) {
                 representationController.getCurrentRepresentation();
             const streamInfo = currentRepresentation.mediaInfo.streamInfo;
             if (abrController.isPlayingAtTopQuality(currentRepresentation)) {
-                const isLongFormContent = streamInfo.manifestInfo.duration >= settings.get().streaming.buffer.longFormContentDurationThreshold;
+                // Dodge: members of an anonymity set do not share their declared durations, so a defended
+                // stream's target follows its plan's length instead, which trailing padding makes the same in
+                // every member (POL-8).
+                const isDefended = dashHandler && dashHandler.getIsDefended && dashHandler.getIsDefended();
+                const longFormThresholdInSeconds = settings.get().streaming.buffer.longFormContentDurationThreshold;
+                const isLongFormContent = isDefended ?
+                    dashHandler.getDefendedPlanDurationInSeconds(currentRepresentation) > longFormThresholdInSeconds :
+                    streamInfo.manifestInfo.duration >= longFormThresholdInSeconds;
                 return isLongFormContent ? settings.get().streaming.buffer.bufferTimeAtTopQualityLongForm : settings.get().streaming.buffer.bufferTimeAtTopQuality;
             } else {
                 return mediaPlayerModel.getBufferTimeDefaultUnadjusted();
