@@ -30,7 +30,7 @@
  */
 
 /**
- * ISO BMFF builders for the Dodge hole closer's tests (R5.13): enough of moof/traf/tfhd/tfdt/trun/mdat,
+ * ISO BMFF builders for the Dodge hole closer's tests (PLAY-2): enough of moof/traf/tfhd/tfdt/trun/mdat,
  * and of moov/mdhd/trex, to build the segments ffmpeg's and GPAC's DASH muxers write. They are written
  * by hand from ISO/IEC 14496-12, not with codem-isoboxer, so the tests do not check the library the
  * hole closer rewrites with against itself.

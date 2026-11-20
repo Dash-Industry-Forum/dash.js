@@ -5,7 +5,10 @@ import DefenseRegistry, {
     getIncompleteFloor,
     getReleasedFloor,
     getBurstOrdinal,
-    getBurstStart
+    getBurstStart,
+    getFirstTrailingIndex,
+    getReleaseCycleIndex,
+    getTrailingReleaseIndex
 } from '../../../../src/dodge/DefenseRegistry.js';
 import Debug from '../../../../src/core/Debug.js';
 import { createDodgeContext, releaseDodgeContexts } from '../../helpers/DodgeContexts.js';
@@ -37,186 +40,6 @@ describe('DefenseRegistry', function () {
 
     describe('isValidExtendedManifest', function () {
 
-        it('null, false', function () {
-            expect(isValidExtendedManifest(null)).to.be.false; // jshint ignore:line
-        });
-
-        it('missing start, false', function () {
-            expect(isValidExtendedManifest({ streams: [{ label: 'a', init: [{}], data: [{ index: 0, buffer: true }] }] })).to.be.false; // jshint ignore:line
-        });
-
-        it('missing start.mpd, false', function () {
-            expect(isValidExtendedManifest({ start: { base_uri: 'https://x.com/' }, streams: [] })).to.be.false; // jshint ignore:line
-        });
-
-        it('missing start.base_uri, false', function () {
-            expect(isValidExtendedManifest({ start: { mpd: '<MPD/>' }, streams: [] })).to.be.false; // jshint ignore:line
-        });
-
-        it('dynamic MPD is not gated by structural validation', function () {
-            const m = {
-                start: { mpd: '<MPD type="dynamic"/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-        });
-
-        it('missing streams, false', function () {
-            expect(isValidExtendedManifest({ start: { mpd: '<MPD/>', base_uri: 'https://x.com/' } })).to.be.false; // jshint ignore:line
-        });
-
-        it('empty streams array with valid start, false', function () {
-            // An empty array passes a plain truthiness check but matches no
-            // representation; accepting it would make hasContent() true and
-            // permanently block all playback under strict mode.
-            expect(isValidExtendedManifest({ start: { mpd: '<MPD/>', base_uri: 'https://x.com/' }, streams: [] })).to.be.false; // jshint ignore:line
-        });
-
-        it('non-array streams with valid start, false', function () {
-            expect(isValidExtendedManifest({ start: { mpd: '<MPD/>', base_uri: 'https://x.com/' }, streams: {} })).to.be.false; // jshint ignore:line
-        });
-
-        it('stream missing label, false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ init: [{}], data: [{ index: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('stream with valid period (non-negative integer), true', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', period: 0, init: [{}], data: [{ index: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-        });
-
-        it('stream with period = null (absent), true', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', period: null, init: [{}], data: [{ index: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-        });
-
-        it('stream with negative period, false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', period: -1, init: [{}], data: [{ index: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('stream with non-integer period, false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', period: 1.5, init: [{}], data: [{ index: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('stream with numeric string period, coerced to integer, true', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', period: '2', init: [{}], data: [{ index: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-            expect(m.streams[0].period).to.equal(2); // coerced in place
-        });
-
-        it('stream with non-numeric string period, false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', period: 'abc', init: [{}], data: [{ index: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('stream missing init (data-only stream), true', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', data: [{ index: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-        });
-
-        it('stream missing data (init-only stream), true', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-        });
-
-        it('stream with both init and data absent, false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a' }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('stream with empty init and empty data, false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [], data: [] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('stream with empty init array (self-initializing stream), true', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [], data: [{ index: 0, range: '0-999', buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-        });
-
-        it('stream with empty data array (init-only stream), true', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{ range: '0-499' }], data: [] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-        });
-
-        it('init cycle with non-string range, false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{ range: 123 }], data: [{ index: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('init cycle with range start > end, false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{ range: '100-50' }], data: [{ index: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        // "-855" is a suffix-byte-range-spec under RFC 7233 section 2.1 and asks
-        // for the LAST 855 bytes, not bytes 0 through 855.
-        it('init cycle with an omitted range start, false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{ range: '-855' }], data: [{ index: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        // An omitted END is a plain byte-range-spec and stays valid; the
-        // assembler recomputes the end from the response length.
-        it('init cycle with an omitted range end, true', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{ range: '44-' }], data: [{ index: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-        });
-        
         describe('a range must be plain decimal digits', function () {
 
             function withRange(range) {
@@ -251,6 +74,29 @@ describe('DefenseRegistry', function () {
                 });
             });
 
+            // The end is checked as strictly as the start. parseInt reads junk as
+            // NaN, or stops at the first character that is not a digit, so a
+            // looser check would accept these with an end the over-length check
+            // (a response longer than its range) can never fire on, and the piece
+            // would be taken as the whole rest of the segment.
+            [
+                ['a non-numeric end', '0-abc'],
+                ['a hexadecimal end', '0-0x20'],
+                ['a fractional end', '0-9.5'],
+                ['an Infinity end', '0-Infinity']
+            ].forEach(function (entry) {
+                it(entry[0] + ' is rejected on an init cycle', function () {
+                    expect(isValidExtendedManifest(withRange(entry[1]))).to.be.false; // jshint ignore:line
+                });
+
+                it(entry[0] + ' is rejected on a data cycle', function () {
+                    expect(isValidExtendedManifest({
+                        start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                        streams: [{ label: 'a', init: [{}], data: [{ index: 0, range: entry[1], buffer: true }] }]
+                    })).to.be.false; // jshint ignore:line
+                });
+            });
+
             it('plain digits are still accepted', function () {
                 expect(isValidExtendedManifest(withRange('0-855'))).to.be.true; // jshint ignore:line
             });
@@ -258,592 +104,6 @@ describe('DefenseRegistry', function () {
             it('an omitted end is still accepted', function () {
                 expect(isValidExtendedManifest(withRange('44-'))).to.be.true; // jshint ignore:line
             });
-        });
-
-        it('init cycle buffer flag on non-last cycle is allowed (per-run termination)', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{ range: '0-99', buffer: true }, { range: '100-199', buffer: true }], data: [{ index: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-        });
-
-        it('init cycle buffer flag on last cycle only, true', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{ range: '0-99' }, { range: '100-199', buffer: true }], data: [{ index: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-        });
-
-        it('init cycles with no buffer flags at all, true', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{ range: '0-99' }, { range: '100-199' }], data: [{ index: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-        });
-
-        it('init cycle with array buffer, false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{ range: '0-99', buffer: [0] }], data: [{ index: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('init cycle with buffer string "true", true', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{ range: '0-99', buffer: 'true' }], data: [{ index: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-        });
-
-        it('init cycle with buffer string "false", true', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{ range: '0-99', buffer: 'false' }], data: [{ index: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-        });
-
-        it('init cycle with non-parseable string buffer, false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{ range: '0-99', buffer: 'yes' }], data: [{ index: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('init cycle with non-boolean buffer (number), false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{ range: '0-99', buffer: 1 }], data: [{ index: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('init cycle with padding = true, true', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{ range: '0-99', padding: true }], data: [{ index: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-        });
-
-        it('init cycle with padding string "true", true', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{ range: '0-99', padding: 'true' }], data: [{ index: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-        });
-
-        it('init cycle with padding string "false", true', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{ range: '0-99', padding: 'false' }], data: [{ index: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-        });
-
-        it('init cycle with non-parseable string padding, false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{ range: '0-99', padding: 'yes' }], data: [{ index: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('init cycle with non-boolean padding (number), false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{ range: '0-99', padding: 1 }], data: [{ index: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('init cycle with non-string range (number), false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{ range: 99 }], data: [{ index: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('data cycle with buffer = [0, 2] (array of non-negative integers), true', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0 }, { index: 1 }, { index: 2, buffer: [0, 2] }, { index: 1, buffer: [1] }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-        });
-
-        it('data cycle with buffer = [] (empty array), true', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, buffer: [] }, { index: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-        });
-
-        it('data cycle with buffer = [1, -1] (negative index in array), false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, buffer: [1, -1] }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('data cycle with buffer = [1.5] (non-integer in array), false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, buffer: [1.5] }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('data cycle with buffer = ["abc"] (non-numeric in array), false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, buffer: ['abc'] }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('data cycle with buffer = [5] referencing unseen index, false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, buffer: [5] }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('data cycle with buffer = [0, 3] where index 3 has not appeared, false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [
-                    { index: 0 },
-                    { index: 1, buffer: [0, 3] }
-                ] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('data cycle with buffer string "true", true', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, buffer: 'true' }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-        });
-
-        it('data cycle with buffer string "false", true', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, buffer: 'false' }, { index: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-        });
-
-        it('data cycle with non-parseable string buffer, false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, buffer: 'yes' }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('data cycle with buffer = 1 (number), false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, buffer: 1 }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('data cycle with negative index, false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: -1, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-
-        it('data cycle with non-integer index, false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 1.5, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('data cycle with string integer index, true', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: '0', buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-        });
-
-        it('data cycle with non-numeric string index, false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 'abc', buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('data cycle with non-string range, false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, range: 123, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        // Assembled byte ranges must leave no gap
-        //
-        // _concatPartialSegments sizes the result from the lowest range start to
-        // the highest range end and writes each piece at its offset, so a hole
-        // between two pieces is appended as zeros with nothing reported. Overlap
-        // is fine: pieces are written over each other, and redundant coverage is
-        // a legitimate defense lever.
-
-        function ranged(cycles) {
-            return {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: cycles }]
-            };
-        }
-
-        it('data cycle ranges that tile the segment, true', function () {
-            expect(isValidExtendedManifest(ranged([
-                { index: 0, range: '0-499' },
-                { index: 0, range: '500-999', buffer: true }
-            ]))).to.be.true; // jshint ignore:line
-        });
-
-        it('data cycle ranges with a gap, false', function () {
-            expect(isValidExtendedManifest(ranged([
-                { index: 0, range: '0-499' },
-                { index: 0, range: '600-999', buffer: true }
-            ]))).to.be.false; // jshint ignore:line
-        });
-
-        it('data cycle ranges that overlap, true', function () {
-            expect(isValidExtendedManifest(ranged([
-                { index: 0, range: '0-599' },
-                { index: 0, range: '500-999', buffer: true }
-            ]))).to.be.true; // jshint ignore:line
-        });
-
-        it('data cycle ranges given out of order that still tile, true', function () {
-            expect(isValidExtendedManifest(ranged([
-                { index: 0, range: '500-999' },
-                { index: 0, range: '0-499', buffer: true }
-            ]))).to.be.true; // jshint ignore:line
-        });
-
-        // A padding response is never accumulated, so its range cannot fill a hole.
-        it('a padding cycle does not close a gap, false', function () {
-            expect(isValidExtendedManifest(ranged([
-                { index: 0, range: '0-499' },
-                { index: 0, range: '500-999', padding: true },
-                { index: 0, range: '1000-1499', buffer: true }
-            ]))).to.be.false; // jshint ignore:line
-        });
-
-        it('a single ranged cycle, true', function () {
-            expect(isValidExtendedManifest(ranged([{ index: 0, range: '0-999', buffer: true }]))).to.be.true; // jshint ignore:line
-        });
-
-        // No range means the whole segment, so nothing can be missing.
-        it('a cycle without a range, true', function () {
-            expect(isValidExtendedManifest(ranged([
-                { index: 0, range: '0-499' },
-                { index: 0, buffer: true }
-            ]))).to.be.true; // jshint ignore:line
-        });
-
-        it('an open-ended range covers everything after it, true', function () {
-            expect(isValidExtendedManifest(ranged([
-                { index: 0, range: '0-499' },
-                { index: 0, range: '500-', buffer: true }
-            ]))).to.be.true; // jshint ignore:line
-        });
-
-        it('each segment index is checked separately, false', function () {
-            expect(isValidExtendedManifest(ranged([
-                { index: 0, range: '0-499' },
-                { index: 0, range: '500-999' },
-                { index: 1, range: '0-499' },
-                { index: 1, range: '600-999', buffer: true }
-            ]))).to.be.false; // jshint ignore:line
-        });
-
-        // Each assembly is its own group: the same index fetched again after a
-        // flush starts over rather than continuing the previous run.
-        it('ranges are grouped per assembly, not per stream, true', function () {
-            expect(isValidExtendedManifest(ranged([
-                { index: 0, range: '0-499' },
-                { index: 0, range: '500-999', buffer: true },
-                { index: 0, range: '0-499' },
-                { index: 0, range: '500-999', buffer: true }
-            ]))).to.be.true; // jshint ignore:line
-        });
-
-        // The assembler matches pieces by representation, so cycles fetched at a
-        // different quality form a separate group and cannot fill each other's holes.
-        it('quality override cycles form their own group, true', function () {
-            expect(isValidExtendedManifest(ranged([
-                { index: 0, range: '0-999' },
-                { index: 0, range: '0-499', quality: 'alt' },
-                { index: 0, range: '500-999', quality: 'alt', buffer: true }
-            ]))).to.be.true; // jshint ignore:line
-        });
-
-        it('init cycle ranges with a gap, false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{ range: '0-99' }, { range: '200-855', buffer: true }], data: [{ index: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('init cycle ranges that tile, true', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{ range: '0-99' }, { range: '100-855', buffer: true }], data: [{ index: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-        });
-
-        it('data cycle with range start > end, false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, range: '500-100', buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('data cycle with an omitted range start, false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, range: '-43999', buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('data cycle with an omitted range end, true', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, range: '44000-', buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-        });
-
-        // '' and 0 are malformed ranges, not absent ones.
-        it('data cycle with an empty range, false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, range: '', buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('init cycle with an empty range, false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{ range: '' }], data: [{ index: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('data cycle with a zero range, false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, range: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        // An absent range means "fetch the whole segment", which covers every
-        // byte, so it legitimately excuses the group from the check.
-        it('data cycle with an absent range is still unranged, true', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, range: null, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-        });
-
-        it('an empty range does not switch off the contiguity check', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{
-                    label: 'a', init: [{}], data: [
-                        { index: 0, range: '0-9' },
-                        { index: 0, range: '' },
-                        { index: 0, range: '50-99', buffer: true }
-                    ]
-                }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('the rejection names the suffix range semantics', function () {
-            const logged = [];
-            isValidExtendedManifest({
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, range: '-4', buffer: true }] }]
-            }, { error: (m) => logged.push(m), warn: () => {} });
-            const msg = logged.join(' ');
-            expect(msg).to.include('suffix');
-            expect(msg).to.include('"-4"');
-        });
-
-        it('data cycle with valid range, true', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, range: '0-999', buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-        });
-
-        it('data cycle with padding = true, true', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, buffer: true }, { index: 0, padding: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-        });
-
-        it('data cycle with padding = false, true', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, padding: false, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-        });
-
-        it('data cycle with padding string "true", true', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, buffer: true }, { index: 0, padding: 'true' }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-        });
-
-        it('data cycle with padding string "false", true', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, padding: 'false', buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-        });
-
-        it('data cycle with non-boolean padding, false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, padding: 1, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('data cycle with non-parseable string padding, false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, padding: 'yes', buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('data cycle with quality = string (representation id), true', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, quality: 'video_500k', buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-        });
-
-        it('data cycle with quality = 0 (non-negative integer), true', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, quality: 0, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-        });
-
-        it('data cycle with quality = 2 (positive integer), true', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, quality: 2, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
-        });
-
-        it('data cycle with quality = "3" (numeric string), true and kept as string (treated as representation ID), warning emitted', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, quality: '3', buffer: true }] }]
-            };
-            const warnings = [];
-            const logger = { warn: (msg) => warnings.push(msg), info: () => {}, debug: () => {}, error: () => {} };
-            expect(isValidExtendedManifest(m, logger)).to.be.true; // jshint ignore:line
-            // Numeric strings are NOT normalized to numbers - use a JSON number if an index is intended.
-            expect(m.streams[0].data[0].quality).to.equal('3');
-            // A warning should be emitted to flag the ambiguity.
-            const matched = warnings.filter((w) => w.indexOf('quality override resolves to an integer') !== -1);
-            expect(matched.length).to.equal(1);
-            expect(matched[0]).to.include('3');
-            expect(matched[0]).to.include('treating as a representation ID');
-        });
-
-        it('data cycle with quality = -1 (negative integer), false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, quality: -1, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('data cycle with quality = 1.5 (non-integer number), false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, quality: 1.5, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('data cycle with quality = "" (empty string), false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, quality: '', buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('data cycle with quality = true (boolean), false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, quality: true, buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('data cycle with quality = [] (array), false', function () {
-            const m = {
-                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                streams: [{ label: 'a', init: [{}], data: [{ index: 0, quality: [], buffer: true }] }]
-            };
-            expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
-        });
-
-        it('valid manifest, true', function () {
-            expect(isValidExtendedManifest(makeValidManifest())).to.be.true; // jshint ignore:line
         });
 
         it('sets stream.maxNoPad to the last non-padding cycle index', function () {
@@ -956,7 +216,7 @@ describe('DefenseRegistry', function () {
                     label: 'a',
                     init: [{}],
                     data: [
-                        { index: 0, quality: 'rep_low' }, // cycle 0: the decoy group
+                        { index: 0, quality: 'rep_low' }, // cycle 0: the override group
                         { index: 0, buffer: true }, // cycle 1: the home group
                     ]
                 }]
@@ -1013,8 +273,8 @@ describe('DefenseRegistry', function () {
 
         it('rejects an override group fetched after its index was flushed', function () {
             // Nothing releases what cycle 1 assembles: its index was already
-            // flushed, so no later buffer directive names it. A decoy fetch of a
-            // sibling's segment is a padding cycle, which is never accumulated.
+            // flushed, so no later buffer directive names it. Fetching a
+            // sibling's segment as padding takes a padding cycle, which is never accumulated.
             const m = {
                 start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
                 streams: [{
@@ -1391,7 +651,7 @@ describe('DefenseRegistry', function () {
             expect(rejectionFor([{ index: 0 }, { index: 0, padding: true, buffer: true }]).accepted).to.be.true;
         });
 
-        it('a post-flush decoy expressed as a padding cycle, true', function () {
+        it('a fetch after the flush expressed as a padding cycle, true', function () {
             // The supported way to fetch a sibling's segment after the real one
             // has been appended: padding responses are never accumulated, so
             // there is nothing to assemble and nothing to release.
@@ -1410,6 +670,446 @@ describe('DefenseRegistry', function () {
                 { index: 0, buffer: true },
                 { index: 0, buffer: true }
             ]).accepted).to.be.true; // jshint ignore:line
+        });
+    });
+
+    // structural validation
+
+    describe('structural validation', function () {
+
+        describe('rejected', function () {
+            it('null is rejected', function () {
+                expect(isValidExtendedManifest(null)).to.be.false; // jshint ignore:line
+            });
+
+            it('missing start is rejected', function () {
+                expect(isValidExtendedManifest({ streams: [{ label: 'a', init: [{}], data: [{ index: 0, buffer: true }] }] })).to.be.false; // jshint ignore:line
+            });
+
+            it('missing start.mpd is rejected', function () {
+                expect(isValidExtendedManifest({ start: { base_uri: 'https://x.com/' }, streams: [] })).to.be.false; // jshint ignore:line
+            });
+
+            it('missing start.base_uri is rejected', function () {
+                expect(isValidExtendedManifest({ start: { mpd: '<MPD/>' }, streams: [] })).to.be.false; // jshint ignore:line
+            });
+
+            it('missing streams is rejected', function () {
+                expect(isValidExtendedManifest({ start: { mpd: '<MPD/>', base_uri: 'https://x.com/' } })).to.be.false; // jshint ignore:line
+            });
+
+            it('empty streams array with valid start is rejected', function () {
+                // An empty array passes a plain truthiness check but matches no
+                // representation; accepting it would make hasContent() true and
+                // permanently block all playback under strict mode.
+                expect(isValidExtendedManifest({ start: { mpd: '<MPD/>', base_uri: 'https://x.com/' }, streams: [] })).to.be.false; // jshint ignore:line
+            });
+
+            it('non-array streams with valid start is rejected', function () {
+                expect(isValidExtendedManifest({ start: { mpd: '<MPD/>', base_uri: 'https://x.com/' }, streams: {} })).to.be.false; // jshint ignore:line
+            });
+
+            it('stream missing label is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ init: [{}], data: [{ index: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('stream with both init and data absent is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a' }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('stream with empty init and empty data is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [], data: [] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('data cycle with non-integer index is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 1.5, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('data cycle with negative index is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: -1, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('data cycle with non-numeric string index is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 'abc', buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('data cycle with non-string range is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, range: 123, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('data cycle with range start > end is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, range: '500-100', buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('data cycle with an omitted range start is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, range: '-43999', buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            // '' and 0 are malformed ranges, not absent ones.
+            it('data cycle with an empty range is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, range: '', buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('data cycle with a zero range is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, range: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('data cycle with non-boolean padding is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, padding: 1, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('data cycle with non-parseable string padding is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, padding: 'yes', buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('data cycle with buffer = [1, -1] (negative index in array) is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, buffer: [1, -1] }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('data cycle with buffer = [1.5] (non-integer in array) is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, buffer: [1.5] }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('data cycle with buffer = ["abc"] (non-numeric in array) is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, buffer: ['abc'] }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('data cycle with buffer = [5] referencing unseen index is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, buffer: [5] }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('data cycle with buffer = [0, 3] where index 3 has not appeared is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [
+                        { index: 0 },
+                        { index: 1, buffer: [0, 3] }
+                    ] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('data cycle with non-parseable string buffer is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, buffer: 'yes' }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('data cycle with buffer = 1 (number) is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, buffer: 1 }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('data cycle with quality = -1 (negative integer) is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, quality: -1, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('data cycle with quality = 1.5 (non-integer number) is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, quality: 1.5, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('data cycle with quality = "" (empty string) is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, quality: '', buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('data cycle with quality = true (boolean) is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, quality: true, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('data cycle with quality = [] (array) is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, quality: [], buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+        });
+
+        describe('accepted', function () {
+            it('valid manifest is accepted', function () {
+                expect(isValidExtendedManifest(makeValidManifest())).to.be.true; // jshint ignore:line
+            });
+
+            it('dynamic MPD is accepted, not gated by structural validation', function () {
+                const m = {
+                    start: { mpd: '<MPD type="dynamic"/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('stream missing init (data-only stream) is accepted', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', data: [{ index: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('stream missing data (init-only stream) is accepted', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('stream with empty init array (self-initializing stream) is accepted', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [], data: [{ index: 0, range: '0-999', buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('stream with empty data array (init-only stream) is accepted', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{ range: '0-499' }], data: [] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('data cycle with string integer index is accepted', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: '0', buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('data cycle with valid range is accepted', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, range: '0-999', buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('data cycle with an omitted range end is accepted', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, range: '44000-', buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            // An absent range means "fetch the whole segment", which covers every
+            // byte, so it legitimately excuses the group from the check.
+            it('data cycle with an absent range is accepted as unranged', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, range: null, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('data cycle with padding = true is accepted', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, buffer: true }, { index: 0, padding: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('data cycle with padding = false is accepted', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, padding: false, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('data cycle with padding string "true" is accepted', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, buffer: true }, { index: 0, padding: 'true' }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('data cycle with padding string "false" is accepted', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, padding: 'false', buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('data cycle with buffer = [0, 2] (array of non-negative integers) is accepted', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0 }, { index: 1 }, { index: 2, buffer: [0, 2] }, { index: 1, buffer: [1] }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('data cycle with buffer = [] (empty array) is accepted', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, buffer: [] }, { index: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('data cycle with buffer string "true" is accepted', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, buffer: 'true' }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('data cycle with buffer string "false" is accepted', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, buffer: 'false' }, { index: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('data cycle with quality = string (representation id) is accepted', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, quality: 'video_500k', buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('data cycle with quality = 0 (non-negative integer) is accepted', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, quality: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('data cycle with quality = 2 (positive integer) is accepted', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, quality: 2, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('data cycle with quality = "3" (numeric string) is accepted and kept as string (treated as representation ID), warning emitted', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, quality: '3', buffer: true }] }]
+                };
+                const warnings = [];
+                const logger = { warn: (msg) => warnings.push(msg), info: () => {}, debug: () => {}, error: () => {} };
+                expect(isValidExtendedManifest(m, logger)).to.be.true; // jshint ignore:line
+                // Numeric strings are NOT normalized to numbers - use a JSON number if an index is intended.
+                expect(m.streams[0].data[0].quality).to.equal('3');
+                // A warning should be emitted to flag the ambiguity.
+                const matched = warnings.filter((w) => w.indexOf('quality override resolves to an integer') !== -1);
+                expect(matched.length).to.equal(1);
+                expect(matched[0]).to.include('3');
+                expect(matched[0]).to.include('treating as a representation ID');
+            });
+        });
+
+        describe('diagnostics', function () {
+            it('an omitted range start is reported as a suffix range, with the value quoted', function () {
+                const logged = [];
+                isValidExtendedManifest({
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, range: '-4', buffer: true }] }]
+                }, { error: (m) => logged.push(m), warn: () => {} });
+                const msg = logged.join(' ');
+                expect(msg).to.include('suffix');
+                expect(msg).to.include('"-4"');
+            });
         });
     });
 
@@ -1502,6 +1202,385 @@ describe('DefenseRegistry', function () {
         });
     });
 
+    // init cycle validation
+
+    describe('init cycle validation', function () {
+
+        describe('rejected', function () {
+            it('init cycle with non-string range is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{ range: 123 }], data: [{ index: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('init cycle with non-string range (number) is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{ range: 99 }], data: [{ index: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('init cycle with range start > end is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{ range: '100-50' }], data: [{ index: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            // "-855" is a suffix-byte-range-spec under RFC 7233 section 2.1 and asks
+            // for the LAST 855 bytes, not bytes 0 through 855.
+            it('init cycle with an omitted range start is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{ range: '-855' }], data: [{ index: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            // '' is a malformed range, not an absent one.
+            it('init cycle with an empty range is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{ range: '' }], data: [{ index: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('init cycle with array buffer is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{ range: '0-99', buffer: [0] }], data: [{ index: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('init cycle with non-parseable string buffer is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{ range: '0-99', buffer: 'yes' }], data: [{ index: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('init cycle with non-boolean buffer (number) is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{ range: '0-99', buffer: 1 }], data: [{ index: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('init cycle with non-parseable string padding is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{ range: '0-99', padding: 'yes' }], data: [{ index: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('init cycle with non-boolean padding (number) is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{ range: '0-99', padding: 1 }], data: [{ index: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+        });
+
+        describe('accepted', function () {
+            // An omitted END is a plain byte-range-spec and stays valid; the
+            // assembler recomputes the end from the response length.
+            it('init cycle with an omitted range end is accepted', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{ range: '44-' }], data: [{ index: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('init cycle buffer flag on non-last cycle is accepted (per-run termination)', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{ range: '0-99', buffer: true }, { range: '100-199', buffer: true }], data: [{ index: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('init cycle buffer flag on last cycle only is accepted', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{ range: '0-99' }, { range: '100-199', buffer: true }], data: [{ index: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('init cycles with no buffer flags at all are accepted', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{ range: '0-99' }, { range: '100-199' }], data: [{ index: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('init cycle with buffer string "true" is accepted', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{ range: '0-99', buffer: 'true' }], data: [{ index: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('init cycle with buffer string "false" is accepted', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{ range: '0-99', buffer: 'false' }], data: [{ index: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('init cycle with padding = true is accepted', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{ range: '0-99', padding: true }], data: [{ index: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('init cycle with padding string "true" is accepted', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{ range: '0-99', padding: 'true' }], data: [{ index: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('init cycle with padding string "false" is accepted', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{ range: '0-99', padding: 'false' }], data: [{ index: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+        });
+    });
+
+    // range contiguity validation
+
+    describe('range contiguity validation', function () {
+
+        function ranged(cycles) {
+            return {
+                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                streams: [{ label: 'a', init: [{}], data: cycles }]
+            };
+        }
+
+        // Assembled byte ranges must leave no gap
+        //
+        // _concatPartialSegments sizes the result from the lowest range start to
+        // the highest range end and writes each piece at its offset, so a hole
+        // between two pieces is appended as zeros with nothing reported. Overlap
+        // is fine: pieces are written over each other, and redundant coverage is
+        // an important defense mechanism.
+
+        describe('rejected', function () {
+            it('data cycle ranges with a gap are rejected', function () {
+                expect(isValidExtendedManifest(ranged([
+                    { index: 0, range: '0-499' },
+                    { index: 0, range: '600-999', buffer: true }
+                ]))).to.be.false; // jshint ignore:line
+            });
+
+            // The check is exact at the boundary: one byte uncovered is a hole.
+            it('data cycle ranges with a one-byte gap are rejected', function () {
+                expect(isValidExtendedManifest(ranged([
+                    { index: 0, range: '0-499' },
+                    { index: 0, range: '501-999', buffer: true }
+                ]))).to.be.false; // jshint ignore:line
+            });
+
+            // A padding response is never accumulated, so its range cannot fill a hole.
+            it('a gap that only a padding cycle covers is rejected', function () {
+                expect(isValidExtendedManifest(ranged([
+                    { index: 0, range: '0-499' },
+                    { index: 0, range: '500-999', padding: true },
+                    { index: 0, range: '1000-1499', buffer: true }
+                ]))).to.be.false; // jshint ignore:line
+            });
+
+            it('a gap in one segment index is rejected even if another index covers those bytes', function () {
+                expect(isValidExtendedManifest(ranged([
+                    { index: 0, range: '0-499' },
+                    { index: 0, range: '500-999' },
+                    { index: 1, range: '0-499' },
+                    { index: 1, range: '600-999', buffer: true }
+                ]))).to.be.false; // jshint ignore:line
+            });
+
+            it('a gap beside an empty range is still rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{
+                        label: 'a', init: [{}], data: [
+                            { index: 0, range: '0-9' },
+                            { index: 0, range: '' },
+                            { index: 0, range: '50-99', buffer: true }
+                        ]
+                    }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('init cycle ranges with a gap are rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{ range: '0-99' }, { range: '200-855', buffer: true }], data: [{ index: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+        });
+
+        describe('accepted', function () {
+            it('data cycle ranges that tile the segment are accepted', function () {
+                expect(isValidExtendedManifest(ranged([
+                    { index: 0, range: '0-499' },
+                    { index: 0, range: '500-999', buffer: true }
+                ]))).to.be.true; // jshint ignore:line
+            });
+
+            it('data cycle ranges that meet with no byte between them are accepted', function () {
+                expect(isValidExtendedManifest(ranged([
+                    { index: 0, range: '0-499' },
+                    { index: 0, range: '500-999', buffer: true }
+                ]))).to.be.true; // jshint ignore:line
+            });
+
+            it('data cycle ranges that overlap are accepted', function () {
+                expect(isValidExtendedManifest(ranged([
+                    { index: 0, range: '0-599' },
+                    { index: 0, range: '500-999', buffer: true }
+                ]))).to.be.true; // jshint ignore:line
+            });
+
+            it('data cycle ranges given out of order that still tile are accepted', function () {
+                expect(isValidExtendedManifest(ranged([
+                    { index: 0, range: '500-999' },
+                    { index: 0, range: '0-499', buffer: true }
+                ]))).to.be.true; // jshint ignore:line
+            });
+
+            it('a single ranged cycle is accepted', function () {
+                expect(isValidExtendedManifest(ranged([{ index: 0, range: '0-999', buffer: true }]))).to.be.true; // jshint ignore:line
+            });
+
+            // No range means the whole segment, so nothing can be missing.
+            it('a cycle without a range is accepted', function () {
+                expect(isValidExtendedManifest(ranged([
+                    { index: 0, range: '0-499' },
+                    { index: 0, buffer: true }
+                ]))).to.be.true; // jshint ignore:line
+            });
+
+            it('an open-ended range is accepted as covering everything after it', function () {
+                expect(isValidExtendedManifest(ranged([
+                    { index: 0, range: '0-499' },
+                    { index: 0, range: '500-', buffer: true }
+                ]))).to.be.true; // jshint ignore:line
+            });
+
+            // Each assembly is its own group: the same index fetched again after a
+            // flush starts over rather than continuing the previous run.
+            it('ranges grouped per assembly, not per stream, are accepted', function () {
+                expect(isValidExtendedManifest(ranged([
+                    { index: 0, range: '0-499' },
+                    { index: 0, range: '500-999', buffer: true },
+                    { index: 0, range: '0-499' },
+                    { index: 0, range: '500-999', buffer: true }
+                ]))).to.be.true; // jshint ignore:line
+            });
+
+            // The assembler matches pieces by representation, so cycles fetched at a
+            // different quality form a separate group and cannot fill each other's holes.
+            it('quality override cycles in a group of their own are accepted', function () {
+                expect(isValidExtendedManifest(ranged([
+                    { index: 0, range: '0-999' },
+                    { index: 0, range: '0-499', quality: 'alt' },
+                    { index: 0, range: '500-999', quality: 'alt', buffer: true }
+                ]))).to.be.true; // jshint ignore:line
+            });
+
+            it('init cycle ranges that tile are accepted', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', init: [{ range: '0-99' }, { range: '100-855', buffer: true }], data: [{ index: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+        });
+    });
+
+    // period validation
+
+    describe('period validation', function () {
+
+        describe('rejected', function () {
+            it('stream with negative period is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', period: -1, init: [{}], data: [{ index: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('stream with non-integer period is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', period: 1.5, init: [{}], data: [{ index: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('stream with non-numeric string period is rejected', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', period: 'abc', init: [{}], data: [{ index: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+        });
+
+        describe('accepted', function () {
+            it('stream with valid period (non-negative integer) is accepted', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', period: 0, init: [{}], data: [{ index: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('stream with period = null (absent) is accepted', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', period: null, init: [{}], data: [{ index: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('stream with numeric string period is accepted and coerced to integer', function () {
+                const m = {
+                    start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                    streams: [{ label: 'a', period: '2', init: [{}], data: [{ index: 0, buffer: true }] }]
+                };
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+                expect(m.streams[0].period).to.equal(2); // coerced in place
+            });
+        });
+    });
+
     // data cycle index normalization
 
     describe('data cycle index normalization', function () {
@@ -1550,7 +1629,7 @@ describe('DefenseRegistry', function () {
 
         // A resume (a quality switch, the buffer replaced after an upswitch, a
         // media-source reset) asks for one segment. In a window that interleaves
-        // slots, pieces of that segment and of later ones can precede its first
+        // cycle groups, pieces of that segment and of later ones can precede its first
         // cycle. The resume starts the window over instead.
         it('getResumeCycleIndex resumes at the start of the window holding the segment', function () {
             const m = manifest([
@@ -1627,15 +1706,15 @@ describe('DefenseRegistry', function () {
             for (const f of [0, 1, 2]) {
                 expect(getResumeCycleIndex(a.streams[0], f)).to.equal(getResumeCycleIndex(b.streams[0], f));
             }
-            expect(getResumeCycleIndex(a.streams[0], 1)).to.equal(2); // the burst's leading decoy
+            expect(getResumeCycleIndex(a.streams[0], 1)).to.equal(2); // the burst's leading padding cycle
             expect(getResumeCycleIndex(b.streams[0], 2)).to.equal(5);
         });
 
-        it('getBurstOrdinal counts the handovers before a position, and getBurstStart inverts it', function () {
-            const s = lookahead().streams[0]; // handovers at 2, 4, 6, 7
+        it('getBurstOrdinal counts the buffer directives before a position, and getBurstStart inverts it', function () {
+            const s = lookahead().streams[0]; // buffer directives at 2, 4, 6, 7
             expect([0, 2, 3, 4, 5, 7].map((p) => getBurstOrdinal(s, p))).to.deep.equal([0, 0, 1, 1, 2, 3]);
             expect([0, 1, 2, 3].map((b) => getBurstStart(s, b))).to.deep.equal([0, 3, 5, 7]);
-            expect(getBurstStart(s, 4)).to.equal(-1); // past the last handover
+            expect(getBurstStart(s, 4)).to.equal(-1); // past the last buffer directive
         });
 
         // A stream may declare how many bursts before its buffer directive a segment's
@@ -1670,10 +1749,10 @@ describe('DefenseRegistry', function () {
         it('getReleasedFloor is the lowest segment whose buffer directive has not gone out before the position', function () {
             const s = lookahead().streams[0];
             expect(getReleasedFloor(s, 0)).to.equal(0);
-            expect(getReleasedFloor(s, 2)).to.equal(0); // the cursor's handover may be in flight
+            expect(getReleasedFloor(s, 2)).to.equal(0); // the cursor's buffer directive may be in flight
             expect(getReleasedFloor(s, 3)).to.equal(1);
             expect(getReleasedFloor(s, 5)).to.equal(2);
-            expect(getReleasedFloor(s, 8)).to.equal(4); // past every handover
+            expect(getReleasedFloor(s, 8)).to.equal(4); // past every buffer directive
         });
 
         it('getResumeCycleIndex is -1 for a segment no real cycle names', function () {
@@ -1738,7 +1817,95 @@ describe('DefenseRegistry', function () {
         });
     });
 
-    // getCycleIndexBySegmentIndex
+    // A member shorter than its set's longest pads the rest of the session with
+    // trailing bursts, each releasing no real segment where a longer member releases
+    // one. Each such buffer directive releases a trailing index, counted on from one past
+    // the last real segment, so that a switch, a resume, and the switch guard read a
+    // member in its trailing padding as they read a longer member at the same cursor
+    // (SW-3, SW-8).
+    describe('trailing indices', function () {
+
+        function stream(data, extra) {
+            const m = {
+                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                streams: [Object.assign({ label: 'a', init: [{ range: '0-9' }], data: data }, extra || {})]
+            };
+            expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            return m.streams[0];
+        }
+
+        const LONG = [
+            { index: 0 }, { index: 0, buffer: true }, { index: 1 }, { index: 1, buffer: true },
+            { index: 2 }, { index: 2, buffer: true }, { index: 3 }, { index: 3, buffer: true }
+        ];
+        const SHORT = [
+            { index: 0 }, { index: 0, buffer: true }, { index: 1 }, { index: 1, buffer: true },
+            { index: 1, padding: true }, { index: 1, padding: true, buffer: true },
+            { index: 1, padding: true }, { index: 1, padding: true, buffer: true }
+        ];
+
+        it('a trailing buffer directive releases the next trailing index, from one past the last real segment', function () {
+            const s = stream(SHORT);
+            expect(getFirstTrailingIndex(s)).to.equal(2);
+            expect(getFirstTrailingIndex(stream(LONG))).to.equal(4);
+            expect([0, 1, 2, 3, 4, 5, 6, 7].map((p) => getTrailingReleaseIndex(s, p)))
+                .to.deep.equal([-1, -1, -1, -1, -1, 2, -1, 3]);
+            expect([0, 1, 2, 3, 4, 5, 6, 7].map((p) => getTrailingReleaseIndex(stream(LONG), p)))
+                .to.deep.equal([-1, -1, -1, -1, -1, -1, -1, -1]);
+        });
+
+        it('reads a trailing index as a segment: the floor, the resume and the release match a longer member\'s at every cursor', function () {
+            for (const prefetchBursts of [undefined, 0, 1, 2]) {
+                const extra = prefetchBursts === undefined ? {} : { prefetchBursts };
+                const long = stream(LONG, extra);
+                const short = stream(SHORT, extra);
+                for (let p = 0; p <= 8; p++) {
+                    expect(getReleasedFloor(short, p), 'prefetch ' + prefetchBursts + ', cursor ' + p)
+                        .to.equal(getReleasedFloor(long, p));
+                }
+                for (const f of [0, 1, 2, 3]) {
+                    expect(getResumeCycleIndex(short, f), 'prefetch ' + prefetchBursts + ', resume for ' + f)
+                        .to.equal(getResumeCycleIndex(long, f));
+                    expect(getReleaseCycleIndex(short, f), 'prefetch ' + prefetchBursts + ', release of ' + f)
+                        .to.equal(getReleaseCycleIndex(long, f));
+                }
+            }
+            expect(getResumeCycleIndex(stream(SHORT), 3)).to.equal(6);
+            expect(getResumeCycleIndex(stream(SHORT, { prefetchBursts: 2 }), 3)).to.equal(2);
+            expect(getReleaseCycleIndex(stream(SHORT), 3)).to.equal(7);
+            // Past the last buffer directive nothing is left to release, trailing or real.
+            expect(getReleasedFloor(stream(SHORT), 8)).to.equal(4);
+            expect(getReleaseCycleIndex(stream(SHORT), 4)).to.equal(-1);
+        });
+
+        // The buffer directive that ends the last content burst can be a padding cycle past the
+        // last real one; it releases real segments, and only buffer directives after it trail.
+        it('a buffer directive that releases real segments after the last real cycle is not trailing', function () {
+            const s = stream([
+                { index: 0 }, { index: 0, padding: true }, { index: 0, padding: true, buffer: true },
+                { index: 0, padding: true, buffer: true }
+            ]);
+            expect([0, 1, 2, 3].map((p) => getTrailingReleaseIndex(s, p))).to.deep.equal([-1, -1, -1, 1]);
+            expect(getReleasedFloor(s, 3)).to.equal(1);
+        });
+
+        // A progressive stream's last real cycle is not known until it is finalized.
+        it('a progressive stream has no trailing index until it is finalized', function () {
+            const context = createDodgeContext();
+            Debug(context).getInstance();
+            const registry = DefenseRegistry(context).getInstance();
+            registry.reset();
+            registry.addExtendedManifest({
+                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                streams: [{ label: 'a', init: [{ range: '0-9' }], data: SHORT.slice(0, 4), progressive: true }]
+            });
+            expect(registry.appendDataCycles('a', null, SHORT.slice(4, 6))).to.be.true; // jshint ignore:line
+            expect(getTrailingReleaseIndex(registry.getDefendedStreamInfo('a'), 5)).to.equal(-1);
+            expect(registry.finalizeStream('a', null, SHORT.slice(6))).to.be.true; // jshint ignore:line
+            expect(getTrailingReleaseIndex(registry.getDefendedStreamInfo('a'), 5)).to.equal(2);
+            expect(getTrailingReleaseIndex(registry.getDefendedStreamInfo('a'), 7)).to.equal(3);
+        });
+    });
 
     describe('prefetchBursts', function () {
 
@@ -2005,6 +2172,29 @@ describe('DefenseRegistry', function () {
                 const before = registry.getDefendedStreamInfo('video_1000k').data.length;
                 expect(registry.appendDataCycles('video_1000k', null, [{ index: -1, buffer: true }])).to.be.false; // jshint ignore:line
                 expect(registry.getDefendedStreamInfo('video_1000k').data.length).to.equal(before);
+            });
+
+            // The online path assembles from the same pieces as a complete
+            // manifest, so a hole in a batch would be appended as zeros all the same.
+            it('appendDataCycles rejects a batch whose ranges leave a hole, changing nothing', function () {
+                addProgressive([{ index: 0, buffer: true }]);
+                const stream = registry.getDefendedStreamInfo('video_1000k');
+                const before = stream.data.length;
+                expect(registry.appendDataCycles('video_1000k', null, [
+                    { index: 1, range: '0-499' },
+                    { index: 1, range: '501-999', buffer: true }
+                ])).to.be.false; // jshint ignore:line
+                expect(stream.data.length).to.equal(before);
+                expect(stream.maxNoPad).to.equal(0);
+                expect(stream.progressive).to.be.true; // jshint ignore:line
+            });
+
+            it('appendDataCycles accepts the same batch once its ranges tile the segment', function () {
+                addProgressive([{ index: 0, buffer: true }]);
+                expect(registry.appendDataCycles('video_1000k', null, [
+                    { index: 1, range: '0-499' },
+                    { index: 1, range: '500-999', buffer: true }
+                ])).to.be.true; // jshint ignore:line
             });
 
             it('appendDataCycles does not mutate the caller batch buffer array', function () {

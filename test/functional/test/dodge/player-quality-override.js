@@ -17,7 +17,7 @@ import {
 /**
  * Every video init request on the wire has to come from an init cycle. More requests
  * than cycles likely means the sequence was served twice, which is what happens when the
- * alternate init append in the R6.1 sandwich leaves the ScheduleController holding the
+ * alternate init append in the REL-6 sandwich leaves the ScheduleController holding the
  * alternate representation and a schedule tick rewinds the init cycles.
  */
 function verifyInitCyclesRequestedOnce(traffic, extendedManifest) {

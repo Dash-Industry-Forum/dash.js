@@ -1,8 +1,13 @@
 import BufferController from '../../../../src/streaming/controllers/BufferController.js';
+import DodgeBufferControllerOverride from '../../../../src/dodge/overrides/DodgeBufferControllerOverride.js';
 import Settings from '../../../../src/core/Settings.js';
+import Debug from '../../../../src/core/Debug.js';
 import EventBus from '../../../../src/core/EventBus.js';
 import Events from '../../../../src/core/events/Events.js';
+import FactoryMaker from '../../../../src/core/FactoryMaker.js';
 import MetricsConstants from '../../../../src/streaming/constants/MetricsConstants.js';
+import { HTTPRequest } from '../../../../src/streaming/vo/metrics/HTTPRequest.js';
+import { createDodgeContext, releaseDodgeContexts } from '../../helpers/DodgeContexts.js';
 
 import StreamControllerMock from '../../mocks/StreamControllerMock.js';
 import PlaybackControllerMock from '../../mocks/PlaybackControllerMock.js';
@@ -15,6 +20,7 @@ import AbrControllerMock from '../../mocks/AbrControllerMock.js';
 import TextControllerMock from '../../mocks/TextControllerMock.js';
 import RepresentationControllerMock from '../../mocks/RepresentationControllerMock.js';
 
+import sinon from 'sinon';
 import { expect } from 'chai';
 
 // ************************************************************************
@@ -24,10 +30,10 @@ import { expect } from 'chai';
 /**
  * The mock buffer is a signed correction: onBufferCycleLoaded adds
  * `segmentDuration - actualDuration` per buffered cycle, which is negative
- * whenever a segment runs longer than the MPD says (R5.6 pins that). The
+ * whenever a segment runs longer than the MPD says (PACE-6 pins that). The
  * correction stays signed so it accumulates across cycles, but the level the
- * player reports is a duration: dash.js already clamps the real part, and every
- * consumer of getBufferLevel() treats it as non-negative.
+ * player reports is a duration: dash.js already clamps the real part, and
+ * every consumer of getBufferLevel() treats it as non-negative.
  */
 describe('Dodge mock buffer reporting', function () {
 
@@ -112,7 +118,7 @@ describe('Dodge mock buffer reporting', function () {
         expect(bufferController.getBufferLevel()).to.equal(0);
     });
 
-    // R5.14: whether the stream stalls is decided from what is buffered ahead of the real playhead.
+    // PLAY-3: whether the stream stalls is decided from what is buffered ahead of the real playhead.
     function bufferStates(run) {
         const states = [];
         const listener = {};
@@ -158,7 +164,7 @@ describe('Dodge mock buffer reporting', function () {
         expect(bufferController.getBufferLevel()).to.be.closeTo(2.1, 1e-9);
     });
 
-    // R5.14: the playhead stalls on what is buffered ahead of the real playhead; ABR's buffer
+    // PLAY-3: the playhead stalls on what is buffered ahead of the real playhead; ABR's buffer
     // state, and the events dash.js's rules read, follow the level _getLevelForBufferState gives.
     function stateEvents(run) {
         const seen = [];
@@ -248,3 +254,269 @@ describe('Dodge mock buffer reporting', function () {
         expect(seen[0]).to.be.at.least(0);
     });
 });
+
+/**
+ * A SourceBuffer whose operations change the buffered ranges as each test
+ * scripts them, one entry per operation, and end with an updateend event as a
+ * browser's do. SourceBufferSink records the buffered time at every updateend,
+ * and BufferController reads a segment's real duration off that record.
+ */
+class ScriptedSourceBuffer {
+    constructor() {
+        this.ranges = [];
+        this.updating = false;
+        this.listeners = {};
+        // What each coming operation adds to the buffered ranges: [start, end], or null for nothing.
+        this.script = [];
+        this.timestampOffset = 0;
+        this.appendWindowStart = 0;
+        this.appendWindowEnd = Infinity;
+    }
+
+    get buffered() {
+        const ranges = this.ranges;
+        return { length: ranges.length, start: (i) => ranges[i][0], end: (i) => ranges[i][1] };
+    }
+
+    addEventListener(name, fn) {
+        (this.listeners[name] = this.listeners[name] || []).push(fn);
+    }
+
+    removeEventListener(name, fn) {
+        this.listeners[name] = (this.listeners[name] || []).filter((f) => f !== fn);
+    }
+
+    appendBuffer() {
+        this.operate();
+    }
+
+    abort() {
+    }
+
+    // Also stands for an operation other than the sink's own appends finishing
+    // while an append waits for it, as when media goes in elsewhere at a seek.
+    operate() {
+        this.updating = true;
+        const step = this.script.shift();
+        setTimeout(() => {
+            if (step) {
+                this.ranges.push(step);
+                this.ranges.sort((x, y) => x[0] - y[0]);
+            }
+            this.updating = false;
+            (this.listeners.updateend || []).forEach((fn) => fn());
+        }, 0);
+    }
+}
+
+function scriptedMediaSource(sourceBuffer) {
+    return {
+        readyState: 'open',
+        duration: 100,
+        sourceBuffers: [sourceBuffer],
+        addSourceBuffer: () => sourceBuffer
+    };
+}
+
+const MEDIA_INFO = { codec: 'video/mp4; codecs="avc1.64001f"', type: 'video', streamInfo: { id: 'stream-1' } };
+
+function makeBufferController(bufferContext) {
+    return BufferController(bufferContext).create({
+        streamInfo: { id: 'stream-1' },
+        type: 'video',
+        dashMetrics: new DashMetricsMock(),
+        errHandler: new ErrorHandlerMock(),
+        streamController: new StreamControllerMock(),
+        mediaController: new MediaControllerMock(),
+        adapter: new AdapterMock(),
+        textController: new TextControllerMock(),
+        abrController: new AbrControllerMock(),
+        representationController: new RepresentationControllerMock(),
+        playbackController: new PlaybackControllerMock(),
+        mediaPlayerModel: new MediaPlayerModelMock(),
+        settings: Settings(bufferContext).getInstance()
+    });
+}
+
+function mediaChunk(index, overrides) {
+    return Object.assign({
+        segmentType: HTTPRequest.MEDIA_SEGMENT_TYPE,
+        endFragment: true,
+        index,
+        start: 2 * index,
+        end: 2 * index + 2,
+        bytes: new ArrayBuffer(16),
+        representation: { id: 'video_1000k', segmentDuration: 2, mediaInfo: { type: 'video' } }
+    }, overrides || {});
+}
+
+/**
+ * The step that measures a released segment's real duration: the first growth of
+ * the buffered time, under twice the nominal duration, from just before the append
+ * was queued to its end. It is what the mock buffer corrects every member's level
+ * by (PACE-6), and runs in BufferController itself, so it is driven here through
+ * the real controller and its real SourceBufferSink.
+ */
+describe('Dodge mock buffer: the real duration of an appended segment', function () {
+    let bufferContext, bufferController, sourceBuffer, cycleLoaded;
+
+    beforeEach(function () {
+        bufferContext = createDodgeContext();
+        bufferController = makeBufferController(bufferContext);
+        sourceBuffer = new ScriptedSourceBuffer();
+        bufferController.initialize(scriptedMediaSource(sourceBuffer));
+        cycleLoaded = sinon.spy();
+        bufferController.onBufferCycleLoaded = cycleLoaded;
+        return bufferController.createBufferSink(MEDIA_INFO);
+    });
+
+    afterEach(function () {
+        bufferController.reset();
+        releaseDodgeContexts();
+    });
+
+    function append(chunk, request) {
+        return bufferController.appendToBuffer(chunk, request);
+    }
+
+    it('hands the buffer controller the growth of the buffered time the append produced', async function () {
+        sourceBuffer.script.push([0, 1.96]);
+        const chunk = mediaChunk(0);
+        await append(chunk, { buffer: true, trail: false });
+
+        expect(cycleLoaded.calledOnce).to.be.true; // jshint ignore:line
+        expect(cycleLoaded.firstCall.args[0].actualDuration).to.be.closeTo(1.96, 1e-9);
+        expect(cycleLoaded.firstCall.args[0].representation).to.equal(chunk.representation);
+    });
+
+    it('a hole the gap controller jumps counts as buffered', async function () {
+        sourceBuffer.script.push([0, 2], [2.1, 4.1]);
+        await append(mediaChunk(0), { buffer: true, trail: false });
+        await append(mediaChunk(1), { buffer: true, trail: false });
+
+        expect(cycleLoaded.secondCall.args[0].actualDuration).to.be.closeTo(2.1, 1e-9);
+    });
+
+    // An operation that finishes while the append waits records a step of its
+    // own. A step of nothing, one that shrinks the buffer, or one of two nominal
+    // durations or more (media appended elsewhere, as at a seek) is not this segment.
+    it('skips a step of two nominal durations or more and takes the first one under it', async function () {
+        sourceBuffer.script.push([10, 15], [15, 16.9]);
+        sourceBuffer.operate();
+        await append(mediaChunk(0), { buffer: true, trail: false });
+
+        expect(cycleLoaded.calledOnce).to.be.true; // jshint ignore:line
+        expect(cycleLoaded.firstCall.args[0].actualDuration).to.be.closeTo(1.9, 1e-9);
+    });
+
+    it('skips a step of nothing and takes the next', async function () {
+        sourceBuffer.script.push(null, [0, 1.9]);
+        sourceBuffer.operate();
+        await append(mediaChunk(0), { buffer: true, trail: false });
+
+        expect(cycleLoaded.calledOnce).to.be.true; // jshint ignore:line
+        expect(cycleLoaded.firstCall.args[0].actualDuration).to.be.closeTo(1.9, 1e-9);
+    });
+
+    it('nothing for a segment that did not grow the buffer', async function () {
+        sourceBuffer.script.push(null);
+        await append(mediaChunk(0), { buffer: true, trail: false });
+
+        expect(cycleLoaded.called).to.be.false; // jshint ignore:line
+    });
+
+    it('nothing for an init segment', async function () {
+        sourceBuffer.script.push([0, 1.9]);
+        await append(mediaChunk(NaN, { segmentType: HTTPRequest.INIT_SEGMENT_TYPE }), { buffer: true, trail: false });
+
+        expect(cycleLoaded.called).to.be.false; // jshint ignore:line
+    });
+
+    // A trailing release's time is the padding cycle's, which onPaddingLoaded credits.
+    it('nothing for a trailing release', async function () {
+        sourceBuffer.script.push([0, 1.9]);
+        await append(mediaChunk(0), { buffer: true, trail: true });
+
+        expect(cycleLoaded.called).to.be.false; // jshint ignore:line
+    });
+
+    // Undefended playback appends with requests that carry no buffer directive.
+    it('nothing for an append whose request carries no buffer directive', async function () {
+        sourceBuffer.script.push([0, 1.9]);
+        await append(mediaChunk(0), { trail: false });
+        sourceBuffer.script.push([1.9, 3.8]);
+        await append(mediaChunk(1));
+
+        expect(cycleLoaded.called).to.be.false; // jshint ignore:line
+    });
+
+    it('nothing for a chunk that does not end its fragment', async function () {
+        sourceBuffer.script.push([0, 1.9]);
+        await append(mediaChunk(0, { endFragment: false }), { buffer: true, trail: false });
+
+        expect(cycleLoaded.called).to.be.false; // jshint ignore:line
+    });
+});
+
+/**
+ * A flush releases several segments at once, and DodgeHandler fires their
+ * events back-to-back. The buffer controller override appends them one at a time
+ * (REL-9), so each append's record starts where the previous one ended and each
+ * segment is corrected by its own duration.
+ */
+describe('Dodge mock buffer: each segment of a flush is measured on its own', function () {
+    let bufferContext, merged, sourceBuffer, cycleLoaded;
+
+    beforeEach(function () {
+        bufferContext = createDodgeContext();
+        Debug(bufferContext).getInstance();
+        bufferContext._dodgeHandler = { getPlayheadClock: () => null, setLastInitializedRepresentation: () => {} };
+        FactoryMaker.extend('BufferController', DodgeBufferControllerOverride, true, bufferContext);
+        merged = BufferController(bufferContext).create({
+            streamInfo: { id: 'stream-1' },
+            type: 'video',
+            dashHandler: {
+                getIsDefended: () => true,
+                getIsTrailing: () => false,
+                hasUnrequestedCycles: () => true
+            },
+            capabilities: { supportsChangeType: () => true },
+            dashMetrics: new DashMetricsMock(),
+            errHandler: new ErrorHandlerMock(),
+            streamController: new StreamControllerMock(),
+            mediaController: new MediaControllerMock(),
+            adapter: new AdapterMock(),
+            textController: new TextControllerMock(),
+            abrController: new AbrControllerMock(),
+            representationController: new RepresentationControllerMock(),
+            playbackController: new PlaybackControllerMock(),
+            mediaPlayerModel: new MediaPlayerModelMock(),
+            settings: Settings(bufferContext).getInstance()
+        });
+        sourceBuffer = new ScriptedSourceBuffer();
+        merged.initialize(scriptedMediaSource(sourceBuffer));
+        cycleLoaded = sinon.spy();
+        merged.onBufferCycleLoaded = cycleLoaded;
+        return merged.createBufferSink(MEDIA_INFO);
+    });
+
+    afterEach(function () {
+        merged.reset();
+        releaseDodgeContexts();
+    });
+
+    it('two segments released together are each measured by their own append', async function () {
+        sourceBuffer.script.push([0, 1.9], [1.9, 4.0], [4.0, 5.8]);
+        const request = { buffer: true, trail: false };
+        merged._onMediaFragmentLoaded({ chunk: mediaChunk(0), request });
+        merged._onMediaFragmentLoaded({ chunk: mediaChunk(1), request });
+        await merged._onMediaFragmentLoaded({ chunk: mediaChunk(2), request });
+
+        const durations = cycleLoaded.getCalls().map((c) => c.args[0].actualDuration);
+        expect(durations.length).to.equal(3);
+        expect(durations[0]).to.be.closeTo(1.9, 1e-9);
+        expect(durations[1]).to.be.closeTo(2.1, 1e-9);
+        expect(durations[2]).to.be.closeTo(1.8, 1e-9);
+    });
+});
+

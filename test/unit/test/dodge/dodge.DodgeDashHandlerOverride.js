@@ -1,5 +1,8 @@
 import DodgeDashHandlerOverride from '../../../../src/dodge/overrides/DodgeDashHandlerOverride.js';
+import DashHandler from '../../../../src/dash/DashHandler.js';
 import DefenseRegistry from '../../../../src/dodge/DefenseRegistry.js';
+import DodgeHandler from '../../../../src/dodge/DodgeHandler.js';
+import DodgeScheduleControllerOverride from '../../../../src/dodge/overrides/DodgeScheduleControllerOverride.js';
 import Debug from '../../../../src/core/Debug.js';
 import EventBus from '../../../../src/core/EventBus.js';
 import Events from '../../../../src/core/events/Events.js';
@@ -131,6 +134,20 @@ describe('DodgeDashHandlerOverride', function () {
         releaseDodgeContexts();
     });
 
+    // FactoryMaker.merge puts an override method on the merged DashHandler only where
+    // DashHandler has a method of that name (an override replaces, it never adds), so a
+    // method the override answers without a stub in src/dash/DashHandler.js is dropped on
+    // a real player while every test of the override alone still passes.
+    it('every method it answers is one DashHandler has, so FactoryMaker merges each', function () {
+        const vanilla = DashHandler(createDodgeContext()).create({
+            eventBus, events: Events, debug: Debug(context).getInstance(), urlUtils: URLUtils(context).getInstance(),
+            type: 'video', streamInfo: { id: 'id' }
+        });
+        const dropped = Object.keys(override).filter((name) => typeof override[name] === 'function' &&
+            typeof vanilla[name] !== 'function');
+        expect(dropped).to.deep.equal([]);
+    });
+
     // The override must read the Settings it is handed rather than resolve one
     // itself. See the settings-source describe below for why.
     function buildOverride(settings) {
@@ -141,7 +158,6 @@ describe('DodgeDashHandlerOverride', function () {
                 eventBus,
                 events: Events,
                 debug: Debug(context).getInstance(),
-                settings: Settings(context).getInstance(),
                 urlUtils: URLUtils(context).getInstance(),
                 segmentsController,
                 baseURLController: objectsHelper.getDummyBaseURLController(),
@@ -165,7 +181,7 @@ describe('DodgeDashHandlerOverride', function () {
     // dodge.* setting a deployer configures came to be ignored here. A unit test
     // cannot reproduce that, because the unit bundle has one FactoryMaker and
     // both lookups return the same object. What it can pin is the mechanism: the
-    // override must honour the Settings it is handed. A foreign instance stands
+    // override must honor the Settings it is handed. A foreign instance stands
     // in for the player's.
     describe('reads the Settings it is given, not one it resolves itself', function () {
         let playerSettings, foreignSettings, foreignOverride;
@@ -182,7 +198,7 @@ describe('DodgeDashHandlerOverride', function () {
             foreignSettings.reset();
         });
 
-        it('honours strictMode from the given Settings', function () {
+        it('honors strictMode from the given Settings', function () {
             playerSettings.update({ dodge: { strictMode: 'representation' } });
             foreignSettings.update({ dodge: { strictMode: false } });
             defenseController.addExtendedManifest(makeManifest());
@@ -197,7 +213,7 @@ describe('DodgeDashHandlerOverride', function () {
             expect(result).to.deep.equal({ parentInit: true });
         });
 
-        it('honours queryParam from the given Settings', function () {
+        it('honors queryParam from the given Settings', function () {
             playerSettings.update({ dodge: { queryParam: 'padding' } });
             foreignSettings.update({ dodge: { queryParam: 'zzprobe' } });
             defenseController.addExtendedManifest(makeManifest());
@@ -2198,7 +2214,7 @@ describe('DodgeDashHandlerOverride', function () {
             expect(next.representation.id).to.equal('rep_high');
         });
 
-        it('resumes at the start of the burst releasing that segment index, decoys included', function () {
+        it('resumes at the start of the burst releasing that segment index, padding cycles included', function () {
             addTwoRepresentations([
                 { index: 0, buffer: true },
                 { index: 1, padding: true },
@@ -2260,6 +2276,20 @@ describe('DodgeDashHandlerOverride', function () {
             }
         }
 
+        // The switch guard prices a switch from what it would resume for (SW-8): one made before
+        // the cursor has passed the release of the last resume's floor resumes for that floor.
+        it('getSwitchFloor is the floor the last resume was made for, until a seek', function () {
+            addLookahead();
+            const repLow = representationFor('rep_low');
+            playLowCycles(repLow, 4);
+            expect(override.getSwitchFloor()).to.equal(-Infinity);
+            const repHigh = representationFor('rep_high');
+            override.updateDefendedStreamInfo(repHigh);
+            expect(override.getSwitchFloor()).to.equal(1);
+            eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { seekTime: 0 });
+            expect(override.getSwitchFloor()).to.equal(-Infinity);
+        });
+
         it('resumes a carry-forward plan at the start of the group holding the earliest piece it needs, older segments as padding', function () {
             addLookahead();
             const repLow = representationFor('rep_low');
@@ -2280,7 +2310,7 @@ describe('DodgeDashHandlerOverride', function () {
                 [[0, true], [1, false], [0, true], [2, false], [1, false], [3, false], [2, false], [3, false]]);
         });
 
-        it('fetches an older segment\'s cycles as padding, its handover included', function () {
+        it('fetches an older segment\'s cycles as padding, its buffer directive included', function () {
             // A window of two whose buffer directives is on a piece of segment 0. A seek
             // to segment 1 starts the window over and fetches segment 0 as padding.
             addLookahead([
@@ -2306,7 +2336,7 @@ describe('DodgeDashHandlerOverride', function () {
             ]);
         });
 
-        it('marks the cycles of a segment the player already has as demoted, and the one that completes it (R2.16)', function () {
+        it('marks the cycles of a segment the player already has as demoted, and the one that completes it (SW-7)', function () {
             addLookahead([
                 { index: 1 }, { index: 0 }, { index: 0, full: true, buffer: [0, 1] },
                 { index: 2, buffer: [2] }
@@ -2342,7 +2372,7 @@ describe('DodgeDashHandlerOverride', function () {
         });
 
         // Two members of an anonymity set: the same request sizes in the same
-        // order and the same buffer directives, with real and decoy requests in
+        // order and the same buffer directives, with real and padding requests in
         // different places within each group.
         const MEMBER_A = [
             { index: 0 }, { index: 0 }, { index: 0, buffer: [0] },
@@ -2472,6 +2502,231 @@ describe('DodgeDashHandlerOverride', function () {
             }
         });
 
+        // ABR switches at a buffer directive's response (SW-2), so the cursor stands past
+        // that cycle: the trailing member must count bursts from where the longer one
+        // finds its segment, with or without declared prefetching.
+        it('two members of a set send the same requests after a switch in one member\'s trailing padding, the response at the cursor in', function () {
+            for (const prefetchBursts of [undefined, 1, 2]) {
+                for (const n of [4, 5, 6, 7]) {
+                    const sent = [];
+                    for (const member of [LONG, SHORT]) {
+                        defenseController.reset();
+                        defenseController.addExtendedManifest({
+                            start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
+                            streams: ['rep_low', 'rep_high'].map(label => ({ label, init: [{ buffer: true }], data: member, prefetchBursts }))
+                        });
+                        override.reset();
+                        context._dodgeHandler = { getLastCompletedCycle: () => n - 1 };
+                        playLowCycles(representationFor('rep_low'), n);
+                        const repHigh = representationFor('rep_high');
+                        override.updateDefendedStreamInfo(repHigh);
+                        const got = [];
+                        for (let r = override.getNextSegmentRequest({}, repHigh); r;
+                            r = override.getNextSegmentRequest({}, repHigh)) {
+                            got.push([r.cyclePosition, JSON.stringify(r.buffer)]);
+                        }
+                        sent.push(got);
+                    }
+                    context._dodgeHandler = undefined;
+                    expect(sent[0], 'prefetch ' + prefetchBursts + ', switch after ' + n + ' cycles').to.deep.equal(sent[1]);
+                }
+            }
+        });
+
+        // After a switch in its trailing padding a member requests no real cycle again, so the
+        // segment it last requested is all it has to report the end of its stream by.
+        it('a member that switches in its trailing padding reports its last segment requested at the end of the plan', function () {
+            for (const member of [LONG, SHORT]) {
+                defenseController.reset();
+                defenseController.addExtendedManifest({
+                    start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
+                    streams: ['rep_low', 'rep_high'].map(label => ({ label, init: [{ buffer: true }], data: member }))
+                });
+                override.reset();
+                playLowCycles(representationFor('rep_low'), 6);
+                const repHigh = representationFor('rep_high');
+                override.updateDefendedStreamInfo(repHigh);
+                for (let r = override.getNextSegmentRequest({}, repHigh), n = 0; r && n < 20;
+                    r = override.getNextSegmentRequest({}, repHigh), n++) {
+                    // drained
+                }
+                expect(override.isLastSegmentRequested(repHigh, NaN), member === SHORT ? 'short' : 'long').to.be.true; // jshint ignore:line
+            }
+        });
+
+        // A trailing buffer directive adds a nominal segment to the mock buffer once for the trailing
+        // index it releases (END-7). A switch can resume bursts back and request it again,
+        // as a longer member's refetch requests segments it has buffered, so each request
+        // names its index and the buffer controller credits each index once.
+        it('a trailing buffer directive names the trailing index it releases, requested again after a switch as before it', function () {
+            defenseController.addExtendedManifest({
+                start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
+                streams: ['rep_low', 'rep_high'].map(label => ({ label, init: [{ buffer: true }], data: SHORT, prefetchBursts: 1 }))
+            });
+            context._dodgeHandler = { getLastCompletedCycle: () => 5 };
+            const repLow = representationFor('rep_low');
+            override.updateDefendedStreamInfo(repLow);
+            override.getInitRequest({}, repLow);
+            const before = [];
+            for (let i = 0; i < 6; i++) {
+                const r = override.getNextSegmentRequest({}, repLow);
+                before.push([r.cyclePosition, r.trailingIndex]);
+            }
+            const repHigh = representationFor('rep_high');
+            override.updateDefendedStreamInfo(repHigh);
+            const after = [];
+            for (let r = override.getNextSegmentRequest({}, repHigh), n = 0; r && n < 20;
+                r = override.getNextSegmentRequest({}, repHigh), n++) {
+                after.push([r.cyclePosition, r.trailingIndex]);
+            }
+            context._dodgeHandler = undefined;
+            expect(before).to.deep.equal([[0, -1], [1, -1], [2, -1], [3, -1], [4, -1], [5, 2]]);
+            expect(after).to.deep.equal([[4, -1], [5, 2], [6, -1], [7, 3]]);
+        });
+
+        // A switch in trailing padding can resume far enough back to refetch content cycles,
+        // which every segment's earlier release makes padding (demoted). The member is still
+        // past its content: what it has buffered and credited stands, so the trailing phase
+        // goes on through the refetch rather than starting over, and the content cycles'
+        // buffer directives release nothing.
+        it('a switch in trailing padding whose refetch reaches back into content stays in the trailing phase', function () {
+            const seen = {};
+            for (const member of [LONG, SHORT]) {
+                defenseController.reset();
+                defenseController.addExtendedManifest({
+                    start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
+                    streams: ['rep_low', 'rep_high'].map(label => ({ label, init: [{ buffer: true }], data: member, prefetchBursts: 2 }))
+                });
+                override.reset();
+                context._dodgeHandler = { getLastCompletedCycle: () => 6 };
+                playLowCycles(representationFor('rep_low'), 7);
+                const repHigh = representationFor('rep_high');
+                override.updateDefendedStreamInfo(repHigh);
+                const trailing = [override.getIsTrailing()];
+                const got = [];
+                for (let r = override.getNextSegmentRequest({}, repHigh), n = 0; r && n < 20;
+                    r = override.getNextSegmentRequest({}, repHigh), n++) {
+                    got.push([r.cyclePosition, r.padding, r.trail, r.trailingIndex]);
+                    trailing.push(override.getIsTrailing());
+                }
+                seen[member === SHORT ? 'short' : 'long'] = { got, trailing };
+                context._dodgeHandler = undefined;
+            }
+            expect(seen.short.got.map(r => r[0])).to.deep.equal(seen.long.got.map(r => r[0]));
+            expect(seen.short.got).to.deep.equal([
+                [2, true, true, -1], [3, true, true, -1], [4, true, true, -1],
+                [5, true, true, 2], [6, true, true, -1], [7, true, true, 3]
+            ]);
+            expect(seen.short.trailing).to.deep.equal([true, true, true, true, true, true, false]);
+        });
+
+        // dash.js's fast switch resumes through getSegmentRequestForTime at a time a little
+        // ahead of the playhead, in content for a member whose playhead is still there.
+        it('a fast switch in trailing padding resumes where the switch did, as a longer member\'s', function () {
+            segmentsController.getSegmentByTime.callsFake((r, time) => makeSegment(r, Math.floor(time / 4)));
+            const sent = [];
+            for (const member of [LONG, SHORT]) {
+                defenseController.reset();
+                defenseController.addExtendedManifest({
+                    start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
+                    streams: ['rep_low', 'rep_high'].map(label => ({ label, init: [{ buffer: true }], data: member, prefetchBursts: 1 }))
+                });
+                override.reset();
+                context._dodgeHandler = { getLastCompletedCycle: () => 5 };
+                playLowCycles(representationFor('rep_low'), 6);
+                const repHigh = representationFor('rep_high');
+                override.updateDefendedStreamInfo(repHigh);
+                const got = [];
+                for (let r = override.getSegmentRequestForTime({}, repHigh, 4), n = 0; r && n < 20;
+                    r = override.getNextSegmentRequest({}, repHigh), n++) {
+                    got.push(r.cyclePosition);
+                }
+                sent.push(got);
+                context._dodgeHandler = undefined;
+            }
+            expect(sent[1]).to.deep.equal(sent[0]);
+            expect(sent[1]).to.deep.equal([4, 5, 6, 7]);
+        });
+
+        // A plan with quality overrides: a switched cycle group is one request at a lower
+        // representation and padding at the stream's own, and the shorter member's trailing
+        // padding carries padding at the same representations where the longer member has
+        // its switched group. A switch in that padding must resume both alike, overrides
+        // included, whatever the prefetching.
+        it('two members of a set with quality overrides send the same requests after a switch in one member\'s trailing padding', function () {
+            const LONG_SELECT = [
+                { index: 0 }, { index: 0, buffer: true },
+                { index: 1, quality: 'rep_low' }, { index: 0, padding: true, buffer: [1] },
+                { index: 2 }, { index: 2, buffer: true },
+                { index: 3, quality: 'rep_low' }, { index: 2, padding: true, buffer: true }
+            ];
+            const SHORT_SELECT = [
+                { index: 0 }, { index: 0, buffer: true },
+                { index: 1, quality: 'rep_low' }, { index: 0, padding: true, buffer: [1] },
+                { index: 1, padding: true }, { index: 1, padding: true, buffer: true },
+                { index: 1, padding: true, quality: 'rep_low' }, { index: 1, padding: true, buffer: true }
+            ];
+            for (const prefetchBursts of [undefined, 1, 2]) {
+                for (const n of [4, 5, 6, 7]) {
+                    const sent = [];
+                    for (const member of [LONG_SELECT, SHORT_SELECT]) {
+                        defenseController.reset();
+                        defenseController.addExtendedManifest({
+                            start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
+                            streams: ['rep_low', 'rep_high'].map(label => ({
+                                label, init: [{ buffer: true }], data: member, prefetchBursts
+                            }))
+                        });
+                        override.reset();
+                        const repLow = representationFor('rep_low');
+                        const repHigh = representationFor('rep_high');
+                        adapter.getVoRepresentations.returns([repLow, repHigh]);
+                        context._dodgeHandler = { getLastCompletedCycle: () => n - 1 };
+                        playLowCycles(repLow, n);
+                        override.updateDefendedStreamInfo(repHigh);
+                        const got = [];
+                        for (let r = override.getNextSegmentRequest({}, repHigh), k = 0; r && k < 20;
+                            r = override.getNextSegmentRequest({}, repHigh), k++) {
+                            got.push([r.cyclePosition, JSON.stringify(r.buffer), r.representation.id]);
+                        }
+                        sent.push(got);
+                    }
+                    context._dodgeHandler = undefined;
+                    const label = 'prefetch ' + prefetchBursts + ', switch after ' + n + ' cycles';
+                    expect(sent[1], label).to.deep.equal(sent[0]);
+                    expect(sent[1].length, label).to.be.above(0);
+                    expect(sent[1].filter(r => r[0] === 6).map(r => r[2]), label).to.deep.equal(['rep_low']);
+                }
+            }
+        });
+
+        // A seek back into content ends the trailing phase: from there, the plan's content is
+        // requested anew, and its trailing buffer directives come again with their indices.
+        it('a seek back into content ends the trailing phase, and the trailing buffer directives come again', function () {
+            defenseController.addExtendedManifest({
+                start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
+                streams: ['rep_low'].map(label => ({ label, init: [{ buffer: true }], data: SHORT }))
+            });
+            const repLow = representationFor('rep_low');
+            override.updateDefendedStreamInfo(repLow);
+            override.getInitRequest({}, repLow);
+            for (let i = 0; i < 6; i++) {
+                override.getNextSegmentRequest({}, repLow);
+            }
+            expect(override.getIsTrailing()).to.be.true; // jshint ignore:line
+            eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { seekTime: 0 });
+            segmentsController.getSegmentByTime.callsFake((r, time) => makeSegment(r, Math.floor(time / 4)));
+            const got = [];
+            for (let r = override.getSegmentRequestForTime({}, repLow, 0), n = 0; r && n < 20;
+                r = override.getNextSegmentRequest({}, repLow), n++) {
+                got.push([r.cyclePosition, r.trail, r.trailingIndex, override.getIsTrailing()]);
+            }
+            expect(got).to.deep.equal([
+                [0, false, -1, false], [1, false, -1, false], [2, false, -1, false], [3, false, -1, true],
+                [4, true, -1, true], [5, true, 2, true], [6, true, -1, true], [7, true, 3, false]
+            ]);
+        });
+
         const CARRY_A = [
             { index: 0 }, { index: 1 }, { index: 0, buffer: [0] },
             { index: 5, padding: true }, { index: 2 }, { index: 1, buffer: [1] },
@@ -2526,7 +2781,9 @@ describe('DodgeDashHandlerOverride', function () {
                 const [a, b] = carryMembersAfter(switchAfter(n), 1);
                 expect(a, 'switch after ' + n + ' cycles').to.deep.equal(b);
             }
-            // Undeclared, the walk back tells them apart: what the field is for.
+            // Undeclared, the walk back tells them apart: what the field is for. Kept as
+            // the comparison's positive control, which shows it sees a difference of this
+            // kind; a default that made such members agree would fail it, and should.
             const [a, b] = carryMembersAfter(seek(8), undefined);
             expect(a).to.not.deep.equal(b);
         });
@@ -2564,7 +2821,7 @@ describe('DodgeDashHandlerOverride', function () {
         it('a switch with the cursor on an answered buffer directive resumes at the next window', function () {
             addWindows();
             context._dodgeHandler = { getLastCompletedCycle: sinon.stub().returns(3) };
-            playLowCycles(representationFor('rep_low'), 4); // cursor on window 0's handover
+            playLowCycles(representationFor('rep_low'), 4); // cursor on window 0's buffer directive
             const repHigh = representationFor('rep_high');
             override.updateDefendedStreamInfo(repHigh);
             override.getInitRequest({}, repHigh);
@@ -2582,7 +2839,7 @@ describe('DodgeDashHandlerOverride', function () {
             expect([0, 1].map(() => override.getNextSegmentRequest({}, repLow).cyclePosition)).to.deep.equal([0, 1]);
         });
 
-        it('after a seek, a request for a segment already handed over is fetched again from its window', function () {
+        it('after a seek, a request for a segment already released is fetched again from its window', function () {
             addWindows();
             playLowCycles(representationFor('rep_low'), 6);
             const repHigh = representationFor('rep_high');
@@ -2624,7 +2881,7 @@ describe('DodgeDashHandlerOverride', function () {
                 defenseController.reset();
                 override.reset();
                 addThreeRungs();
-                playLowCycles(representationFor('rep_low'), 7); // segments 0 to 2 handed over, 3 under way
+                playLowCycles(representationFor('rep_low'), 7); // segments 0 to 2 released, 3 under way
                 const repMid = representationFor('rep_mid');
                 override.updateDefendedStreamInfo(repMid);
                 override.getInitRequest({}, repMid);
@@ -3427,6 +3684,42 @@ describe('DodgeDashHandlerOverride', function () {
             expect(recordStall.calledOnce, 'Expected the stream to be recorded as stalled').to.be.true; // jshint ignore:line
             expect(recordStall.firstCall.args[0]).to.equal('stream-1');
             expect(recordStall.firstCall.args[1]).to.equal('video');
+        });
+
+        // The same through the DodgeHandler the player registers: the stall is
+        // recorded where the schedule override reads it, so nothing of this stream
+        // is scheduled again (STALL-5), and the other media types run on.
+        it('an index that does not resolve stalls the stream for good, through the player\'s DodgeHandler', function () {
+            const handler = DodgeHandler(context).create({
+                eventBus,
+                events: Events,
+                settings: Settings(context).getInstance(),
+                streamController: null,
+                mediaPlayer: { extend: () => {} }
+            });
+            context._dodgeHandler = handler;
+            try {
+                defenseController.addExtendedManifest(makeTimelineManifest([
+                    { index: 99, buffer: true },
+                ]));
+                timelineOverride.updateDefendedStreamInfo(timelineRep);
+
+                expect(timelineOverride.getNextSegmentRequest({}, timelineRep)).to.be.null; // jshint ignore:line
+                expect(handler.isStalled('stream-1', 'video')).to.be.true; // jshint ignore:line
+                expect(handler.isStalled('stream-1', 'audio')).to.be.false; // jshint ignore:line
+
+                const schedule = DodgeScheduleControllerOverride.call(
+                    {
+                        context,
+                        parent: { _shouldClearScheduleTimer: () => false, startScheduleTimer: () => {} },
+                        factory: {}
+                    },
+                    { streamInfo: { id: 'stream-1' }, type: 'video', settings: Settings(context).getInstance() }
+                );
+                expect(schedule._shouldClearScheduleTimer()).to.be.true; // jshint ignore:line
+            } finally {
+                handler.reset();
+            }
         });
 
     });

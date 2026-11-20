@@ -1,6 +1,16 @@
 import DodgeScheduleControllerOverride from '../../../../src/dodge/overrides/DodgeScheduleControllerOverride.js';
+import ScheduleController from '../../../../src/streaming/controllers/ScheduleController.js';
 import Debug from '../../../../src/core/Debug.js';
+import EventBus from '../../../../src/core/EventBus.js';
+import Events from '../../../../src/core/events/Events.js';
+import MediaPlayerEvents from '../../../../src/streaming/MediaPlayerEvents.js';
+import FactoryMaker from '../../../../src/core/FactoryMaker.js';
+import Settings from '../../../../src/core/Settings.js';
 import { createDodgeContext, releaseDodgeContexts } from '../../helpers/DodgeContexts.js';
+import DashMetricsMock from '../../mocks/DashMetricsMock.js';
+import MediaPlayerModelMock from '../../mocks/MediaPlayerModelMock.js';
+import TextControllerMock from '../../mocks/TextControllerMock.js';
+import PlaybackControllerMock from '../../mocks/PlaybackControllerMock.js';
 
 import sinon from 'sinon';
 import { expect } from 'chai';
@@ -15,7 +25,7 @@ describe('DodgeScheduleControllerOverride', function () {
         releaseDodgeContexts();
     });
 
-    function makeOverride({ parentResult, isTrailing, hasDashHandler = true, isDefended = false, scheduleWaitBase = 100, scheduleWaitRandom = 50, isStalled = null, mediaSourceState = 'open', attached = true }) {
+    function makeOverride({ parentResult, isTrailing, hasDashHandler = true, isDefended = false, scheduleWaitBase = 100, scheduleWaitRandom = 50, isStalled = null, mediaSourceState = 'open', attached = true, responseTimeInMs = null }) {
         const parentShouldClearStub = sinon.stub().returns(parentResult);
         const parentStartScheduleTimerStub = sinon.stub();
         const getIsTrailingStub = sinon.stub().returns(isTrailing);
@@ -45,8 +55,14 @@ describe('DodgeScheduleControllerOverride', function () {
         // registered on the context, the same way the GapController override
         // reaches it. A null one stands for the module not being registered.
         const isStalledStub = sinon.stub().returns(!!isStalled);
-        if (isStalled !== null) {
+        const clearResponseTimeStub = sinon.stub();
+        if (isStalled !== null || responseTimeInMs !== null) {
             context._dodgeHandler = { isStalled: isStalledStub };
+        }
+        // When the last response of the stream's media type arrived, as DodgeHandler records it.
+        if (responseTimeInMs !== null) {
+            context._dodgeHandler.getResponseTimeInMs = sinon.stub().returns(responseTimeInMs);
+            context._dodgeHandler.clearResponseTime = clearResponseTimeStub;
         }
 
         // The buffer controller's sink holds a SourceBuffer, which its MediaSource lists while the buffer is
@@ -67,7 +83,7 @@ describe('DodgeScheduleControllerOverride', function () {
 
         return {
             override, parentShouldClearStub, parentStartScheduleTimerStub, getIsTrailingStub, getIsDefendedStub,
-            isStalledStub, updateBufferLevelStub, loggerSpy
+            isStalledStub, updateBufferLevelStub, loggerSpy, clearResponseTimeStub
         };
     }
 
@@ -84,7 +100,7 @@ describe('DodgeScheduleControllerOverride', function () {
         });
 
         it('parent returns true (clear timer), not trailing: returns true (clears normally)', function () {
-            const { override } = makeOverride({ parentResult: true, isTrailing: false });
+            const { override } = makeOverride({ parentResult: true, isTrailing: false, isStalled: false });
             expect(override._shouldClearScheduleTimer()).to.be.true; // jshint ignore:line
         });
 
@@ -127,6 +143,57 @@ describe('DodgeScheduleControllerOverride', function () {
         });
     });
 
+    // The wait runs from the response, not from when its segments finish appending, which takes each member of a
+    // set its own time.
+    describe('the wait after a response', function () {
+        let clock;
+
+        beforeEach(function () {
+            clock = sinon.useFakeTimers({ now: 100000, toFake: ['Date'] });
+        });
+
+        afterEach(function () {
+            clock.restore();
+        });
+
+        function delayAfter(msSinceResponse, value = 0) {
+            const made = makeOverride({
+                parentResult: false, isTrailing: false, isDefended: true, scheduleWaitBase: 100, scheduleWaitRandom: 0,
+                responseTimeInMs: msSinceResponse === null ? NaN : Date.now() - msSinceResponse
+            });
+            made.override.startScheduleTimer(value);
+            return made.parentStartScheduleTimerStub.firstCall.args[0];
+        }
+
+        it('a restart as the response arrives waits the whole draw', function () {
+            expect(delayAfter(0)).to.equal(100);
+        });
+
+        it('a restart after an append waits what is left of the draw', function () {
+            expect(delayAfter(30)).to.equal(70);
+        });
+
+        it('a restart as long after the response as the draw goes at once', function () {
+            expect(delayAfter(150)).to.equal(0);
+        });
+
+        it('a restart with no response pending waits the whole draw', function () {
+            expect(delayAfter(null)).to.equal(100);
+        });
+
+        it('a longer delay asked for still wins', function () {
+            expect(delayAfter(30, 500)).to.equal(500);
+        });
+
+        it('a tick ends the wait after the response, for its own stream and type', function () {
+            const { override, clearResponseTimeStub } = makeOverride({
+                parentResult: false, isTrailing: false, isDefended: true, responseTimeInMs: Date.now()
+            });
+            override._shouldClearScheduleTimer();
+            expect(clearResponseTimeStub.calledOnceWith('stream-1', 'text')).to.be.true; // jshint ignore:line
+        });
+    });
+
     describe('startScheduleTimer', function () {
 
         it('not defended: passes value through to parent unchanged', function () {
@@ -159,15 +226,35 @@ describe('DodgeScheduleControllerOverride', function () {
             expect(parentStartScheduleTimerStub.firstCall.args[0]).to.equal(500);
         });
 
-        it('defended with value between base and max: keeps the original value', function () {
+        // A value inside the range is a floor, not a replacement for the draw:
+        // the timer waits for the larger of the two.
+        it('defended with value between base and max: keeps the value when the draw is smaller', function () {
             const { override, parentStartScheduleTimerStub } = makeOverride({
                 parentResult: false, isTrailing: false, isDefended: true,
                 scheduleWaitBase: 100, scheduleWaitRandom: 50
             });
-            override.startScheduleTimer(120);
+            const randomStub = sinon.stub(Math, 'random').returns(0);
+            try {
+                override.startScheduleTimer(120);
+            } finally {
+                randomStub.restore();
+            }
             expect(parentStartScheduleTimerStub.calledOnce).to.be.true; // jshint ignore:line
-            const delay = parentStartScheduleTimerStub.firstCall.args[0];
-            expect(delay).to.be.at.least(120);
+            expect(parentStartScheduleTimerStub.firstCall.args[0]).to.equal(120);
+        });
+
+        it('defended with value between base and max: takes the draw when it is larger', function () {
+            const { override, parentStartScheduleTimerStub } = makeOverride({
+                parentResult: false, isTrailing: false, isDefended: true,
+                scheduleWaitBase: 100, scheduleWaitRandom: 50
+            });
+            const randomStub = sinon.stub(Math, 'random').returns(1);
+            try {
+                override.startScheduleTimer(120);
+            } finally {
+                randomStub.restore();
+            }
+            expect(parentStartScheduleTimerStub.firstCall.args[0]).to.equal(150);
         });
 
         it('defended with scheduleWaitRandom = 0: delay is exactly scheduleWaitBase', function () {
@@ -336,6 +423,152 @@ describe('DodgeScheduleControllerOverride', function () {
                 makeOverride({ parentResult: true, isTrailing: true, isDefended: true, isStalled: true });
             expect(override._shouldClearScheduleTimer()).to.be.true; // jshint ignore:line
             expect(updateBufferLevelStub.called).to.be.false; // jshint ignore:line
+        });
+    });
+
+    // What each path costs in wall time, measured at the event that asks for the
+    // next segment, with the override merged into dash.js's ScheduleController as
+    // registerExtensions() merges it. The tests above check what the override
+    // hands its parent; these check what the request waits for.
+    describe('merged into the real ScheduleController', function () {
+        const REPRESENTATION = { id: 'video_1000k', segmentDuration: 2, mediaInfo: { streamInfo: {} } };
+        let ctx, timers, randomStub, scheduleController, settings, bufferLevel, isDefended, needed, listener;
+        const onNeeded = () => needed.push(Date.now());
+
+        function create() {
+            ctx = createDodgeContext();
+            FactoryMaker.extend('ScheduleController', DodgeScheduleControllerOverride, true, ctx);
+            settings = Settings(ctx).getInstance();
+            settings.update({ dodge: { scheduleWaitBase: 100, scheduleWaitRandom: 50 } });
+
+            const mediaPlayerModel = new MediaPlayerModelMock();
+            mediaPlayerModel.getScheduleTimeout = () => settings.get().streaming.scheduling.defaultTimeout;
+            mediaPlayerModel.getBufferTimeDefaultUnadjusted = () => 12;
+            const dashMetrics = new DashMetricsMock();
+            dashMetrics.getCurrentBufferLevel = () => bufferLevel;
+            const sourceBuffer = {};
+            const bufferController = {
+                getIsBufferingCompleted: () => false,
+                updateBufferLevel: sinon.stub(),
+                getMediaSource: () => ({ readyState: 'open', sourceBuffers: [sourceBuffer] }),
+                getBuffer: () => ({ getBuffer: () => sourceBuffer })
+            };
+
+            scheduleController = ScheduleController(ctx).create({
+                streamInfo: { id: 'stream_0' },
+                type: 'video',
+                dashHandler: {
+                    getRemainingInitCycles: () => 0,
+                    restartInitCycles: () => 0,
+                    getIsDefended: () => isDefended,
+                    getIsTrailing: () => false
+                },
+                dashMetrics,
+                mediaPlayerModel,
+                textController: new TextControllerMock(),
+                playbackController: new PlaybackControllerMock(),
+                representationController: { getCurrentRepresentation: () => REPRESENTATION },
+                abrController: {
+                    handlePendingManualQualitySwitch: () => false,
+                    checkPlaybackQuality: () => false,
+                    isPlayingAtTopQuality: () => false
+                },
+                bufferController,
+                fragmentModel: { getRequests: () => [] },
+                settings
+            });
+            scheduleController.initialize(true);
+            // Steady state: the init segment is in, so the media path decides on the level.
+            scheduleController.setLastInitializedRepresentationId(REPRESENTATION.id);
+
+            listener = {};
+            EventBus(ctx).getInstance().on(Events.MEDIA_FRAGMENT_NEEDED, onNeeded, listener);
+        }
+
+        beforeEach(function () {
+            timers = sinon.useFakeTimers();
+            // Every draw lands 20 ms into the 50 ms range.
+            randomStub = sinon.stub(Math, 'random').returns(0.4);
+            bufferLevel = 0;
+            isDefended = true;
+            needed = [];
+            create();
+        });
+
+        afterEach(function () {
+            EventBus(ctx).getInstance().off(Events.MEDIA_FRAGMENT_NEEDED, onNeeded, listener);
+            scheduleController.reset();
+            randomStub.restore();
+            timers.restore();
+            releaseDodgeContexts();
+        });
+
+        // Appends (through StreamProcessor), partial segments, and padding (through
+        // DodgeHandler) all restart the timer with startScheduleTimer(0).
+        it('a restart from outside waits the drawn delay before the next segment is asked for', function () {
+            scheduleController.startScheduleTimer(0);
+            timers.tick(119);
+            expect(needed).to.deep.equal([]);
+            timers.tick(1);
+            expect(needed).to.deep.equal([120]);
+        });
+
+        it('every restart from outside draws its own delay', function () {
+            randomStub.returns(1);
+            scheduleController.startScheduleTimer(0);
+            timers.tick(150);
+            randomStub.returns(0);
+            scheduleController.startScheduleTimer(0);
+            timers.tick(100);
+            expect(needed).to.deep.equal([150, 250]);
+        });
+
+        it('an undefended stream asks at once', function () {
+            isDefended = false;
+            scheduleController.startScheduleTimer(0);
+            timers.tick(0);
+            expect(needed).to.deep.equal([0]);
+        });
+
+        // Open (PACE-2): ScheduleController restarts its own timer through a closure
+        // when a tick finds the buffer full, so the poll never reaches the override and
+        // waits scheduleTimeout exactly. That is the same in every member and longer
+        // than any drawn wait under the default settings. Pinned as it is, so a
+        // change would be visible here.
+        it('a tick that finds the buffer full polls again after scheduleTimeout, without a drawn delay', function () {
+            bufferLevel = 30;
+            scheduleController.startScheduleTimer(0);
+            timers.tick(120);
+            expect(needed).to.deep.equal([]);
+            bufferLevel = 0;
+            timers.tick(499);
+            expect(needed).to.deep.equal([]);
+            timers.tick(1);
+            expect(needed).to.deep.equal([620]);
+        });
+
+        it('the poll keeps its period while the buffer stays full', function () {
+            bufferLevel = 30;
+            scheduleController.startScheduleTimer(0);
+            timers.tick(120 + 3 * 500);
+            bufferLevel = 0;
+            timers.tick(500);
+            expect(needed).to.deep.equal([120 + 4 * 500]);
+        });
+
+        // Also the closure path, and only when scheduleWhilePaused is off (it is on
+        // by default): playback starting asks at once, in every member alike.
+        it('PLAYBACK_STARTED with scheduleWhilePaused off asks at once, without a drawn delay', function () {
+            settings.update({ streaming: { scheduling: { scheduleWhilePaused: false } } });
+            EventBus(ctx).getInstance().trigger(MediaPlayerEvents.PLAYBACK_STARTED, { startTime: 0 });
+            timers.tick(0);
+            expect(needed).to.deep.equal([0]);
+        });
+
+        it('PLAYBACK_STARTED with scheduleWhilePaused on, the default, schedules nothing', function () {
+            EventBus(ctx).getInstance().trigger(MediaPlayerEvents.PLAYBACK_STARTED, { startTime: 0 });
+            timers.tick(1000);
+            expect(needed).to.deep.equal([]);
         });
     });
 

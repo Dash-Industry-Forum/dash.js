@@ -120,7 +120,7 @@ describe('Dodge hole closer', function () {
             expect(closeHoleBefore(bytes, opts(1.8))).to.be.null; // jshint ignore:line
         });
 
-        it('reads a segment handed over as a view into a larger buffer', function () {
+        it('reads a segment passed as a view into a larger buffer', function () {
             const bytes = segment({ tfdt: 30750, durations: [512, 512] });
             const larger = new Uint8Array(bytes.length + 16);
             larger.set(bytes, 8);

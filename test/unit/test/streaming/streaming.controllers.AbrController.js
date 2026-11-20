@@ -496,6 +496,31 @@ describe('AbrController', function () {
             expect(spy.called).to.be.false; // jshint ignore:line
         });
 
+        // The guard prices a switch against the level the scheduler reads, which for a
+        // defended stream is measured against the playhead clock and so is the same in
+        // every member of a set, and against what ABR reads of the network.
+        it('hands the guard the buffer level the scheduler reads, and ABR\'s throughput and latency', function () {
+            const seen = [];
+            context._dodgeHandler = { shouldHoldSwitch: (streamId, type, from, to, abrInputs) => {
+                seen.push(abrInputs);
+                return false;
+            } };
+            const level = dashMetricsMock.getCurrentBufferLevel;
+            const throughput = throughputControllerMock.getSafeAverageThroughput;
+            const latency = throughputControllerMock.getAverageLatency;
+            dashMetricsMock.getCurrentBufferLevel = (type) => type === Constants.VIDEO ? 7.25 : NaN;
+            throughputControllerMock.getSafeAverageThroughput = (type) => type === Constants.VIDEO ? 9000 : NaN;
+            throughputControllerMock.getAverageLatency = (type) => type === Constants.VIDEO ? 12 : NaN;
+            try {
+                abrCtrl.checkPlaybackQuality(Constants.VIDEO, streamId());
+            } finally {
+                dashMetricsMock.getCurrentBufferLevel = level;
+                throughputControllerMock.getSafeAverageThroughput = throughput;
+                throughputControllerMock.getAverageLatency = latency;
+            }
+            expect(seen).to.deep.equal([{ bufferLevel: 7.25, throughputInKbit: 9000, latencyInMs: 12 }]);
+        });
+
         it('switches as the rules say without Dodge', function () {
             delete context._dodgeHandler;
             expect(abrCtrl.checkPlaybackQuality(Constants.VIDEO, streamId())).to.be.true; // jshint ignore:line

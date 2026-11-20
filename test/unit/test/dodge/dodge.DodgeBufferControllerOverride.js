@@ -24,9 +24,9 @@ import RepresentationControllerMock from '../../mocks/RepresentationControllerMo
 import sinon from 'sinon';
 import { expect } from 'chai';
 
-// ************************************************************************
+// ****************************************************************************
 // TESTS
-// ************************************************************************
+// ****************************************************************************
 
 describe('DodgeBufferControllerOverride', function () {
     let context, override, mockParent, dashHandler, playbackController, capabilities, dodgeHandler, clock;
@@ -164,13 +164,27 @@ describe('DodgeBufferControllerOverride', function () {
         });
 
         it('e.trail = true, e.buffer = true, increments mockBuffer by segmentDuration and syncs to parent', function () {
-            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
             expect(mockParent.setMockBuffer.calledOnceWith(4)).to.be.true; // jshint ignore:line
         });
 
+        it('e.trail = true, e.buffer = true, reports the credited level at once', function () {
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
+            expect(mockParent.updateBufferLevel.calledOnce).to.be.true; // jshint ignore:line
+            expect(mockParent.updateBufferLevel.calledAfter(mockParent.setMockBuffer)).to.be.true; // jshint ignore:line
+        });
+
         it('accumulates mockBuffer across calls', function () {
-            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
-            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 1, representation: { segmentDuration: 4 }
+            });
             expect(mockParent.setMockBuffer.lastCall.args[0]).to.equal(8);
         });
 
@@ -183,6 +197,55 @@ describe('DodgeBufferControllerOverride', function () {
             // A non-trailing padding cycle should now trigger the reset
             override.onPaddingLoaded({ trail: false, buffer: false, representation: { segmentDuration: 4 } });
             expect(mockParent.setMockBuffer.calledOnceWith(0)).to.be.true; // jshint ignore:line
+        });
+
+        // A switch in trailing padding resumes bursts back and requests trailing buffer directives
+        // again, as a longer member's refetch requests segments it has buffered: their time is
+        // in the mock buffer already. Credited by index, each once, so it does not matter
+        // which of two requests for one buffer directive is answered first.
+        it('credits each trailing index once: a buffer directive requested again after a switch adds nothing', function () {
+            for (const index of [0, 1, 1, 0, 2]) {
+                override.onPaddingLoaded({
+                    trail: true, buffer: true, trailingIndex: index, representation: { segmentDuration: 4 }
+                });
+            }
+            expect(mockParent.setMockBuffer.args.map(a => a[0])).to.deep.equal([4, 8, 12]);
+        });
+
+        // A content cycle a switch in trailing padding refetches is padding (its segment
+        // was released before), and its buffer directive releases nothing new: the trailing phase
+        // goes on, with what it has credited.
+        it('a trailing-phase padding response that releases no trailing index neither credits nor resets', function () {
+            dashHandler.getIsTrailing.returns(true);
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
+            override.updateBufferLevel(); // the phase is under way
+            mockParent.setMockBuffer.resetHistory();
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: -1, representation: { segmentDuration: 4 }
+            });
+            override.onPaddingLoaded({
+                trail: true, buffer: false, trailingIndex: -1, representation: { segmentDuration: 4 }
+            });
+            expect(mockParent.setMockBuffer.called).to.be.false; // jshint ignore:line
+        });
+
+        // Leaving the trailing phase (a seek back into content) puts every credit back to
+        // nothing; when the plan reaches its trailing padding again, each index is credited anew.
+        it('leaving the trailing phase clears the credited indices, so the next phase credits them again', function () {
+            dashHandler.getIsTrailing.returns(true);
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
+            override.updateBufferLevel();
+            override.onPaddingLoaded({ trail: false, buffer: false, representation: { segmentDuration: 4 } });
+            mockParent.setMockBuffer.resetHistory();
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
+            expect(mockParent.setMockBuffer.firstCall.args[0]).to.equal(4);
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.equal(4);
         });
     });
 
@@ -199,8 +262,12 @@ describe('DodgeBufferControllerOverride', function () {
 
         it('when trailing, drains mockBuffer by the wall-clock time the playhead stood still', function () {
             // Load 8s into mockBuffer via two trailing padding events
-            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
-            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 1, representation: { segmentDuration: 4 }
+            });
             dashHandler.getIsTrailing.returns(true);
             override.updateBufferLevel(); // enters the phase: nothing has elapsed yet
             expect(mockParent.setMockBuffer.lastCall.args[0]).to.equal(8);
@@ -217,7 +284,9 @@ describe('DodgeBufferControllerOverride', function () {
         });
 
         it('when trailing, clamps mockBuffer to 0 when the standstill exceeds the accumulated value', function () {
-            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
             dashHandler.getIsTrailing.returns(true);
             override.updateBufferLevel();
             mockParent.setMockBuffer.reset();
@@ -232,8 +301,12 @@ describe('DodgeBufferControllerOverride', function () {
             // Real content is still playing when the phase begins (the last
             // content cycle has been requested but the buffer is not empty). The
             // real buffer drains through playback; the mock credit must not.
-            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
-            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 1, representation: { segmentDuration: 4 }
+            });
             dashHandler.getIsTrailing.returns(true);
             override.updateBufferLevel();
             mockParent.setMockBuffer.reset();
@@ -246,8 +319,12 @@ describe('DodgeBufferControllerOverride', function () {
         });
 
         it('only the time the playhead did not advance drains', function () {
-            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
-            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 1, representation: { segmentDuration: 4 }
+            });
             dashHandler.getIsTrailing.returns(true);
             override.updateBufferLevel();
             mockParent.setMockBuffer.reset();
@@ -265,7 +342,9 @@ describe('DodgeBufferControllerOverride', function () {
         });
 
         it('a playhead that jumps backward does not credit the mock buffer', function () {
-            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 8 } });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 8 }
+            });
             dashHandler.getIsTrailing.returns(true);
             override.updateBufferLevel();
             mockParent.setMockBuffer.reset();
@@ -309,7 +388,9 @@ describe('DodgeBufferControllerOverride', function () {
         it('resets mockBuffer when exiting trailing phase', function () {
             // Enter trailing
             dashHandler.getIsTrailing.returns(true);
-            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
             override.updateBufferLevel();
             mockParent.setMockBuffer.reset();
 
@@ -321,7 +402,9 @@ describe('DodgeBufferControllerOverride', function () {
         });
 
         it('does not need the player to have reached the declared stream end', function () {
-            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 8 } });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 8 }
+            });
             dashHandler.getIsTrailing.returns(true);
             override.updateBufferLevel();
             mockParent.setMockBuffer.reset();
@@ -333,7 +416,7 @@ describe('DodgeBufferControllerOverride', function () {
         });
     });
 
-    // R5.14: stalls are decided from real media. Outside the trailing phase, the mock buffer
+    // PLAY-3: stalls are decided from real media. Outside the trailing phase, the mock buffer
     // holds the duration variance alone, which no media backs; in it, the padding past the
     // end of the content, where the playhead waits at the end.
     describe('the mock buffer and stalls', function () {
@@ -355,7 +438,7 @@ describe('DodgeBufferControllerOverride', function () {
         });
     });
 
-    // R5.14: ABR's buffer state is measured against the playhead clock, so it follows the plan's
+    // PLAY-3: ABR's buffer state is measured against the playhead clock, so it follows the plan's
     // nominal time alike in every member of a set; only the playhead's stall reads real media.
     describe('the playhead\'s stall threshold', function () {
 
@@ -422,7 +505,7 @@ describe('DodgeBufferControllerOverride', function () {
         });
     });
 
-    // R5.12. The level a defended stream reports is measured against the playhead
+    // PACE-11. The level a defended stream reports is measured against the playhead
     // a player without holes would have, so a standstill of the real playhead (the
     // decoder restarting after a gap seek) never reaches the scheduler.
     describe('the simulated playhead', function () {
@@ -480,9 +563,28 @@ describe('DodgeBufferControllerOverride', function () {
             expect(override._getPlayheadLag()).to.be.closeTo(1, 1e-6);
         });
 
+        // The clock learns where the buffer ends only when the level is updated, so it
+        // must run up to now against the end it knew before it is told the new one.
+        // Told first, it would make up the time it stood at the old end as if the
+        // media had been there all along.
+        it('a buffered end that grows lets the clock run on from when it grew, not from before', function () {
+            mockParent.getRangeAt.returns({ start: 0, end: 101 });
+            override.updateBufferLevel();
+            clock.tick(3000);
+            playbackController.getTime.returns(101);
+            mockParent.getRangeAt.returns({ start: 0, end: 130 });
+            override.updateBufferLevel();
+
+            expect(override._getPlayheadLag()).to.be.closeTo(0, 1e-6);
+        });
+
         it('the trailing drain counts the simulated playhead standing still, not the real one', function () {
-            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
-            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 1, representation: { segmentDuration: 4 }
+            });
             mockParent.getRangeAt.returns({ start: 0, end: 103 });
             dashHandler.getIsTrailing.returns(true);
             override.updateBufferLevel();
@@ -501,7 +603,7 @@ describe('DodgeBufferControllerOverride', function () {
         });
     });
 
-    // R5.13. A defended video segment that would start after the buffer's end
+    // PLAY-2. A defended video segment that would start after the buffer's end
     // has its first frame moved back to that end before it is appended, so the
     // buffer is continuous and the decoder plays across without a seek.
     describe('closing holes', function () {
@@ -590,7 +692,7 @@ describe('DodgeBufferControllerOverride', function () {
         });
     });
 
-    // R5.15. Where a rung change brings a segment that begins before the buffer's
+    // PLAY-4. Where a rung change brings a segment that begins before the buffer's
     // end, MSE takes out the frames it overlaps; Chrome's video stream, having read
     // them, reads on from the first keyframe after them, past the new segment's
     // own. Moved later by the overlap, the segment overlaps nothing.
@@ -669,7 +771,7 @@ describe('DodgeBufferControllerOverride', function () {
         });
     });
 
-    // R2.16. A segment the runtime fetched again after a resume replaces the
+    // SW-7. A segment the runtime fetched again after a resume replaces the
     // buffered copy when it is a better one, the bytes having been downloaded
     // either way, and nothing that paces the plan hears of it.
     describe('upgrades', function () {
@@ -836,7 +938,9 @@ describe('DodgeBufferControllerOverride', function () {
 
         it('resets internal state and delegates to parent.reset()', function () {
             // Add some state first
-            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
             mockParent.setMockBuffer.reset();
 
             override.reset(false, false);
@@ -850,7 +954,9 @@ describe('DodgeBufferControllerOverride', function () {
 
         it('resets mockBuffer to zero after accumulation', function () {
             override.onBufferCycleLoaded({ representation: { segmentDuration: 4 }, actualDuration: 3.5 });
-            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
             mockParent.setMockBuffer.reset();
 
             override.reset(false, false);
@@ -1196,7 +1302,7 @@ describe('DodgeBufferControllerOverride', function () {
 
             // segB must still be waiting. Two segments enqueued into the same
             // SourceBufferSink append window share a trace index, so both would be
-            // credited with segA's buffer delta and the mock buffer would drift (R5.1).
+            // credited with segA's buffer delta and the mock buffer would drift (PACE-6).
             expect(order).to.eql(['append:segA']);
 
             settleFirst();
@@ -1458,7 +1564,9 @@ describe('DodgeBufferControllerOverride', function () {
             enterTrailing();
             dashHandler.getIsTrailing.returns(false);
 
-            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
 
             expect(override.getIsBufferingCompleted()).to.be.true; // jshint ignore:line
         });
@@ -1470,7 +1578,9 @@ describe('DodgeBufferControllerOverride', function () {
             expect(override.isTrailingPhaseOpen()).to.be.true; // jshint ignore:line
             dashHandler.getIsTrailing.returns(false); // last cycle requested, response in flight
             expect(override.isTrailingPhaseOpen()).to.be.true; // jshint ignore:line
-            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
             expect(override.isTrailingPhaseOpen()).to.be.true; // jshint ignore:line
         });
 
@@ -1478,7 +1588,9 @@ describe('DodgeBufferControllerOverride', function () {
             mockParent.getIsBufferingCompleted.returns(true);
             enterTrailing();
             dashHandler.getIsTrailing.returns(false);
-            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
             override.reset();
             expect(override.isTrailingPhaseOpen()).to.be.false; // jshint ignore:line
         });
@@ -1489,7 +1601,9 @@ describe('DodgeBufferControllerOverride', function () {
             mockParent.getIsBufferingCompleted.returns(true);
             enterTrailing();
             dashHandler.getIsTrailing.returns(false);
-            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
             override.onBufferCycleLoaded({ representation: { segmentDuration: 4 }, actualDuration: 4 });
             expect(override.isTrailingPhaseOpen()).to.be.false; // jshint ignore:line
         });
@@ -1498,7 +1612,9 @@ describe('DodgeBufferControllerOverride', function () {
             mockParent.getIsBufferingCompleted.returns(true);
             enterTrailing();
             dashHandler.getIsTrailing.returns(false);
-            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
             override.onPaddingLoaded({ trail: false, buffer: false, representation: { segmentDuration: 4 } });
             expect(override.isTrailingPhaseOpen()).to.be.false; // jshint ignore:line
         });
@@ -1550,7 +1666,9 @@ describe('DodgeBufferControllerOverride', function () {
             enterTrailing();
             dashHandler.getIsTrailing.returns(false);
 
-            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
 
             expect(mockParent.setIsBufferingCompleted.calledOnceWith(true)).to.be.true; // jshint ignore:line
         });
@@ -1559,7 +1677,9 @@ describe('DodgeBufferControllerOverride', function () {
             mockParent.getIsBufferingCompleted.returns(true);
             enterTrailing();
 
-            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
 
             expect(mockParent.setIsBufferingCompleted.called).to.be.false; // jshint ignore:line
         });
@@ -1569,7 +1689,9 @@ describe('DodgeBufferControllerOverride', function () {
             enterTrailing();
             dashHandler.getIsTrailing.returns(false);
 
-            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
 
             expect(mockParent.setIsBufferingCompleted.called).to.be.false; // jshint ignore:line
         });
@@ -1579,8 +1701,12 @@ describe('DodgeBufferControllerOverride', function () {
             enterTrailing();
             dashHandler.getIsTrailing.returns(false);
 
-            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
-            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 1, representation: { segmentDuration: 4 }
+            });
 
             expect(mockParent.setIsBufferingCompleted.calledOnce).to.be.true; // jshint ignore:line
         });
@@ -1593,7 +1719,9 @@ describe('DodgeBufferControllerOverride', function () {
             mockParent.getIsBufferingCompleted.returns(true);
             enterTrailing();
             dashHandler.getIsTrailing.returns(false);
-            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
             expect(override.getIsBufferingCompleted()).to.be.true; // jshint ignore:line
 
             enterTrailing();
@@ -1606,13 +1734,17 @@ describe('DodgeBufferControllerOverride', function () {
             mockParent.getIsBufferingCompleted.returns(true);
             enterTrailing();
             dashHandler.getIsTrailing.returns(false);
-            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
 
             enterTrailing();
             dashHandler.getIsTrailing.returns(false);
             mockParent.setIsBufferingCompleted.resetHistory();
 
-            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 1, representation: { segmentDuration: 4 }
+            });
 
             expect(mockParent.setIsBufferingCompleted.calledOnceWith(true)).to.be.true; // jshint ignore:line
         });
@@ -1620,7 +1752,9 @@ describe('DodgeBufferControllerOverride', function () {
         it('does not release when the defense never trailed at all', function () {
             mockParent.getIsBufferingCompleted.returns(true);
 
-            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
 
             expect(mockParent.setIsBufferingCompleted.called).to.be.false; // jshint ignore:line
         });
@@ -1707,7 +1841,7 @@ describe('DodgeBufferControllerOverride', function () {
             expect(override.isTrailingPhaseOpen()).to.be.false; // jshint ignore:line
         });
 
-        it('hands over to the trailing deferral, which releases once at the final padding', function () {
+        it('leaves the completion to the trailing deferral, which releases it once at the final padding', function () {
             mockParent.getIsBufferingCompleted.returns(true);
             dashHandler.hasUnrequestedCycles.returns(true);
             override.getIsBufferingCompleted();
@@ -1720,7 +1854,9 @@ describe('DodgeBufferControllerOverride', function () {
 
             dashHandler.getIsTrailing.returns(false);
             dashHandler.hasUnrequestedCycles.returns(false);
-            override.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 2 } });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 2 }
+            });
 
             expect(mockParent.setIsBufferingCompleted.calledOnceWith(true)).to.be.true; // jshint ignore:line
             expect(override.getIsBufferingCompleted()).to.be.true; // jshint ignore:line
@@ -1792,6 +1928,7 @@ describe('DodgeBufferControllerOverride', function () {
         }
 
         it('a defended stream\'s playhead stalls when its video runs out, whatever its mock buffer holds outside the trailing phase', function () {
+            dashHandler.getIsDefended = sinon.stub().returns(true);
             const states = mergedStates(() => merged.onBufferCycleLoaded({
                 representation: { segmentDuration: 2 },
                 actualDuration: 0.5
@@ -1817,7 +1954,9 @@ describe('DodgeBufferControllerOverride', function () {
         it('in the trailing phase the padding past the end of the content holds a stall off', function () {
             dashHandler.getIsTrailing.returns(true);
             const states = mergedStates(() => {
-                merged.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+                merged.onPaddingLoaded({
+                    trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+                });
                 merged.updateBufferLevel();
             });
             expect(states).to.deep.equal([MetricsConstants.BUFFER_LOADED]);
@@ -1829,7 +1968,9 @@ describe('DodgeBufferControllerOverride', function () {
             merged.updateBufferLevel();
             dashHandler.getIsTrailing.returns(false); // last cycle requested, response in flight
             expect(merged.isTrailingPhaseOpen()).to.be.true; // jshint ignore:line
-            merged.onPaddingLoaded({ trail: true, buffer: true, representation: { segmentDuration: 4 } });
+            merged.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
             expect(merged.isTrailingPhaseOpen()).to.be.true; // jshint ignore:line
         });
     });

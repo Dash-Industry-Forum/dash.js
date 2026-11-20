@@ -37,9 +37,9 @@ function makeValidManifest() {
     };
 }
 
-// ************************************************************************
+// ****************************************************************************
 // TESTS
-// ************************************************************************
+// ****************************************************************************
 
 describe('DodgeHandler', function () {
     let context, dodgeHandler;
@@ -670,15 +670,51 @@ describe('DodgeHandler', function () {
 
         it('buffer with two full segments: flushes pending as secondary, then fires primary', function () {
             // Cycle A: full without buffer flag, queued in pendingMedia
-            triggerFragmentLoaded(makeRequest({ full: true, buffer: false }));
+            triggerFragmentLoaded(makeRequest({ full: true, buffer: false, index: 1 }));
             expect(partialSegmentSpy.calledOnce).to.be.true; // jshint ignore:line
 
             mediaLoadedSpy.resetHistory();
 
             // Cycle B: full with buffer flag, flushes cycle A (suppressed) + fires cycle B (primary)
-            triggerFragmentLoaded(makeRequest({ full: true, buffer: true }));
-            // MEDIA_FRAGMENT_LOADED should fire twice: once for A (suppressed), once for B (primary)
-            expect(mediaLoadedSpy.callCount).to.equal(2);
+            triggerFragmentLoaded(makeRequest({ full: true, buffer: true, index: 2 }));
+            const fired = mediaLoadedSpy.getCalls().map(c => [c.args[0].chunk.index, c.args[0].suppress]);
+            expect(fired).to.deep.equal([[1, true], [2, false]]);
+        });
+
+        // A padding cycle carrying the buffer directive releases what is pending.
+        // Its own response holds no content, so the event that reports it says it
+        // buffered nothing; the buffer controller would otherwise credit a nominal
+        // segment of mock buffer for a trailing buffer directive that released
+        // real media, on top of that media's own duration.
+        it('padding buffer directive that releases pending media: PADDING_LOADED reports buffer false', function () {
+            triggerFragmentLoaded(makeRequest({ full: true, buffer: false, index: 1 }));
+            triggerFragmentLoaded(makeRequest({ full: false, padding: true, buffer: true, trail: true, index: 1 }));
+
+            expect(mediaLoadedSpy.calledOnce).to.be.true; // jshint ignore:line
+            expect(paddingLoadedSpy.calledOnce).to.be.true; // jshint ignore:line
+            expect(paddingLoadedSpy.firstCall.args[0].buffer).to.be.false; // jshint ignore:line
+        });
+
+        it('padding buffer directive with nothing pending: PADDING_LOADED reports buffer true', function () {
+            triggerFragmentLoaded(makeRequest({ full: false, padding: true, buffer: true, trail: true, index: 1 }));
+
+            expect(mediaLoadedSpy.called).to.be.false; // jshint ignore:line
+            expect(paddingLoadedSpy.calledOnce).to.be.true; // jshint ignore:line
+            expect(paddingLoadedSpy.firstCall.args[0].buffer).to.be.true; // jshint ignore:line
+        });
+
+        // A trailing buffer directive credits a nominal segment once for the trailing index
+        // it releases (END-7); a switch can request it again, so the buffer controller
+        // needs to know which index it is.
+        it('padding buffer directive: PADDING_LOADED carries the trailing index it releases', function () {
+            triggerFragmentLoaded(makeRequest({
+                full: false, padding: true, buffer: true, trail: true, trailingIndex: 7, index: 1
+            }));
+            triggerFragmentLoaded(makeRequest({ full: false, padding: true, index: 1 }));
+
+            expect(paddingLoadedSpy.calledTwice).to.be.true; // jshint ignore:line
+            expect(paddingLoadedSpy.firstCall.args[0].trailingIndex).to.equal(7);
+            expect(paddingLoadedSpy.secondCall.args[0].trailingIndex).to.equal(-1);
         });
 
         // Release order (segment order, not download order)
@@ -884,12 +920,41 @@ describe('DodgeHandler', function () {
             expect(handler.getStreamStats('stream-1').pendingMedia).to.equal(2);
         });
 
-        it('selective buffer: padding event has bufferFlag false and buffer false (array buffer is not boolean true)', function () {
-            // Fire a padding request with array buffer and no pending segments.
-            // bufferFlag is only true for boolean buffer = true, not arrays.
+        it('a trailing padding buffer directive with nothing pending turns the quality check on', function () {
+            triggerFragmentLoaded(makeRequest({ full: false, padding: true, buffer: true, trail: true }));
+            expect(paddingLoadedSpy.firstCall.args[0].bufferFlag).to.be.true; // jshint ignore:line
+        });
+
+        it('records when each media type\'s last response arrived, until it is cleared', function () {
+            const clock = sinon.useFakeTimers({ now: 100000, toFake: ['Date'] });
+            try {
+                triggerFragmentLoaded(makeRequest({ full: false, buffer: false }));
+                expect(handler.getResponseTimeInMs('stream-1', 'video')).to.equal(100000);
+                expect(handler.getResponseTimeInMs('stream-1', 'audio')).to.be.NaN; // jshint ignore:line
+                clock.tick(40);
+                triggerFragmentLoaded(makeRequest({ full: false, padding: true, buffer: false }));
+                expect(handler.getResponseTimeInMs('stream-1', 'video')).to.equal(100040);
+                handler.clearResponseTime('stream-1', 'video');
+                expect(handler.getResponseTimeInMs('stream-1', 'video')).to.be.NaN; // jshint ignore:line
+            } finally {
+                clock.restore();
+            }
+        });
+
+        it('records nothing for a request dash.js handles on its own', function () {
+            triggerFragmentLoaded(makeRequest({ full: undefined, padding: undefined }));
+            expect(handler.getResponseTimeInMs('stream-1', 'video')).to.be.NaN; // jshint ignore:line
+        });
+
+        it('selective buffer: padding event with nothing pending has bufferFlag true and buffer false (array buffer is not boolean true)', function () {
+            // Fire a padding request with an array buffer and no pending segments.
+            // Every data buffer directive turns the quality check on, whether or
+            // not it releases anything here: another member of the set may release a
+            // segment at the same directive. Only a boolean buffer = true credits
+            // the mock buffer.
             triggerFragmentLoaded(makeRequest({ full: false, padding: true, buffer: [0] }));
             expect(paddingLoadedSpy.calledOnce).to.be.true; // jshint ignore:line
-            expect(paddingLoadedSpy.firstCall.args[0].bufferFlag).to.be.false; // jshint ignore:line
+            expect(paddingLoadedSpy.firstCall.args[0].bufferFlag).to.be.true; // jshint ignore:line
             expect(paddingLoadedSpy.firstCall.args[0].buffer).to.be.false; // jshint ignore:line
         });
 
@@ -1368,7 +1433,7 @@ describe('DodgeHandler', function () {
         });
 
         // A representation switch resumes from what the outgoing representation
-        // has handed over. Whether the buffer directive at the handler's cursor has
+        // has released. Whether the buffer directive at the handler's cursor has
         // already been answered is known only here, where responses arrive.
         it('records the cycle position of the last completed data request per representation', function () {
             expect(handler.getLastCompletedCycle('stream-1', 'video', 'rep0')).to.equal(-1);
@@ -1438,9 +1503,10 @@ describe('DodgeHandler', function () {
         });
     });
 
-    // Random walk scheduling
-
-    describe('Random walk scheduling, _getScheduleWait and _scheduleAll', function () {
+    // Random walk scheduling. How the handler hands its events to the schedule override, and
+    // which stream processor it hands them to. The override's own rules for the delay (its range,
+    // the clamps on unusable settings) are tested in dodge.DodgeScheduleControllerOverride.js.
+    describe('Scheduling a Dodge event through the schedule override', function () {
         let handler, eventBus, settings;
 
         // The real ScheduleController override, wired between the handler and
@@ -1510,111 +1576,9 @@ describe('DodgeHandler', function () {
             expect(delay).to.be.at.most(150);
         });
 
-        it('with scheduleWaitRandom = 0, delay is always exactly scheduleWaitBase', function () {
-            const timerSpy = sinon.spy();
-            makeHandler([videoProcessor(timerSpy)]);
-
-            settings.update({ dodge: { scheduleWaitBase: 200, scheduleWaitRandom: 0 } });
-            for (let i = 0; i < 5; i++) {
-                timerSpy.resetHistory();
-                eventBus.trigger(Events.MEDIA_FRAGMENT_PARTIAL,
-                    { index: i, suppress: false, representation: {}, quality: 0, byteLength: 100, trail: false,
-                        buffer: false },
-                    { streamId: 'stream-1', mediaType: 'video' }
-                );
-                expect(timerSpy.firstCall.args[0]).to.equal(200);
-            }
-        });
-
-        it('with scheduleWaitRandom < 0, delay is clamped to scheduleWaitBase and warns exactly once', function () {
-            const loggerSpy = {
-                fatal: sinon.spy(), error: sinon.spy(), warn: sinon.spy(), info: sinon.spy(), debug: sinon.spy()
-            };
-            sinon.stub(Debug(context).getInstance(), 'getLogger').returns(loggerSpy);
-
-            const timerSpy = sinon.spy();
-            makeHandler([videoProcessor(timerSpy)]);
-
-            settings.update({ dodge: { scheduleWaitBase: 200, scheduleWaitRandom: -100 } });
-            for (let i = 0; i < 10; i++) {
-                timerSpy.resetHistory();
-                eventBus.trigger(Events.MEDIA_FRAGMENT_PARTIAL,
-                    { index: i, suppress: false, representation: {}, quality: 0, byteLength: 100, trail: false,
-                        buffer: false },
-                    { streamId: 'stream-1', mediaType: 'video' }
-                );
-                // Clamped: delay is exactly the base on every call (no downward jitter).
-                expect(timerSpy.firstCall.args[0]).to.equal(200);
-            }
-
-            const negativeWarnings = loggerSpy.warn.getCalls().filter(
-                c => c.args[0] && c.args[0].indexOf('scheduleWaitRandom is not a non-negative number') !== -1
-            );
-            expect(negativeWarnings.length).to.equal(1);
-        });
-
-        it('with scheduleWaitBase < 0, delay is clamped to 0 + random and warns exactly once', function () {
-            const loggerSpy = {
-                fatal: sinon.spy(), error: sinon.spy(), warn: sinon.spy(), info: sinon.spy(), debug: sinon.spy()
-            };
-            sinon.stub(Debug(context).getInstance(), 'getLogger').returns(loggerSpy);
-
-            const timerSpy = sinon.spy();
-            makeHandler([videoProcessor(timerSpy)]);
-
-            settings.update({ dodge: { scheduleWaitBase: -100, scheduleWaitRandom: 50 } });
-            for (let i = 0; i < 20; i++) {
-                timerSpy.resetHistory();
-                eventBus.trigger(Events.MEDIA_FRAGMENT_PARTIAL,
-                    { index: i, suppress: false, representation: {}, quality: 0, byteLength: 100, trail: false,
-                        buffer: false },
-                    { streamId: 'stream-1', mediaType: 'video' }
-                );
-                // Clamped base = 0, so delay is exactly the random jitter in [0, 50].
-                const delay = timerSpy.firstCall.args[0];
-                expect(delay).to.be.at.least(0);
-                expect(delay).to.be.at.most(50);
-            }
-
-            const negativeWarnings = loggerSpy.warn.getCalls().filter(
-                c => c.args[0] && c.args[0].indexOf('scheduleWaitBase is not a non-negative number') !== -1
-            );
-            expect(negativeWarnings.length).to.equal(1);
-        });
-
-        it('with a non-numeric scheduleWaitBase, delay is a finite number and warns exactly once', function () {
-            const loggerSpy = {
-                fatal: sinon.spy(), error: sinon.spy(), warn: sinon.spy(), info: sinon.spy(), debug: sinon.spy()
-            };
-            sinon.stub(Debug(context).getInstance(), 'getLogger').returns(loggerSpy);
-
-            const timerSpy = sinon.spy();
-            makeHandler([videoProcessor(timerSpy)]);
-
-            settings.update({ dodge: { scheduleWaitBase: 'abc', scheduleWaitRandom: 50 } });
-            for (let i = 0; i < 10; i++) {
-                timerSpy.resetHistory();
-                eventBus.trigger(Events.MEDIA_FRAGMENT_PARTIAL,
-                    { index: i, suppress: false, representation: {}, quality: 0, byteLength: 100, trail: false,
-                        buffer: false },
-                    { streamId: 'stream-1', mediaType: 'video' }
-                );
-                // Without validation this is NaN, which setTimeout runs as 0:
-                // the random walk collapses into back-to-back requests.
-                const delay = timerSpy.firstCall.args[0];
-                expect(Number.isFinite(delay)).to.be.true; // jshint ignore:line
-                expect(delay).to.be.at.least(0);
-                expect(delay).to.be.at.most(50);
-            }
-
-            const warnings = loggerSpy.warn.getCalls().filter(
-                c => c.args[0] && c.args[0].indexOf('scheduleWaitBase is not a non-negative number') !== -1
-            );
-            expect(warnings.length).to.equal(1);
-        });
-
-        // The delay must come from one draw.
-        it('a scheduled Dodge event consumes exactly one random draw', function () {
+        // The delay must come from one draw. A partial segment's event is the one the
+        // handler schedules itself; a release is scheduled by its append (PACE-2).
+        it('a partial segment event consumes exactly one random draw', function () {
             const timerSpy = sinon.spy();
             makeHandler([videoProcessor(timerSpy)]);
             settings.update({ dodge: { scheduleWaitBase: 100, scheduleWaitRandom: 50 } });
@@ -1655,22 +1619,6 @@ describe('DodgeHandler', function () {
             }
 
             expect(timerSpy.firstCall.args[0]).to.equal(100);
-        });
-
-        it('with a non-numeric scheduleWaitRandom, delay is exactly scheduleWaitBase', function () {
-            const timerSpy = sinon.spy();
-            makeHandler([videoProcessor(timerSpy)]);
-
-            settings.update({ dodge: { scheduleWaitBase: 200, scheduleWaitRandom: 'abc' } });
-            for (let i = 0; i < 10; i++) {
-                timerSpy.resetHistory();
-                eventBus.trigger(Events.MEDIA_FRAGMENT_PARTIAL,
-                    { index: i, suppress: false, representation: {}, quality: 0, byteLength: 100, trail: false,
-                        buffer: false },
-                    { streamId: 'stream-1', mediaType: 'video' }
-                );
-                expect(timerSpy.firstCall.args[0]).to.equal(200);
-            }
         });
 
         it('_schedule only targets the stream processor matching the event mediaType', function () {
@@ -2700,7 +2648,7 @@ describe('DodgeHandler', function () {
             expect(Array.from(new Uint8Array(chunk.bytes))).to.deep.equal([0x11, 0x22, 0x33, 0x44]);
         });
 
-        // R2.16: a segment the player already has, fetched again after a resume.
+        // SW-7: a segment the player already has, fetched again after a resume.
         describe('a refetched segment', function () {
             let bufferController, paddingSpy, paddingListener;
 
@@ -2742,17 +2690,17 @@ describe('DodgeHandler', function () {
                 expect(loadedSpy.called).to.be.false; // jshint ignore:line
             });
 
-            it('is not handed over when its first bytes were never fetched again', function () {
+            it('is not passed on as an upgrade when its first bytes were never fetched again', function () {
                 triggerFragmentLoaded(makeRequest({ padding: true, demoted: true, demotedFull: true, range: '4-5' }), new Uint8Array([5, 6]).buffer);
                 expect(bufferController.appendUpgrade.called).to.be.false; // jshint ignore:line
             });
 
-            it('is not handed over when it came from an alternate representation', function () {
+            it('is not passed on as an upgrade when it came from an alternate representation', function () {
                 triggerFragmentLoaded(makeRequest({ padding: true, demoted: true, demotedFull: true, range: '0-1', homeRepresentationId: 'rep9' }), new Uint8Array([5, 6]).buffer);
                 expect(bufferController.appendUpgrade.called).to.be.false; // jshint ignore:line
             });
 
-            it('keeps a decoy out of it', function () {
+            it('keeps a padding cycle out of it', function () {
                 triggerFragmentLoaded(makeRequest({ padding: true, range: '0-1' }), new Uint8Array([9, 9]).buffer);
                 triggerFragmentLoaded(makeRequest({ padding: true, demoted: true, demotedFull: true, range: '0-1' }), new Uint8Array([5, 6]).buffer);
                 expect(Array.from(new Uint8Array(bufferController.appendUpgrade.firstCall.args[0].bytes)))
@@ -2929,7 +2877,7 @@ describe('DodgeHandler', function () {
         // Nulling e.sender is not enough on its own. StreamProcessor restarts the
         // schedule timer for text before it reads the error or the sender, and a
         // seek or PLAYBACK_STARTED restarts it for any media type, so the stall
-        // has to be recorded the way a download failure records it (R12.8).
+        // has to be recorded the way a download failure records it (STALL-5).
         it('an over-length response records the stall for its stream and media type', function () {
             expect(handler.isStalled('stream-1', 'video')).to.be.false; // jshint ignore:line
             triggerFragmentLoaded(makeRequest({ full: true, buffer: true, range: '0-3' }), 5000);
@@ -3580,7 +3528,7 @@ describe('DodgeHandler', function () {
                         + '<Representation id="v0" bandwidth="1000"/></AdaptationSet>'));
                 // gateAll loads the extended manifest under the default strict mode,
                 // where dash.js's default long-form buffer target warns, and turning on
-                // synthetic stall events (R5.14) warns too; both off here, so only
+                // synthetic stall events (PLAY-3) warns too; both off here, so only
                 // the MPD gate under strictMode false is being asked about.
                 settings.update({ streaming: { buffer: { longFormContentDurationThreshold: Infinity,
                     syntheticStallEvents: { enabled: true } } } });
@@ -3745,6 +3693,34 @@ describe('DodgeHandler', function () {
         it('a cycle past the end of a SegmentList is rejected', function () {
             const xml = mpd(period(listVideoSet(['v0'], 3)));
             expect(gate('representation', xml, [entry('v0', cycles([0, 3]))])).to.be.true; // jshint ignore:line
+        });
+
+        function timelineVideoSet(ids, entries) {
+            return '<AdaptationSet mimeType="video/mp4">'
+                + '<SegmentTemplate initialization="init.m4s" media="$Time$.m4s" timescale="1">'
+                + '<SegmentTimeline>' + entries + '</SegmentTimeline></SegmentTemplate>'
+                + ids.map((id) => '<Representation id="' + id + '" bandwidth="1000"/>').join('')
+                + '</AdaptationSet>';
+        }
+
+        // Each S entry is one segment and @r more.
+        it('a SegmentTimeline count comes from its entries and their repeats', function () {
+            const xml = mpd(period(timelineVideoSet(['v0'], '<S t="0" d="2" r="2"/><S d="4"/>')));
+            expect(gate('representation', xml, [entry('v0', cycles([0, 1, 2, 3]))])).to.be.false; // jshint ignore:line
+        });
+
+        it('a cycle past the end of a SegmentTimeline is rejected', function () {
+            const xml = mpd(period(timelineVideoSet(['v0'], '<S t="0" d="2" r="2"/><S d="4"/>')));
+            expect(gate('representation', xml, [entry('v0', cycles([0, 4]))])).to.be.true; // jshint ignore:line
+            const message = loggerSpy.error.args.map((args) => args.join(' ')).join(' | ');
+            expect(message).to.contain('4 segment');
+        });
+
+        // A negative @r repeats to the end of the period, which the entries alone do
+        // not count.
+        it('a SegmentTimeline that repeats to the period end is not checked', function () {
+            const xml = mpd(period(timelineVideoSet(['v0'], '<S t="0" d="2" r="-1"/>')));
+            expect(gate('representation', xml, [entry('v0', cycles([0, 99]))])).to.be.false; // jshint ignore:line
         });
 
         it('a template that declares no segment count is not checked', function () {
@@ -4444,7 +4420,7 @@ describe('DodgeHandler', function () {
     });
 
 
-    // R5.12: the clock a defended stream's buffer level is measured against.
+    // PACE-11: the clock a defended stream's buffer level is measured against.
     describe('the playhead clock', function () {
         let bus, timers;
 
@@ -4484,7 +4460,7 @@ describe('DodgeHandler', function () {
             expect(dodgeHandler.getPlayheadClock().getTime(now())).to.be.closeTo(2, 1e-9);
         });
 
-        // R5.14: a synthetic stall halts the real playhead with a rate of 0 when a member's own
+        // PLAY-3: a synthetic stall halts the real playhead with a rate of 0 when a member's own
         // media runs out; the clock stops where a player without holes would, at the buffer's
         // nominal end, so it runs on.
         it('runs on through a synthetic stall\'s rate of 0', function () {
@@ -4527,7 +4503,7 @@ describe('DodgeHandler', function () {
         // segment's first piece, so a switch resumes a burst back (prefetchBursts 1).
         // With the cursor at cycle 4 (segments 0 and 1 released), a switch fetches
         // cycles 2 to 5 of the new quality, four requests of 50 kB, before segment
-        // 2 is released: at 1600 kbit/s and 50 ms a request, 1.2 s.
+        // 2 is released, after its init cycle: at 1600 kbit/s and 50 ms a request, 1.25 s.
         function rung(label, prefetchBursts) {
             const stream = {
                 label,
@@ -4591,11 +4567,11 @@ describe('DodgeHandler', function () {
         const r1000 = representation('video_1000k', 1000000);
         const r2000 = representation('video_2000k', 2000000);
 
-        beforeEach(function () {
-            bus = EventBus(context).getInstance();
-            settings = Settings(context).getInstance();
-            settings.update({ dodge: { scheduleWaitBase: 25, scheduleWaitRandom: 25 } });
-            handler = DodgeHandler(context).create({
+        // The floor the video stream's last resume was made for (DashHandler.getSwitchFloor).
+        let switchFloor = -Infinity;
+
+        function makeHandler() {
+            const created = DodgeHandler(context).create({
                 eventBus: bus,
                 events: Events,
                 settings,
@@ -4605,12 +4581,22 @@ describe('DodgeHandler', function () {
                             startScheduleTimer: () => {}, setShouldCheckPlaybackQuality: () => {}
                         }),
                         getType: () => 'video',
-                        getBufferController: () => ({ onPaddingLoaded: () => {} })
+                        getBufferController: () => ({ onPaddingLoaded: () => {} }),
+                        getDashHandler: () => ({ getSwitchFloor: () => switchFloor })
                     }]
                 },
                 mediaPlayer: { extend: () => {} }
             });
-            handler.registerEvents();
+            created.registerEvents();
+            return created;
+        }
+
+        beforeEach(function () {
+            bus = EventBus(context).getInstance();
+            settings = Settings(context).getInstance();
+            settings.update({ dodge: { scheduleWaitBase: 25, scheduleWaitRandom: 25 } });
+            switchFloor = -Infinity;
+            handler = makeHandler();
         });
 
         afterEach(function () {
@@ -4624,6 +4610,25 @@ describe('DodgeHandler', function () {
             cursorAt(4);
             expect(holds(r1000, r2000, 3.1)).to.be.true; // jshint ignore:line
             expect(holds(r1000, r2000, 3.3)).to.be.false; // jshint ignore:line
+        });
+
+        // ABR is consulted at every data buffer directive (SW-2), the demoted ones of a resume's
+        // refetch included. A switch made there resumes for the floor that refetch is for (SW-3),
+        // which the cursor has not reached, so it is priced from that floor. With three bursts of
+        // prefetch every resume here starts at cycle 0: from the cursor at 2 (floor 1) the
+        // refetch would run to cycle 3, 250 kB in four requests, 1.45 s; for floor 3 it
+        // runs to cycle 7, 450 kB in eight, 2.65 s; the init cycle adds 0.05 s to each.
+        it('prices a switch made during a refetch from the floor that refetch resumes for, not from the cursor', function () {
+            load(3);
+            bus.trigger(Events.PLAYBACK_PLAYING, { playingTime: 0 });
+            cursorAt(2);
+            expect(holds(r1000, r2000, 4)).to.be.false; // jshint ignore:line
+            switchFloor = 3;
+            expect(holds(r1000, r2000, 4)).to.be.true; // jshint ignore:line
+            expect(holds(r1000, r2000, 4.8)).to.be.false; // jshint ignore:line
+            // A floor the cursor has passed changes nothing.
+            switchFloor = 0;
+            expect(holds(r1000, r2000, 4)).to.be.false; // jshint ignore:line
         });
 
         it('never holds a switch down: staying would drain the buffer faster', function () {
@@ -4656,7 +4661,7 @@ describe('DodgeHandler', function () {
 
         it('holds every switch, down too, once every segment has been released', function () {
             // Nothing new can come of it, and the new representation's init, which
-            // the runtime does not fetch again once the plan is done (R2.14), would
+            // the runtime does not fetch again once the plan is done (SW-6), would
             // leave the stream without an end.
             load(1);
             bus.trigger(Events.PLAYBACK_PLAYING, { playingTime: 0 });
@@ -4671,6 +4676,56 @@ describe('DodgeHandler', function () {
             bus.trigger(Events.PLAYBACK_PLAYING, { playingTime: 0 });
             cursorAt(9, 'video_2000k');
             expect(holds(r2000, r1000, 0)).to.be.true; // jshint ignore:line
+        });
+
+        // Two members of a set at the same cursor, one in its trailing padding (every
+        // segment released) and one still with a segment to release: the plan's sizes
+        // and buffer directives are the same in both, so must be the guard's answers.
+        // Until the last buffer directive the plan still has requests whose wire a
+        // switch changes; past it, every switch waits in both.
+        const LONG = [
+            { index: 0, range: '0-49999' }, { index: 0, range: '50000-99999', buffer: true },
+            { index: 1, range: '0-49999' }, { index: 1, range: '50000-99999', buffer: true },
+            { index: 2, range: '0-49999' }, { index: 2, range: '50000-99999', buffer: true },
+            { index: 3, range: '0-49999' }, { index: 3, range: '50000-99999', buffer: true }
+        ];
+        const SHORT = [
+            { index: 0, range: '0-49999' }, { index: 0, range: '50000-99999', buffer: true },
+            { index: 1, range: '0-49999' }, { index: 1, range: '50000-99999', buffer: true },
+            { index: 1, range: '0-49999', padding: true }, { index: 1, range: '50000-99999', padding: true, buffer: true },
+            { index: 1, range: '0-49999', padding: true }, { index: 1, range: '50000-99999', padding: true, buffer: true }
+        ];
+
+        function answers(data, position, cases) {
+            handler.reset();
+            handler = makeHandler();
+            handler.tryProcessExtendedManifest(JSON.stringify({
+                start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
+                streams: ['video_1000k', 'video_2000k'].map(label => ({ label, init: [{ range: '0-855' }], data, prefetchBursts: 1 }))
+            }));
+            bus.trigger(Events.PLAYBACK_PLAYING, { playingTime: 0 });
+            cursorAt(position);
+            cursorAt(position, 'video_2000k');
+            return cases.map(([from, to, level]) => holds(from, to, level));
+        }
+
+        it('answers alike for a member in its trailing padding and one with a segment still to release', function () {
+            // A switch down, a switch up the buffer covers, and one it does not.
+            const cases = [[r2000, r1000, 0], [r1000, r2000, 100], [r1000, r2000, 0]];
+            for (const position of [5, 6, 7]) {
+                const long = answers(LONG, position, cases);
+                const short = answers(SHORT, position, cases);
+                expect(short, 'cursor ' + position).to.deep.equal(long);
+                expect(long, 'cursor ' + position).to.deep.equal([false, false, true]);
+            }
+        });
+
+        it('holds every switch in both once no buffer directive is left', function () {
+            const cases = [[r2000, r1000, 0], [r1000, r2000, 100]];
+            const long = answers(LONG, 8, cases);
+            const short = answers(SHORT, 8, cases);
+            expect(long).to.deep.equal([true, true]);
+            expect(short).to.deep.equal([true, true]);
         });
     });
 });

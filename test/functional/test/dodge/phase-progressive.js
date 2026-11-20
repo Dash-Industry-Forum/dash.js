@@ -253,7 +253,7 @@ Utils.getTestvectorsForTestcase(TESTCASE).forEach((item) => {
             })
 
             // Appending after finalizeStream is refused, and the refusal is
-            // logged as an error. That belongs in the unit tests (R9.14) rather
+            // logged as an error. That belongs in the unit tests (PROG-3) rather
             // than here, where provoking it would empty out the only assertion
             // that a genuine error went unnoticed.
 

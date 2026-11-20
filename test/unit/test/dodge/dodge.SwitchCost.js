@@ -39,12 +39,12 @@ describe('Dodge switch cost', function () {
         expect(dry).to.be.closeTo(4 * 0.05 + 200000 * 8 / 1600000, 1e-9);
     });
 
-    it('reads the plan alone: members whose cycles differ in what is real and what is a decoy cost the same', function () {
-        // Another member's plan: the same sizes at the same places, a decoy where this
+    it('reads the plan alone: members whose cycles differ in what is real and what is padding cost the same', function () {
+        // Another member's plan: the same sizes at the same places, a padding cycle where this
         // one has segment 2's second piece.
-        const decoys = stream(['0-99999', '50000-99999']);
-        decoys.data[4] = { index: 0, range: '0-49999', padding: true };
-        expect(getSwitchDryTimeInSeconds(stream(['0-99999', '50000-99999']), decoys, 4, abrInputs))
+        const padded = stream(['0-99999', '50000-99999']);
+        padded.data[4] = { index: 0, range: '0-49999', padding: true };
+        expect(getSwitchDryTimeInSeconds(stream(['0-99999', '50000-99999']), padded, 4, abrInputs))
             .to.equal(getSwitchDryTimeInSeconds(stream(['0-99999', '50000-99999']), stream(['0-99999', '50000-99999']), 4, abrInputs));
     });
 
@@ -52,10 +52,61 @@ describe('Dodge switch cost', function () {
         expect(getSwitchDryTimeInSeconds(stream(['0-99999', '50000-99999']), stream(['0-99999', '50000-99999']), 9, abrInputs)).to.be.null; // jshint ignore:line
     });
 
+    // A member in its trailing padding switches where a longer member of its set does, so
+    // the guard prices its switch as the longer member's: a trailing buffer directive releases
+    // a trailing index as the longer member's releases a segment (DefenseRegistry).
+    it('prices a member in its trailing padding as a longer member at the same cursor, by the bursts they share', function () {
+        const short = stream(['0-99999', '50000-99999']);
+        short.data[5] = { index: 0, range: '0-49999', padding: true, buffer: [2] };
+        short.data[6] = { index: 0, range: '50000-99999', padding: true };
+        short.data[7] = { index: 1, range: '0-49999', padding: true, buffer: true };
+        short.data[8] = { index: 1, range: '50000-99999', padding: true, buffer: true };
+        const long = stream(['0-99999', '50000-99999']);
+        expect(getSwitchDryTimeInSeconds(short, short, 6, abrInputs))
+            .to.be.closeTo(4 * 0.05 + 200000 * 8 / 1600000, 1e-9);
+        expect(getSwitchDryTimeInSeconds(short, short, 6, abrInputs))
+            .to.equal(getSwitchDryTimeInSeconds(long, long, 6, abrInputs));
+    });
+
+    // A switch restarts the new representation's init sequence (SW-3), and its init
+    // cycles go out before any data cycle: a plan that fetches lower rungs' inits as
+    // alternates has many.
+    it('counts the new representation\'s init cycles, which a switch fetches first', function () {
+        const from = stream(['0-99999', '50000-99999']);
+        const to = stream(['0-99999', '50000-99999']);
+        const plain = getSwitchDryTimeInSeconds(from, to, 4, abrInputs);
+        to.init = [{ range: '0-855' }, { range: '0-855', quality: 'other', buffer: true }];
+        expect(getSwitchDryTimeInSeconds(from, to, 4, abrInputs))
+            .to.be.closeTo(plain + 2 * 0.05 + 2 * 856 * 8 / 1600000, 1e-9);
+    });
+
+    it('does not guess the size of an init cycle without a range', function () {
+        const to = stream(['0-99999', '50000-99999']);
+        to.init = [{ buffer: true }];
+        expect(getSwitchDryTimeInSeconds(stream(['0-99999', '50000-99999']), to, 4, abrInputs)).to.be.null; // jshint ignore:line
+    });
+
     it('does not guess the size of a range without an end', function () {
         const open = stream(['0-99999', '50000-']);
         open.data[5] = { index: 3, range: '0-', buffer: [2] };
         expect(getSwitchDryTimeInSeconds(stream(['0-99999', '50000-99999']), open, 4, abrInputs)).to.be.null; // jshint ignore:line
+    });
+
+    // Open: a cycle without a range is a whole segment, whose size the plan does not
+    // state, so the refetch is not priced, and the guard holds nothing. A set in which
+    // one member fetches a segment whole where another fetches a padding cycle of the same
+    // size would then be held differently at the same point. The validator accepts
+    // such a cycle, though plans written with closed ranges throughout never have
+    // one. Pinned as it is, so a change would be visible here.
+    it('a whole-segment cycle without a range is not priced, where a ranged padding cycle of the same size is', function () {
+        const whole = stream(['0-99999', '50000-99999']);
+        whole.data[4] = { index: 2 };
+        const padded = stream(['0-99999', '50000-99999']);
+        padded.data[4] = { index: 0, range: '0-49999', padding: true };
+        const from = stream(['0-99999', '50000-99999']);
+
+        expect(getSwitchDryTimeInSeconds(from, whole, 4, abrInputs)).to.be.null; // jshint ignore:line
+        expect(getSwitchDryTimeInSeconds(from, padded, 4, abrInputs)).to.be.a('number');
     });
 
     it('does not guess without a throughput', function () {

@@ -32,24 +32,37 @@ function makeLogger() {
     return { warn: sinon.spy(), error: sinon.spy() };
 }
 
-// Compute the approximate wire size that applyRequestPadding measures.
+// The request as HTTP/1.1 puts it on the wire, written out here from the
+// protocol rather than from the size model applyRequestPadding uses: the request
+// line, the Host header, the request's own headers, and the blank line after them.
 function wireSize(req) {
-    let size = req.url.length;
-    const headers = req.headers;
-    if (headers) {
-        for (const key in headers) {
-            const value = headers[key];
-            if (value) {
-                size += key.length + String(value).length + 4;
-            }
+    const url = new URL(req.url, window.location.href);
+    let text = 'GET ' + url.pathname + url.search + ' HTTP/1.1\r\n' + 'Host: ' + url.host + '\r\n';
+    for (const key in req.headers) {
+        if (req.headers[key]) {
+            text += key + ': ' + req.headers[key] + '\r\n';
         }
     }
-    return size;
+    return (text + '\r\n').length;
 }
 
-// ************************************************************************
+// paddingLengthBase is counted as the whole URL plus the headers. On the wire, the
+// request line and the Host header add "GET ", " HTTP/1.1\r\n", "Host: " and "\r\n",
+// the blank line adds "\r\n" (25 bytes in all), and the scheme and "//" of the URL
+// are not sent. So a request padded to a target is that target plus a constant
+// on the wire, the same for every request of one scheme.
+function onTheWire(target, url) {
+    return target + 25 - (new URL(url, window.location.href).protocol.length + 2);
+}
+
+// The size a request measures before padding, to set a target just above it.
+function measured(req) {
+    return wireSize(req) - onTheWire(0, req.url);
+}
+
+// ****************************************************************************
 // TESTS
-// ************************************************************************
+// ****************************************************************************
 
 describe('applyRequestPadding', function () {
 
@@ -64,21 +77,35 @@ describe('applyRequestPadding', function () {
 
     // A value that is not a usable number reaches the arithmetic as NaN, and
     // every NaN comparison is false, so each guard in applyRequestPadding falls
-    // through and the request goes out unpadded. This is the first test in the
-    // file to pass an unusable base, so it owns the module-scoped warn-once
-    // flag for paddingLengthBase.
-    it('non-numeric paddingLengthBase: URL is not modified and warns exactly once', function () {
+    // through and the request goes out unpadded.
+    it('non-numeric paddingLengthBase: URL is not modified', function () {
         const url = 'https://example.com/seg.m4s?padding=abc';
-        const logger = makeLogger();
         for (let i = 0; i < 5; i++) {
             const req = makeRequest(url, {});
-            applyRequestPadding(req, makeSettings('abc'), logger);
+            applyRequestPadding(req, makeSettings('abc'), makeLogger());
             expect(req.url).to.equal(url);
         }
-        const warnings = logger.warn.getCalls().filter(
-            c => c.args[0] && c.args[0].indexOf('paddingLengthBase') !== -1
-        );
-        expect(warnings.length).to.equal(1);
+    });
+
+    // The warning is given once per page, not once per request: its flag is
+    // module-scoped and never reset, so whether a given test sees the page's one
+    // warning depends on whether an earlier test, in any file, passed an unusable
+    // value first. What a test can pin in any order is that it is never repeated:
+    // at most one across many requests, and none to a later logger.
+    it('an unusable paddingLengthBase is warned about once per page, not once per request', function () {
+        const url = 'https://example.com/seg.m4s?padding=abc';
+        const first = makeLogger();
+        const later = makeLogger();
+        const about = (logger) => logger.warn.getCalls().filter(
+            c => c.args[0] && c.args[0].indexOf('paddingLengthBase') !== -1).length;
+        for (let i = 0; i < 5; i++) {
+            applyRequestPadding(makeRequest(url, {}), makeSettings('abc'), first);
+        }
+        for (let i = 0; i < 5; i++) {
+            applyRequestPadding(makeRequest(url, {}), makeSettings(NaN), later);
+        }
+        expect(about(first)).to.be.at.most(1);
+        expect(about(later)).to.equal(0);
     });
 
     it('NaN paddingLengthBase: URL is not modified', function () {
@@ -120,7 +147,7 @@ describe('applyRequestPadding', function () {
 
         applyRequestPadding(req, makeSettings(target), makeLogger());
 
-        expect(wireSize(req)).to.equal(target);
+        expect(wireSize(req)).to.equal(onTheWire(target, absolute));
     });
 
     it('a relative URL and its absolute equivalent reach the same wire size', function () {
@@ -182,26 +209,43 @@ describe('applyRequestPadding', function () {
     it('after padding, wire size equals paddingLengthBase (paddingLengthRandom = 0)', function () {
         const url = 'https://example.com/seg.m4s?padding=abc';
         const req = makeRequest(url, { Range: 'bytes=0-999' });
-        const paddingLengthBase = wireSize(req) + 30;
+        const paddingLengthBase = measured(req) + 30;
         applyRequestPadding(req, makeSettings(paddingLengthBase), makeLogger());
-        expect(wireSize(req)).to.equal(paddingLengthBase);
+        expect(wireSize(req)).to.equal(onTheWire(paddingLengthBase, url));
     });
 
     it('headers contribute to the measured size', function () {
         const url = 'https://example.com/seg.m4s?padding=abc';
         const reqNoHeaders = makeRequest(url, {});
         const reqWithHeader = makeRequest(url, { Range: 'bytes=0-999' });
-        const paddingLengthBase = wireSize(reqWithHeader) + 10;
+        const paddingLengthBase = measured(reqWithHeader) + 10;
 
         applyRequestPadding(reqNoHeaders, makeSettings(paddingLengthBase), makeLogger());
         applyRequestPadding(reqWithHeader, makeSettings(paddingLengthBase), makeLogger());
 
         // Both should reach the same paddingLengthBase wire size
-        expect(wireSize(reqNoHeaders)).to.equal(paddingLengthBase);
-        expect(wireSize(reqWithHeader)).to.equal(paddingLengthBase);
+        expect(wireSize(reqNoHeaders)).to.equal(onTheWire(paddingLengthBase, url));
+        expect(wireSize(reqWithHeader)).to.equal(onTheWire(paddingLengthBase, url));
 
         // The one without headers needs more zeros
         expect(reqNoHeaders.url.length).to.be.greaterThan(reqWithHeader.url.length);
+    });
+
+    // What the padding is for: requests that differ in path, query, and Range
+    // header go out at one size.
+    it('requests of different lengths padded to one target are the same size on the wire', function () {
+        const requests = [
+            makeRequest('https://example.com/a.m4s?padding=x1', {}),
+            makeRequest('https://example.com/video/rep_1000k/segment_000123.m4s?padding=t3fyjwc8',
+                { Range: 'bytes=0-999' }),
+            makeRequest('https://example.com/v/3.m4s?padding=k2&token=abcdef', { Range: 'bytes=1048576-2097151' }),
+            makeRequest('https://example.com/init.mp4', { Range: 'bytes=0-855' })
+        ];
+        requests.forEach((req) => applyRequestPadding(req, makeSettings(400), makeLogger()));
+
+        const sizes = requests.map(wireSize);
+        expect(new Set(sizes).size).to.equal(1);
+        expect(sizes[0]).to.equal(onTheWire(400, requests[0].url));
     });
 
     it('existing padding value is preserved as prefix of the extended value', function () {
@@ -222,58 +266,64 @@ describe('applyRequestPadding', function () {
             const req = makeRequest(url, {});
             applyRequestPadding(req, makeSettings(base, undefined, random), makeLogger());
             const size = wireSize(req);
-            expect(size).to.be.at.least(base);
-            expect(size).to.be.at.most(base + random);
+            expect(size).to.be.at.least(onTheWire(base, url));
+            expect(size).to.be.at.most(onTheWire(base + random, url));
             results.add(size);
         }
         // With 50 trials and a range of 100, we should see more than one distinct size
         expect(results.size).to.be.greaterThan(1);
     });
 
-    it('with paddingLengthRandom < 0, clamps to 0 and warns exactly once across calls', function () {
+    it('with paddingLengthRandom < 0, clamps to 0', function () {
         const base = 300;
-        const logger = makeLogger();
-        // First call with a negative random value, should warn once and clamp.
         for (let i = 0; i < 20; i++) {
             const url = 'https://example.com/seg.m4s?padding=abc';
             const req = makeRequest(url, {});
-            applyRequestPadding(req, makeSettings(base, undefined, -500), logger);
+            applyRequestPadding(req, makeSettings(base, undefined, -500), makeLogger());
             // Clamped: wire size must be exactly base (no downward jitter).
-            expect(wireSize(req)).to.equal(base);
+            expect(wireSize(req)).to.equal(onTheWire(base, url));
         }
-        // Warn once flag is module-scoped, so across repeated calls we expect
-        // at most one warning about the negative value. (Prior tests in this
-        // file never pass a negative random, so this is the first trip.)
-        const negativeWarnings = logger.warn.getCalls().filter(
-            c => c.args[0] && c.args[0].indexOf('paddingLengthRandom is not a non-negative number') !== -1
-        );
-        expect(negativeWarnings.length).to.equal(1);
     });
 
-    // The module-scoped warn-once flag for paddingLengthRandom was already
-    // spent by the negative-value test above, so this pins the clamp only.
+    // Once per page, as for paddingLengthBase above.
+    it('an unusable paddingLengthRandom is warned about once per page, not once per request', function () {
+        const url = 'https://example.com/seg.m4s?padding=abc';
+        const first = makeLogger();
+        const later = makeLogger();
+        const about = (logger) => logger.warn.getCalls().filter(
+            c => c.args[0] && c.args[0].indexOf('paddingLengthRandom is not a non-negative number') !== -1).length;
+        for (let i = 0; i < 20; i++) {
+            applyRequestPadding(makeRequest(url, {}), makeSettings(300, undefined, -500), first);
+        }
+        for (let i = 0; i < 5; i++) {
+            applyRequestPadding(makeRequest(url, {}), makeSettings(300, undefined, 'abc'), later);
+        }
+        expect(about(first)).to.be.at.most(1);
+        expect(about(later)).to.equal(0);
+    });
+
     it('with a non-numeric paddingLengthRandom, wire size is deterministically paddingLengthBase', function () {
         const base = 300;
         for (let i = 0; i < 10; i++) {
             const url = 'https://example.com/seg.m4s?padding=abc';
             const req = makeRequest(url, {});
             applyRequestPadding(req, makeSettings(base, undefined, 'abc'), makeLogger());
-            expect(wireSize(req)).to.equal(base);
+            expect(wireSize(req)).to.equal(onTheWire(base, url));
         }
     });
 
     it('with paddingLengthRandom = 0, wire size is deterministically paddingLengthBase', function () {
         const url = 'https://example.com/seg.m4s?padding=abc';
         const req = makeRequest(url, { Range: 'bytes=0-999' });
-        const base = wireSize(req) + 30;
+        const base = measured(req) + 30;
         applyRequestPadding(req, makeSettings(base, undefined, 0), makeLogger());
-        expect(wireSize(req)).to.equal(base);
+        expect(wireSize(req)).to.equal(onTheWire(base, url));
     });
 
     it('pad = 0 (already at paddingLengthBase): URL is not modified', function () {
         const url = 'https://example.com/seg.m4s?padding=abc';
         const req = makeRequest(url, {});
-        const paddingLengthBase = wireSize(req); // exactly at target
+        const paddingLengthBase = measured(req); // exactly at target
         applyRequestPadding(req, makeSettings(paddingLengthBase), makeLogger());
         expect(req.url).to.equal(url);
     });
@@ -329,7 +379,7 @@ describe('applyRequestPadding', function () {
         applyRequestPadding(first, makeSettings(200), makeLogger());
         applyRequestPadding(retried, makeSettings(200), makeLogger());
 
-        expect(wireSize(retried)).to.equal(200);
+        expect(wireSize(retried)).to.equal(onTheWire(200, RETRIED_URL));
         expect(wireSize(retried)).to.equal(wireSize(first));
     });
 
@@ -346,7 +396,7 @@ describe('applyRequestPadding', function () {
         applyRequestPadding(req, makeSettings(60), logger);
 
         expect(logger.warn.called).to.be.false; // jshint ignore:line
-        expect(wireSize(req)).to.equal(60);
+        expect(wireSize(req)).to.equal(onTheWire(60, RETRIED_URL));
     });
 
     it('the cache-busting value survives the collapse as the prefix', function () {
@@ -370,7 +420,7 @@ describe('applyRequestPadding', function () {
 
         expect(() => applyRequestPadding(req, makeSettings(target), logger)).to.not.throw();
 
-        expect(wireSize(req)).to.equal(target);
+        expect(wireSize(req)).to.equal(onTheWire(target, req.url));
         expect(logger.error.called).to.be.false; // jshint ignore:line
     });
 });
@@ -400,13 +450,19 @@ describe('DodgeFetchLoaderOverride', function () {
 
     it('extends URL before calling parent.load() when paddingLengthBase is set', function () {
         settings.update({ dodge: { paddingLengthBase: 1000, paddingLengthRandom: 0, queryParam: 'padding' } });
-        const parentLoad = sinon.stub();
+        // What the parent sends is what the request holds when load runs.
+        let sent = null;
+        const parentLoad = sinon.stub().callsFake((request) => {
+            sent = { url: request.url, headers: Object.assign({}, request.headers) };
+        });
         const override = DodgeFetchLoaderOverride.call({ context, parent: { load: parentLoad }, factory: {} });
         const url = 'https://example.com/seg.m4s?padding=abc';
-        const req = { url, headers: {} };
+        const req = { url, headers: { Range: 'bytes=0-999' } };
         override.load(req, {});
         expect(parentLoad.calledOnce).to.be.true; // jshint ignore:line
-        expect(req.url.length).to.be.greaterThan(url.length);
+        expect(parentLoad.firstCall.args[0]).to.equal(req);
+        expect(sent.url.length).to.be.greaterThan(url.length);
+        expect(wireSize(sent)).to.equal(onTheWire(1000, url));
     });
 
     it('preserves original request headers after padding', function () {
@@ -489,7 +545,7 @@ describe('Loader overrides pad only the requests the DodgeHandler selects', func
             expect(parentLoad.calledOnceWith(req)).to.be.true;
         });
 
-        it(name + ' asks about the request HTTPLoader handed over', function () {
+        it(name + ' asks about the request HTTPLoader passed on', function () {
             const fragmentRequest = { type: 'MediaSegment' };
             context._dodgeHandler = { shouldPadRequest: sinon.stub().returns(true) };
             const override = Override.call({ context, parent: { load: sinon.stub() }, factory: {} });
@@ -521,7 +577,7 @@ describe('DodgeXHRLoaderOverride', function () {
         Debug(context).getInstance();
         settings = Settings(context).getInstance();
         settings.update({ dodge: { paddingLengthBase: 0, paddingLengthRandom: 0, queryParam: 'padding' } });
-        // A defended source: the DodgeHandler pads every request (R8.9).
+        // A defended source: the DodgeHandler pads every request (WIRE-7).
         context._dodgeHandler = { shouldPadRequest: () => true };
     });
 
@@ -538,13 +594,19 @@ describe('DodgeXHRLoaderOverride', function () {
 
     it('extends URL before calling parent.load() when paddingLengthBase is set', function () {
         settings.update({ dodge: { paddingLengthBase: 1000, paddingLengthRandom: 0, queryParam: 'padding' } });
-        const parentLoad = sinon.stub();
+        // What the parent sends is what the request holds when load runs.
+        let sent = null;
+        const parentLoad = sinon.stub().callsFake((request) => {
+            sent = { url: request.url, headers: Object.assign({}, request.headers) };
+        });
         const override = DodgeXHRLoaderOverride.call({ context, parent: { load: parentLoad }, factory: {} });
         const url = 'https://example.com/seg.m4s?padding=abc';
-        const req = { url, headers: {} };
+        const req = { url, headers: { Range: 'bytes=0-999' } };
         override.load(req, {});
         expect(parentLoad.calledOnce).to.be.true; // jshint ignore:line
-        expect(req.url.length).to.be.greaterThan(url.length);
+        expect(parentLoad.firstCall.args[0]).to.equal(req);
+        expect(sent.url.length).to.be.greaterThan(url.length);
+        expect(wireSize(sent)).to.equal(onTheWire(1000, url));
     });
 
     it('preserves original request headers after padding', function () {
