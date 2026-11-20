@@ -1297,8 +1297,8 @@ function DodgeHandler(config) {
     }
 
     // dash.js playback events drive the clock; e.playingTime is the real playhead
-    // when playback (re)starts. It anchors the clock only where `play` did not, as
-    // after a seek of the viewer's, and otherwise resumes it.
+    // when playback (re)starts. It anchors the clock only where `play` did not,
+    // and otherwise resumes it.
     function _onPlaybackPlaying(e) {
         playheadClock.play(Date.now() / 1000, e.playingTime);
     }
@@ -1308,9 +1308,11 @@ function DodgeHandler(config) {
     }
 
     // Not triggered for an internal seek, which is how the gap controller jumps
-    // a hole, so only a seek of the viewer's starts the clock again.
-    function _onPlaybackSeeking() {
-        playheadClock.forget();
+    // a hole, so only a seek of the viewer's moves the clock. It goes to the
+    // target at once and waits there for the media released after the seek;
+    // the element plays again once each member's own appends of it are in.
+    function _onPlaybackSeeking(e) {
+        playheadClock.seek(Date.now() / 1000, e ? e.seekTime : NaN);
     }
 
     // A synthetic stall halts the real playhead with a rate of 0 when a member's own media runs out;

@@ -4586,14 +4586,30 @@ describe('DodgeHandler', function () {
             expect(dodgeHandler.getPlayheadClock().getTime(now())).to.be.closeTo(3, 1e-9);
         });
 
-        it('a seek of the viewer\'s starts it again from where playback resumes', function () {
+        // PACE-11: the element plays again once the member's own appends of the target's segment are in;
+        // the clock waits for the media released after the seek instead.
+        it('a seek of the viewer\'s moves it to the target at once, where it waits for media', function () {
+            const clock = dodgeHandler.getPlayheadClock();
             bus.trigger(Events.PLAYBACK_PLAYING, { playingTime: 0 });
+            clock.setEnd('video', 12);
             timers.tick(1000);
             bus.trigger(Events.PLAYBACK_SEEKING, { seekTime: 60, streamId: 'stream-1' });
-            expect(dodgeHandler.getPlayheadClock().getTime(now())).to.be.NaN; // jshint ignore:line
+            expect(clock.getTime(now())).to.be.closeTo(60, 1e-9);
+            timers.tick(500);
+            expect(clock.getTime(now())).to.be.closeTo(60, 1e-9);
+            clock.setEnd('video', 62);
+            timers.tick(300);
             bus.trigger(Events.PLAYBACK_PLAYING, { playingTime: 60 });
+            timers.tick(700);
+            expect(clock.getTime(now())).to.be.closeTo(61, 1e-9);
+        });
+
+        it('a seek before playback starts leaves it to start where playback is asked for', function () {
+            bus.trigger(Events.PLAYBACK_SEEKING, { seekTime: 30, streamId: 'stream-1' });
+            expect(dodgeHandler.getPlayheadClock().getTime(now())).to.be.NaN; // jshint ignore:line
+            bus.trigger(Events.PLAYBACK_STARTED, { startTime: 30 });
             timers.tick(1000);
-            expect(dodgeHandler.getPlayheadClock().getTime(now())).to.be.closeTo(61, 1e-9);
+            expect(dodgeHandler.getPlayheadClock().getTime(now())).to.be.closeTo(31, 1e-9);
         });
 
         it('a torn-down source forgets it', function () {

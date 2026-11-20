@@ -94,12 +94,75 @@ describe('Dodge playhead clock', function () {
         expect(clock.getRunTime(106)).to.be.closeTo(1, 1e-9);
     });
 
-    it('forgets everything on a seek of the viewer\'s, and starts again where playback resumes', function () {
+    it('forgets everything on a new source, and starts again where playback resumes', function () {
         clock.play(100, 0);
         clock.setEnd('video', 4);
         clock.forget();
         expect(clock.getTime(105)).to.be.NaN; // jshint ignore:line
         clock.play(105, 60);
         expect(clock.getTime(107)).to.be.closeTo(62, 1e-9);
+    });
+
+    // The element plays again once a member's own appends of the target's segment are in; the release
+    // that brings it is a moment the plan sets (PACE-11).
+    it('goes to the target of a seek of the viewer\'s at once, and waits there for media past it', function () {
+        clock.play(100, 0);
+        clock.setEnd('video', 20);
+        clock.setEnd('audio', 20);
+        clock.seek(105, 60);
+        expect(clock.getTime(105)).to.be.closeTo(60, 1e-9);
+        expect(clock.getTime(106)).to.be.closeTo(60, 1e-9);
+        clock.setEnd('video', 62);
+        clock.setEnd('audio', 62);
+        // The element starts playing later, at 106.4; the clock runs from the reports, and play() leaves it.
+        clock.play(106.4, 60);
+        expect(clock.getTime(107)).to.be.closeTo(61, 1e-9);
+    });
+
+    it('goes back to the target of a seek of the viewer\'s behind it', function () {
+        clock.play(100, 0);
+        clock.setEnd('video', 20);
+        clock.seek(110, 2);
+        clock.setEnd('video', 6);
+        expect(clock.getTime(111)).to.be.closeTo(3, 1e-9);
+    });
+
+    it('stays paused through a seek of the viewer\'s made while paused', function () {
+        clock.play(100, 0);
+        clock.setEnd('video', 20);
+        clock.pause(101);
+        clock.seek(102, 60);
+        clock.setEnd('video', 64);
+        expect(clock.getTime(105)).to.be.closeTo(60, 1e-9);
+        clock.play(105, 60);
+        expect(clock.getTime(106)).to.be.closeTo(61, 1e-9);
+    });
+
+    it('keeps counting run time through a seek of the viewer\'s', function () {
+        clock.play(100, 0);
+        clock.setEnd('video', 20);
+        clock.seek(101, 60);
+        expect(clock.getRunTime(103)).to.be.closeTo(3, 1e-9);
+    });
+
+    // Until the element plays again, the decoder has read nothing where the clock stands (PACE-11, SW-7).
+    it('is under way once playback starts, and after a seek of the viewer\'s again only once it resumes', function () {
+        expect(clock.isUnderWay()).to.be.false; // jshint ignore:line
+        clock.play(100, 0);
+        expect(clock.isUnderWay()).to.be.true; // jshint ignore:line
+        clock.seek(101, 60);
+        expect(clock.isUnderWay()).to.be.false; // jshint ignore:line
+        expect(clock.getTime(101)).to.be.closeTo(60, 1e-9);
+        clock.play(102, 60);
+        expect(clock.isUnderWay()).to.be.true; // jshint ignore:line
+        clock.forget();
+        expect(clock.isUnderWay()).to.be.false; // jshint ignore:line
+    });
+
+    it('has no time after a seek before playback starts, and starts where playback is asked for', function () {
+        clock.seek(100, 30);
+        expect(clock.getTime(101)).to.be.NaN; // jshint ignore:line
+        clock.play(101, 30);
+        expect(clock.getTime(102)).to.be.closeTo(31, 1e-9);
     });
 });

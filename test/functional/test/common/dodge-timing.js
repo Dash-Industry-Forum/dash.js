@@ -30,6 +30,10 @@ const SUPERSEDED_MS = 2;
 // A wait for media longer than this is a stall, not the playhead crossing a hole.
 const STALL_MS = 500;
 
+// A seek of the viewer's goes in a quiet stretch: no media request open, and none sent for this long,
+// longer than the wait between two requests of a burst.
+const SEEK_QUIET_MS = 150;
+
 // The content's media segments, by file extension (test/functional/lib/dodge-timing/fixtures.cjs).
 const MEDIA_TYPE_BY_EXTENSION = { m4v: 'video', m4a: 'audio' };
 
@@ -99,7 +103,8 @@ function _recordRequests(record) {
  *
  * @param {Object} item - The test vector.
  * @param {Object} options - `set`, `member`, `kind` ('defended' or 'plain'), `rate`, `settings`,
- *        `durationS` (the reference presentation's), `limitS` (stop after this much playback).
+ *        `durationS` (the reference presentation's), `limitS` (stop after this much playback), `seek`
+ *        (`{ afterS, toS }`: a seek of the viewer's to `toS`, `afterS` after the first request).
  * @returns {Promise<Object>} The session's record.
  */
 export async function playSession(item, options) {
@@ -154,6 +159,28 @@ export async function playSession(item, options) {
             paused: video.paused, frames: quality ? quality.totalVideoFrames : NaN });
     }, 50);
 
+    // The seek goes `afterS` after the session's first request, which is where its send times are measured
+    // from, or, if a burst is under way then, once it is over: every member's bursts come at the same points,
+    // so every member seeks between the same two of them.
+    let seekTimer = null;
+    if (options.seek) {
+        const isQuiet = () => {
+            const media = record.requests.filter((r) => _mediaType(r.path));
+            return media.every((r) => r.loadendMs !== undefined && performance.now() - r.sendMs >= SEEK_QUIET_MS);
+        };
+        seekTimer = setInterval(() => {
+            const first = record.requests[0];
+            if (!first || performance.now() - first.sendMs < options.seek.afterS * 1000 || !isQuiet()) {
+                return;
+            }
+            clearInterval(seekTimer);
+            seekTimer = null;
+            record.events.push({ name: 'SEEK', ms: performance.now(), time: video.currentTime, to: options.seek.toS,
+                mediaType: null });
+            player.seek(options.seek.toS);
+        }, 1);
+    }
+
     record.startMs = performance.now();
     playerAdapter.attachSource(url);
 
@@ -167,6 +194,9 @@ export async function playSession(item, options) {
         .map((e) => String(e && e.error ? (e.error.message || e.error.code) : e));
 
     clearInterval(frameTimer);
+    if (seekTimer !== null) {
+        clearInterval(seekTimer);
+    }
     Object.keys(handlers).forEach((name) => player.off(events[name], handlers[name]));
     player.off(events.BUFFER_LEVEL_UPDATED, onLevel);
     player.off(events.QUALITY_CHANGE_REQUESTED, onQuality);
@@ -331,8 +361,13 @@ function _playingMs(record) {
  */
 function _bufferedEndTrace(record, mediaType) {
     const playingMs = _playingMs(record);
+    // From a seek of the viewer's until the element plays again, the playhead the level is measured against stands
+    // at the target, so the end follows the wall clock there and says nothing about when the plan's media came.
+    const seek = record.events.find((e) => e.name === 'SEEK');
+    const resumed = seek ? record.events.find((e) => e.name === 'PLAYBACK_PLAYING' && e.ms > seek.ms) : null;
+    const isHeld = (ms) => !!seek && ms >= seek.ms && (!resumed || ms <= resumed.ms);
     const reports = record.levels
-        .filter((l) => l.mediaType === mediaType && l.ms > playingMs && typeof l.level === 'number')
+        .filter((l) => l.mediaType === mediaType && l.ms > playingMs && typeof l.level === 'number' && !isHeld(l.ms))
         .map((l) => ({ ms: l.ms - playingMs, level: l.level, end: l.level + (l.ms - playingMs) / 1000 }));
     return reports.filter((r, i) => i === reports.length - 1 || reports[i + 1].ms - r.ms >= SUPERSEDED_MS);
 }
@@ -341,12 +376,14 @@ function _bufferedEndTrace(record, mediaType) {
  * The plateaus of a session's buffered end: one per stretch between releases, each with its value (the
  * median) and how far the end moved within it. A release moves the end up by a segment's nominal duration
  * in an instant, and the reports come at most a few hundred milliseconds apart, so a rise of more than
- * RELEASE_STEP_S from one report to the next starts a new plateau. Reports with almost nothing
- * buffered are left out: the reported level cannot fall below zero, so there the end follows
- * the wall clock, not the media.
+ * RELEASE_STEP_S from one report to the next starts a new plateau, and so does a seek of the viewer's, which moves
+ * the playhead the level is measured against. Reports with almost nothing buffered are left out: the reported level
+ * cannot fall below zero, so there the end follows the wall clock, not the media.
  */
 export function bufferedEndPlateaus(record, mediaType) {
     const trace = _bufferedEndTrace(record, mediaType).filter((p) => p.level > 0.1);
+    const seek = record.events.find((e) => e.name === 'SEEK');
+    const seekMs = seek ? seek.ms - _playingMs(record) : Infinity;
     const plateaus = [];
     let current = [];
     const close = () => {
@@ -362,7 +399,7 @@ export function bufferedEndPlateaus(record, mediaType) {
         current = [];
     };
     trace.forEach((p, i) => {
-        if (i > 0 && p.end - trace[i - 1].end > RELEASE_STEP_S) {
+        if (i > 0 && (p.end - trace[i - 1].end > RELEASE_STEP_S || (trace[i - 1].ms < seekMs && p.ms >= seekMs))) {
             close();
         }
         current.push(p);
@@ -374,8 +411,9 @@ export function bufferedEndPlateaus(record, mediaType) {
 }
 
 /**
- * Two sessions' plateaus compared one by one. Returns the largest difference between their values
- * and the largest spread within a plateau in either, both in milliseconds.
+ * Two sessions' plateaus compared one by one. Returns the largest difference between their values, before a seek
+ * of the viewer's and after it (`afterSeekValueMs`), and the largest spread within a plateau in either, all in
+ * milliseconds.
  *
  * This is the quantity the scheduler decides on. A defended stream's level is measured against a playhead
  * that runs on the wall clock, so its buffered end against the wall clock holds still between releases and
@@ -394,18 +432,29 @@ export function plateauParity(a, b, mediaType) {
     const pa = bufferedEndPlateaus(a, mediaType).slice(0, -1).filter((p) => p.endMs < untilMs);
     const pb = bufferedEndPlateaus(b, mediaType).slice(0, -1).filter((p) => p.endMs < untilMs);
     const n = Math.min(pa.length, pb.length);
+    const seekA = _seekMs(a);
+    const seekB = _seekMs(b);
     let valueMs = 0;
+    let afterSeekValueMs = 0;
     let spreadMs = 0;
     let at = -1;
     for (let i = 0; i < n; i++) {
         const d = Math.abs(pa[i].value - pb[i].value) * 1000;
-        if (d > valueMs) {
+        if (pa[i].startMs >= seekA || pb[i].startMs >= seekB) {
+            afterSeekValueMs = Math.max(afterSeekValueMs, d);
+        } else if (d > valueMs) {
             valueMs = d;
             at = i;
         }
         spreadMs = Math.max(spreadMs, pa[i].spreadMs, pb[i].spreadMs);
     }
-    return { n, counts: [pa.length, pb.length], valueMs, spreadMs, at, untilMs };
+    return { n, counts: [pa.length, pb.length], valueMs, afterSeekValueMs, spreadMs, at, untilMs };
+}
+
+// When a seek of the viewer's was asked for, after playback began; Infinity without one.
+function _seekMs(record) {
+    const seek = record.events.find((e) => e.name === 'SEEK');
+    return seek ? seek.ms - _playingMs(record) : Infinity;
 }
 
 /**
@@ -417,9 +466,16 @@ export function plateauParity(a, b, mediaType) {
 function _firstStallMs(record) {
     const playingMs = _playingMs(record);
     const duration = record.frames.length ? record.frames[record.frames.length - 1].duration : NaN;
+    // A seek of the viewer's waits for the target's media; that is not a stall.
+    const seek = record.events.find((e) => e.name === 'SEEK');
+    const seekResumed = seek ? record.events.find((e) => e.name === 'PLAYBACK_PLAYING' && e.ms > seek.ms) : null;
+    const seekEndMs = seek ? (seekResumed ? seekResumed.ms : Infinity) : -Infinity;
     for (let i = 0; i < record.events.length; i++) {
         const e = record.events[i];
         if (e.name !== 'PLAYBACK_WAITING' || e.ms <= playingMs || e.time >= duration - 0.25) {
+            continue;
+        }
+        if (seek && e.ms >= seek.ms && e.ms <= seekEndMs) {
             continue;
         }
         const resumed = record.events.slice(i + 1).find((later) => later.name === 'PLAYBACK_PLAYING');

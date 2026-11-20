@@ -50,6 +50,8 @@ describe('DodgeBufferControllerOverride', function () {
             getType: sinon.stub().returns('video'),
             getIsBufferingCompleted: sinon.stub().returns(false),
             setIsBufferingCompleted: sinon.stub(),
+            prepareForPlaybackSeek: sinon.stub().resolves(),
+            hasBufferAtTime: sinon.stub().returns(false),
         };
 
         dashHandler = {
@@ -147,6 +149,109 @@ describe('DodgeBufferControllerOverride', function () {
             expect(mockParent.setMockBuffer.firstCall.args[0]).to.be.closeTo(7, 1e-9);
         });
 
+    });
+
+    // PACE-6: the variance banked is where the buffered media ends against where the released segments end
+    // nominally. A seek to where nothing is buffered clears that media; StreamProcessor calls
+    // prepareForPlaybackSeek only then.
+    describe('prepareForPlaybackSeek, a seek to where nothing is buffered', function () {
+        // A 4 s segment starting nominally at `startTime`, whose append added `actualDuration` to the buffer.
+        const released = (startTime, actualDuration) => ({ representation: { segmentDuration: 4 }, actualDuration,
+            request: { startTime, duration: 4, buffer: true } });
+
+        beforeEach(function () {
+            mockParent.getRangeAt = sinon.stub().returns(null);
+        });
+
+        it('is passed on to the parent', async function () {
+            await override.prepareForPlaybackSeek();
+            expect(mockParent.prepareForPlaybackSeek.calledOnce).to.be.true; // jshint ignore:line
+        });
+
+        // A segment that sits 0.2 s later than its nominal start (a hole before it) banks -0.2 s, which the next
+        // segment, overlapping it, gives back. A seek between the two leaves the -0.2 s behind for good unless
+        // the first release after it sets the variance from where its own media ends.
+        it('the first release after it sets the variance from its media\'s end against its nominal end', function () {
+            override.onBufferCycleLoaded(released(24, 4.2));
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(-0.2, 1e-9);
+            override.prepareForPlaybackSeek();
+            mockParent.getRangeAt.withArgs(34).returns({ start: 32, end: 36 });
+            override.onBufferCycleLoaded(released(32, 4));
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(0, 1e-9);
+        });
+
+        it('a release whose media starts late after it banks where its media ends', function () {
+            override.prepareForPlaybackSeek();
+            mockParent.getRangeAt.withArgs(26).returns({ start: 24.2, end: 28.2 });
+            override.onBufferCycleLoaded(released(24, 4));
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(-0.2, 1e-9);
+        });
+
+        it('later releases accumulate again', function () {
+            override.prepareForPlaybackSeek();
+            mockParent.getRangeAt.withArgs(34).returns({ start: 32, end: 36 });
+            override.onBufferCycleLoaded(released(32, 4));
+            mockParent.getRangeAt.withArgs(38).returns({ start: 32, end: 40.2 });
+            override.onBufferCycleLoaded(released(36, 4.2));
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(-0.2, 1e-9);
+        });
+
+        // Media kept through the seek still ends where the variance banked describes; a release behind its end
+        // does not end its range.
+        it('a release that does not end its buffered range accumulates as before', function () {
+            override.onBufferCycleLoaded(released(20, 3.9));
+            override.prepareForPlaybackSeek();
+            mockParent.getRangeAt.withArgs(34).returns({ start: 20, end: 44 });
+            override.onBufferCycleLoaded(released(32, 3.9));
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(0.2, 1e-9);
+        });
+
+        it('without a seek, a release accumulates whatever its range', function () {
+            override.onBufferCycleLoaded(released(24, 4.2));
+            mockParent.getRangeAt.withArgs(34).returns({ start: 32, end: 36 });
+            override.onBufferCycleLoaded(released(32, 4));
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(-0.2, 1e-9);
+        });
+    });
+
+    // PACE-7: StreamProcessor keeps the buffer where a seek of the viewer's points to in media,
+    // and otherwise clears it and fetches from there.
+    describe('hasBufferAtTime, where a seek of the viewer\'s lands', function () {
+        let smallGapLimit;
+
+        beforeEach(function () {
+            smallGapLimit = Settings(context).getInstance().get().streaming.gaps.smallGapLimit;
+            dashHandler.getIsDefended = sinon.stub().returns(true);
+            mockParent.getRangeAt = sinon.stub().returns(null);
+            mockParent.getRangeAt.withArgs(12.1, smallGapLimit).returns({ start: 0, end: 30 });
+        });
+
+        afterEach(function () {
+            Settings(context).getInstance().reset();
+        });
+
+        it('a defended stream counts a time in a hole the gap controller jumps as buffered', function () {
+            expect(override.hasBufferAtTime(12.1)).to.be.true; // jshint ignore:line
+        });
+
+        it('a defended stream counts a time in no range and in no such hole as not buffered', function () {
+            expect(override.hasBufferAtTime(40)).to.be.false; // jshint ignore:line
+        });
+
+        it('a defended stream counts what dash.js counts as buffered', function () {
+            mockParent.hasBufferAtTime.withArgs(30).returns(true);
+            expect(override.hasBufferAtTime(30)).to.be.true; // jshint ignore:line
+        });
+
+        it('a stream that is not defended gets dash.js\'s answer', function () {
+            dashHandler.getIsDefended.returns(false);
+            expect(override.hasBufferAtTime(12.1)).to.be.false; // jshint ignore:line
+        });
+
+        it('with gap jumping off, dash.js\'s answer', function () {
+            Settings(context).getInstance().update({ streaming: { gaps: { jumpGaps: false } } });
+            expect(override.hasBufferAtTime(12.1)).to.be.false; // jshint ignore:line
+        });
     });
 
     // onPaddingLoaded
@@ -565,6 +670,25 @@ describe('DodgeBufferControllerOverride', function () {
             expect(override._getPlayheadLag()).to.be.closeTo(3, 1e-6);
         });
 
+        // PACE-6, PACE-11: until the first release after a seek to where nothing is buffered, the variance banked
+        // describes media the seek cleared, and a release whose append the seek aborts adds nothing.
+        it('after a seek to where nothing is buffered, it waits at the target for the first release', function () {
+            override.onBufferCycleLoaded({ representation: { segmentDuration: 2 }, actualDuration: 1.5 });
+            mockParent.appendToBuffer.returns(new Promise(() => {}));
+            override._onMediaFragmentLoaded({
+                chunk: { segmentType: 'MediaSegment', index: 50,
+                    representation: { id: 'video_1000k', segmentDuration: 2 } },
+                request: { buffer: true, trail: false }
+            });
+            playbackController.getTime.returns(140);
+            mockParent.getRangeAt.returns(null);
+            playheadClock.seek(now(), 140);
+            override.prepareForPlaybackSeek();
+            override.updateBufferLevel();
+            clock.tick(2000);
+            expect(playheadClock.getTime(now())).to.be.closeTo(140, 1e-6);
+        });
+
         it('in the trailing phase it stops at the end of the real media', function () {
             mockParent.getRangeAt.returns({ start: 0, end: 101 });
             override.onBufferCycleLoaded({ representation: { segmentDuration: 2 }, actualDuration: 1.5 });
@@ -828,6 +952,12 @@ describe('DodgeBufferControllerOverride', function () {
             const chunk = segmentAt(mid, 6, 185856);
             expect(await append(chunk)).to.equal(chunk);
         });
+
+        it('appends as it came an overlap after a seek of the viewer\'s, until playback resumes', async function () {
+            playheadClock.seek(Date.now() / 1000, 11.833);
+            const chunk = segmentAt(mid, 6, 185856);
+            expect(await append(chunk)).to.equal(chunk);
+        });
     });
 
     // SW-7. A segment the runtime fetched again after a resume replaces the
@@ -863,6 +993,13 @@ describe('DodgeBufferControllerOverride', function () {
         });
 
         it('before playback begins, appends a better copy of the segment the playhead stands at', async function () {
+            expect(await override.appendUpgrade(media(high))).to.be.true; // jshint ignore:line
+        });
+
+        it('until playback resumes after a viewer\'s seek, appends a better copy at its target', async function () {
+            playheadClock.play(Date.now() / 1000, 0);
+            playheadClock.seek(Date.now() / 1000, 0.5);
+            playbackController.getTime.returns(0.5);
             expect(await override.appendUpgrade(media(high))).to.be.true; // jshint ignore:line
         });
 

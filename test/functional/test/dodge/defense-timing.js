@@ -210,7 +210,8 @@ Utils.getTestvectorsForTestcase(TESTCASE).filter((item) => item.timing).forEach(
             kind,
             rate: timing.rate,
             settings: _settings(timing, member),
-            durationS: timing.durationS
+            durationS: timing.durationS,
+            seek: timing.seek
         });
 
         if (!warmUpScheduled) {
@@ -263,16 +264,30 @@ Utils.getTestvectorsForTestcase(TESTCASE).filter((item) => item.timing).forEach(
 
         it('The members\' buffer levels move by the same steps at the same points', function () {
             const failures = [];
+            // After a seek of the viewer's, every session's level is measured from the response that releases
+            // the target's segment, whose arrival varies by some milliseconds in every session, the reference's
+            // included. There, the members are held to TOLERANCE_FACTOR times what the calibration pair differs
+            // by, as send times are.
+            let calibrationAfterSeekMs = 0;
+            pairs().filter((pair) => pair.calibration).forEach((pair) => {
+                MEDIA_TYPES.forEach((type) => {
+                    calibrationAfterSeekMs = Math.max(calibrationAfterSeekMs,
+                        plateauParity(pair.a, pair.b, type).afterSeekValueMs);
+                });
+            });
+            const afterSeekToleranceMs = Math.max(LEVEL_TOLERANCE_MS, TOLERANCE_FACTOR * calibrationAfterSeekMs);
             pairs().forEach((pair) => {
                 MEDIA_TYPES.forEach((type) => {
                     const parity = plateauParity(pair.a, pair.b, type);
                     _report('level', { vector: item.name, pair: pair.label, type, n: parity.n, counts: parity.counts,
-                        valueMs: _round(parity.valueMs), spreadMs: _round(parity.spreadMs), at: parity.at,
-                        untilMs: _round(parity.untilMs) });
+                        valueMs: _round(parity.valueMs), afterSeekValueMs: _round(parity.afterSeekValueMs),
+                        afterSeekToleranceMs: _round(afterSeekToleranceMs), spreadMs: _round(parity.spreadMs),
+                        at: parity.at, untilMs: _round(parity.untilMs) });
                     // Compared as far as both sessions go: a member whose content ends early ends its session
                     // when its trailing padding is done, while the reference plays on. A plateau missing in the
                     // middle shows as a difference of a whole segment.
-                    if (parity.valueMs > LEVEL_TOLERANCE_MS || parity.spreadMs > LEVEL_TOLERANCE_MS) {
+                    if (parity.valueMs > LEVEL_TOLERANCE_MS || parity.spreadMs > LEVEL_TOLERANCE_MS ||
+                            (!pair.calibration && parity.afterSeekValueMs > afterSeekToleranceMs)) {
                         failures.push({ label: pair.label, text: `${pair.label} ${type}: ${JSON.stringify(parity)}` });
                     }
                 });

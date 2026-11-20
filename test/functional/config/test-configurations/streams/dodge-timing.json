@@ -244,6 +244,99 @@
                     }
                 }
             }
+        },
+        {
+            "name": "Holes in the video or the audio, and a shorter member that trails, at 100 Mbit/s, with a seek of the viewer's past the buffered media",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "base",
+                "rate": "c100",
+                "durationS": 64,
+                "reference": "reference",
+                "members": [
+                    "video-holes",
+                    "audio-holes",
+                    "short"
+                ],
+                "repetitions": 2,
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        }
+                    }
+                },
+                "seek": {
+                    "afterS": 16,
+                    "toS": 34
+                }
+            }
+        },
+        {
+            "name": "Members that append different amounts, or through a quality override, at 100 Mbit/s, with a seek of the viewer's past the buffered media",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "append",
+                "rate": "c100",
+                "durationS": 64,
+                "reference": "low",
+                "members": [
+                    "high",
+                    "override"
+                ],
+                "repetitions": 3,
+                "compareSendTimes": true,
+                "memberSettings": {
+                    "low": {
+                        "streaming": {
+                            "abr": {
+                                "initialBitrate": {
+                                    "video": 1100
+                                }
+                            }
+                        }
+                    },
+                    "high": {
+                        "streaming": {
+                            "abr": {
+                                "initialBitrate": {
+                                    "video": 5000
+                                }
+                            }
+                        }
+                    },
+                    "override": {
+                        "streaming": {
+                            "abr": {
+                                "initialBitrate": {
+                                    "video": 5000
+                                }
+                            }
+                        }
+                    }
+                },
+                "compareBufferDirectives": false,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        }
+                    }
+                },
+                "seek": {
+                    "afterS": 16,
+                    "toS": 34
+                }
+            }
         }
     ]
 }

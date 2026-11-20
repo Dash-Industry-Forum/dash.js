@@ -42,7 +42,7 @@
  * playback rate. It stops only where a player without holes would stop: on a
  * pause, and where the buffer ends, until the next append. No runtime seek
  * moves it, so what a seek costs the real playhead never reaches the level.
- * A manual seek starts it again from where playback resumes.
+ * A manual seek moves it to the seek's target, where it waits for media.
  *
  * Times are wall-clock seconds (`nowInSeconds`) and media seconds.
  *
@@ -65,6 +65,8 @@ export function createPlayheadClock() {
     let runInSeconds = 0;
     // Per media type ('video', 'audio'), where its buffered media ends; the clock never passes the lowest.
     const bufferEndsInSeconds = new Map();
+    // A seek of the viewer's moved the clock, and the element has not played since.
+    let isAwaitingPlay = false;
 
     // The earliest buffered end over all media types: playback cannot go past it without stalling.
     function _getEarliestBufferEnd() {
@@ -90,9 +92,10 @@ export function createPlayheadClock() {
 
     /**
      * Playback is under way at media time `playheadInSeconds`. The first call
-     * starts the clock there. Later ones, after a pause or a seek of the
-     * runtime's own, leave its time alone: the real playhead is behind
-     * it by what the seek cost.
+     * starts the clock there. Later ones, after a pause or a seek, leave its
+     * time alone: after a seek of the runtime's own the real playhead is
+     * behind it by what the seek cost, and a seek of the viewer's has
+     * moved it already (seek()).
      *
      * @param {number} nowInSeconds - Wall clock.
      * @param {number} playheadInSeconds - The real playhead.
@@ -108,6 +111,7 @@ export function createPlayheadClock() {
             _advance(nowInSeconds);
         }
         isRunning = true;
+        isAwaitingPlay = false;
         wallClockInSeconds = nowInSeconds;
     }
 
@@ -122,17 +126,54 @@ export function createPlayheadClock() {
     }
 
     /**
-     * A manual seek, or a new source: the clock starts again at the next
-     * `play`, and the buffered ends are reported afresh.
+     * A new source: the clock starts again at the next `play`, and the
+     * buffered ends are reported afresh.
      * 
-     * Called on PLAYBACK_SEEKING (a manual seek; dash.js's internal gap seeks
-     * do not fire it), a new extended manifest, a stream teardown and reset; the
-     * next play() re-anchors at the new position.
+     * Called on a new extended manifest, a stream teardown and reset, and by
+     * seek() before playback has started; the next play() re-anchors at the
+     * new position.
      */
     function forget() {
         isAnchored = false;
         isRunning = false;
+        isAwaitingPlay = false;
         bufferEndsInSeconds.clear();
+    }
+
+    /**
+     * A seek of the viewer's to `targetInSeconds`. During playback the clock
+     * goes there at once, running or paused as it was, and waits there until
+     * a stream reports media past it: from the response that releases the
+     * target's segment, a moment the plan sets, as at startup. Started again
+     * where the element plays, it would wait on each member's own appends of
+     * that segment. Before playback has started it forgets, and starts where
+     * playback is asked for.
+     *
+     * @param {number} nowInSeconds - Wall clock.
+     * @param {number} targetInSeconds - Where the seek goes.
+     */
+    function seek(nowInSeconds, targetInSeconds) {
+        if (!isAnchored || isNaN(targetInSeconds)) {
+            forget();
+            return;
+        }
+        _advance(nowInSeconds);
+        timeInSeconds = targetInSeconds;
+        Array.from(bufferEndsInSeconds.keys()).forEach((type) => {
+            bufferEndsInSeconds.set(type, targetInSeconds);
+        });
+        isAwaitingPlay = true;
+    }
+
+    /**
+     * Whether playback has started, and played again since a seek of the
+     * viewer's: until then the decoder has read nothing where the playhead
+     * stands, and the clock may already have a time.
+     *
+     * @returns {boolean}
+     */
+    function isUnderWay() {
+        return isAnchored && !isAwaitingPlay;
     }
 
     /**
@@ -193,9 +234,11 @@ export function createPlayheadClock() {
         play,
         pause,
         forget,
+        seek,
         setRate,
         setEnd,
         getTime,
         getRunTime,
+        isUnderWay,
     };
 }
