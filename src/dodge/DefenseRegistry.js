@@ -596,6 +596,8 @@ function computeDataCycleFull(data, isProgressiveBatch, label, logger, carry = n
 function releaseBursts(data) {
     const buffDirectives = [];
     const releasedBy = new Map();
+    // Per burst, whether its buffer directive releases a real segment.
+    const isRealRelease = [];
     const pending = new Set();
     for (let i = 0; i < data.length; i++) {
         const cycle = data[i];
@@ -609,6 +611,7 @@ function releaseBursts(data) {
         const burst = buffDirectives.length;
         buffDirectives.push(i);
         const target = cycle.buffer === true ? Array.from(pending) : cycle.buffer.map(Number);
+        isRealRelease.push(target.length > 0);
         for (let k = 0; k < target.length; k++) {
             if (!releasedBy.has(target[k])) {
                 releasedBy.set(target[k], burst);
@@ -616,7 +619,60 @@ function releaseBursts(data) {
             pending.delete(target[k]);
         }
     }
-    return { buffDirectives, releasedBy };
+    return { buffDirectives, releasedBy, isRealRelease };
+}
+
+/**
+ * One past the highest segment index a real cycle names: the first trailing index.
+ * @param {Array} data - Data cycles.
+ * @returns {number}
+ */
+function _computeFirstTrailingIndex(data) {
+    let top = -1;
+    for (let i = 0; i < data.length; i++) {
+        if (!data[i].padding) {
+            top = Math.max(top, Number(data[i].index));
+        }
+    }
+    return top + 1;
+}
+
+/**
+ * releaseBursts with a stream's trailing buffer directives counted in. Past the last
+ * real cycle, a buffer directive that releases no real segment is a trailing buffer
+ * directive: where a longer member of an anonymity set releases a segment, a shorter
+ * member releases no real one. Each trailing buffer directive releases a trailing
+ * index instead, counted on from one past the last real segment, so that the
+ * functions below read a member in its trailing padding as they read a longer
+ * member at the same cursor: what a switch resumes for, where it resumes, and
+ * what the switch guard prices (SW-3, SW-8).
+ * 
+ * A progressive stream has none until it is finalized, since its last real cycle
+ * is not known before.
+ *
+ * @param {Object} stream - A defended stream with a `data` array.
+ * @returns {{buffDirectives: number[], releasedBy: Map<number, number>, firstTrailingIndex: number,
+ *            trailingIndexByPosition: Map<number, number>}} releasedBy maps trailing indices to their bursts
+ *          as it maps segments; trailingIndexByPosition maps a trailing buffer directive's position to its
+ *          index.
+ */
+function _computeReleasesWithTrailing(stream) {
+    const data = stream['data'] || [];
+    const { buffDirectives, releasedBy, isRealRelease } = releaseBursts(data);
+    const firstTrailingIndex = _computeFirstTrailingIndex(data);
+    const trailingIndexByPosition = new Map();
+    if (!stream['progressive']) {
+        const maxNoPad = computeMaxNoPad(data);
+        let next = firstTrailingIndex;
+        for (let burst = 0; burst < buffDirectives.length; burst++) {
+            if (buffDirectives[burst] > maxNoPad && !isRealRelease[burst]) {
+                trailingIndexByPosition.set(buffDirectives[burst], next);
+                releasedBy.set(next, burst);
+                next++;
+            }
+        }
+    }
+    return { buffDirectives, releasedBy, firstTrailingIndex, trailingIndexByPosition };
 }
 
 /**
@@ -925,7 +981,9 @@ export function getCycleIndexBySegmentIndex(stream, segmentIndex) {
 /**
  * Position a resume should start from to obtain `segmentIndex`: the start of
  * the burst (group of cycles that share a buffer directive) containing the
- * segment's first piece, or as specified by prefetchBursts.
+ * segment's first piece, or as specified by prefetchBursts. A trailing index
+ * (_computeReleasesWithTrailing) has no piece, so without prefetchBursts it
+ * resumes at the start of the burst that releases it.
  *
  * @param {Object} stream - A defended stream with a `data` array.
  * @param {number} segmentIndex
@@ -933,13 +991,13 @@ export function getCycleIndexBySegmentIndex(stream, segmentIndex) {
  */
 export function getResumeCycleIndex(stream, segmentIndex) {
     const data = stream['data'] || [];
-    if (stream['prefetchBursts'] !== undefined) {
-        const { buffDirectives, releasedBy } = releaseBursts(data);
+    const { buffDirectives, releasedBy, firstTrailingIndex } = _computeReleasesWithTrailing(stream);
+    if (stream['prefetchBursts'] !== undefined || Number(segmentIndex) >= firstTrailingIndex) {
         const release = releasedBy.get(Number(segmentIndex));
         if (release === undefined) {
             return -1;
         }
-        const burst = Math.max(0, release - stream['prefetchBursts']);
+        const burst = Math.max(0, release - (stream['prefetchBursts'] || 0));
         return burst === 0 ? 0 : buffDirectives[burst - 1] + 1;
     }
     let at = -1;
@@ -960,19 +1018,45 @@ export function getResumeCycleIndex(stream, segmentIndex) {
 }
 
 /**
- * Position of the buffer directive that releases `segmentIndex`, or -1 when no
- * directive does. Read off buffer directives only, so the same for every member
- * of an anonymity set (getResumeCycleIndex).
+ * Position of the buffer directive that releases `segmentIndex`, a segment or a
+ * trailing index (_computeReleasesWithTrailing), or -1 when no directive does. Read off
+ * buffer directives only, so the same for every member of an anonymity set
+ * (getResumeCycleIndex).
  *
  * @param {Object} stream - A defended stream with a `data` array.
  * @param {number} segmentIndex
  * @returns {number}
  */
 export function getReleaseCycleIndex(stream, segmentIndex) {
-    const { buffDirectives, releasedBy } = releaseBursts(stream['data'] || []);
+    const { buffDirectives, releasedBy } = _computeReleasesWithTrailing(stream);
     const burst = releasedBy.get(Number(segmentIndex));
 
     return burst === undefined ? -1 : buffDirectives[burst];
+}
+
+/**
+ * One past the last real segment: the index a stream's first trailing buffer directive
+ * releases (_computeReleasesWithTrailing). An index at or past it is not a segment.
+ *
+ * @param {Object} stream - A defended stream with a `data` array.
+ * @returns {number}
+ */
+export function getFirstTrailingIndex(stream) {
+    return _computeFirstTrailingIndex(stream['data'] || []);
+}
+
+/**
+ * The trailing index the buffer directive at `position` releases, or -1 when it
+ * is not a trailing buffer directive (_computeReleasesWithTrailing).
+ *
+ * @param {Object} stream - A defended stream with a `data` array.
+ * @param {number} position
+ * @returns {number}
+ */
+export function getTrailingReleaseIndex(stream, position) {
+    const index = _computeReleasesWithTrailing(stream).trailingIndexByPosition.get(position);
+
+    return index === undefined ? -1 : index;
 }
 
 /**
@@ -989,12 +1073,13 @@ export function getCycleBytes(cycle) {
 }
 
 /**
- * The lowest segment whose buffer directive has not gone out before `position`:
- * what a representation switch with the cursor at `position` resumes for. The
- * cursor's own request may still be in flight, so a buffer directive at
- * `position` counts as not gone out. Read off buffer directives only,
- * so the same for every member of an anonymity set at the same cursor
- * (getResumeCycleIndex).
+ * The lowest segment or trailing index (_computeReleasesWithTrailing) whose buffer
+ * directive has not gone out before `position`: what a representation switch
+ * with the cursor at `position` resumes for. The cursor's own request may still
+ * be in flight, so a buffer directive at `position` counts as not gone out. Read
+ * off buffer directives only, so the same for every member of an anonymity set
+ * at the same cursor (getResumeCycleIndex), in its trailing padding or not. 
+ * Past every buffer directive, one past the last trailing index.
  *
  * @param {Object} stream - A defended stream with a `data` array.
  * @param {number} position
@@ -1002,21 +1087,25 @@ export function getCycleBytes(cycle) {
  */
 export function getReleasedFloor(stream, position) {
     const data = stream['data'] || [];
-    const { buffDirectives, releasedBy } = releaseBursts(data);
+    const { buffDirectives, releasedBy, firstTrailingIndex, trailingIndexByPosition } =
+        _computeReleasesWithTrailing(stream);
     let floor = Infinity;
-    let top = -1;
     for (let i = 0; i < data.length; i++) {
         if (data[i].padding) {
             continue;
         }
         const idx = Number(data[i].index);
-        top = Math.max(top, idx);
         const release = releasedBy.get(idx);
         if (release === undefined || buffDirectives[release] >= position) {
             floor = Math.min(floor, idx);
         }
     }
-    return floor === Infinity ? top + 1 : floor;
+    trailingIndexByPosition.forEach((index, at) => {
+        if (at >= position) {
+            floor = Math.min(floor, index);
+        }
+    });
+    return floor === Infinity ? firstTrailingIndex + trailingIndexByPosition.size : floor;
 }
 
 /**

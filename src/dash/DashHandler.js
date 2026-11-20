@@ -465,6 +465,7 @@ function DashHandler(config) {
     function getRemainingInitCycles() { return -1; }
     function restartInitCycles() { return -1; }
     function isDefendedPlanFinished() { return false; }
+    function getSwitchFloor() { return -Infinity; }
 
     instance = {
         getCurrentIndex,
@@ -478,6 +479,7 @@ function DashHandler(config) {
         getRemainingInitCycles,
         restartInitCycles,
         isDefendedPlanFinished,
+        getSwitchFloor,
         getSegmentRequestForTime,
         getStreamId,
         getStreamInfo,

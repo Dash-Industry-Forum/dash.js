@@ -30,7 +30,8 @@
  */
 
 import DefenseRegistry, {
-    getResumeCycleIndex, getIncompleteFloor, getReleasedFloor, getBurstOrdinal, getBurstStart
+    getResumeCycleIndex, getIncompleteFloor, getReleasedFloor, getBurstOrdinal, getBurstStart,
+    getFirstTrailingIndex, getTrailingReleaseIndex
 } from '../DefenseRegistry.js';
 import DashConstants from '../../dash/constants/DashConstants.js';
 import DodgeConstants from '../constants/DodgeConstants.js';
@@ -339,6 +340,19 @@ function DodgeDashHandlerOverride(config) {
      */
     function _isTrailingCycle(position) {
         return !defendedStreamInfo['progressive'] && position > defendedStreamInfo['maxNoPad'];
+    }
+
+    /**
+     * Whether the last resume, a representation switch in the trailing padding,
+     * needs nothing but trailing indices (DefenseRegistry._computeReleasesWithTrailing):
+     * every segment was released before it, so the content cycles its refetch
+     * reaches back to are padding and the trailing phase goes on through them,
+     * what it has credited with it.
+     *
+     * @returns {boolean}
+     */
+    function _isTrailingResume() {
+        return !defendedStreamInfo['progressive'] && resumeFloor >= getFirstTrailingIndex(defendedStreamInfo);
     }
 
     /**
@@ -669,7 +683,12 @@ function DodgeDashHandlerOverride(config) {
         // possibly at a better representation.
         request.demoted = isDemoted;
         request.demotedFull = isDemoted && !!cycle.full;
-        request.trail = _isTrailingCycle(cycleIndex);
+        request.trail = _isTrailingCycle(cycleIndex) || _isTrailingResume();
+        // What a trailing buffer directive releases, which the buffer controller credits once
+        // (END-7): a switch can request it again.
+        request.trailingIndex = _isTrailingCycle(cycleIndex) && (cycle.buffer === true || Array.isArray(cycle.buffer))
+            ? getTrailingReleaseIndex(defendedStreamInfo, cycleIndex)
+            : -1;
         // The request's position in the plan; DodgeHandler records it as the last
         // completed cycle (switch guard cursor).
         request.cyclePosition = cycleIndex;
@@ -716,7 +735,9 @@ function DodgeDashHandlerOverride(config) {
             return mediaHasFinished;
         }
 
-        if (!representation || !lastSegment || lastCycleIndex < 0) {
+        // After a switch in the trailing padding, no real cycle is requested again, so
+        // lastSegment stays empty: every segment was requested before the switch.
+        if (!representation || lastCycleIndex < 0 || (!lastSegment && !_isTrailingResume())) {
             return false;
         }
 
@@ -724,7 +745,8 @@ function DodgeDashHandlerOverride(config) {
             return true;
         }
 
-        if (!isNaN(bufferingTime) && lastSegment.presentationStartTime + lastSegment.duration > bufferingTime) {
+        if (lastSegment && !isNaN(bufferingTime) &&
+                lastSegment.presentationStartTime + lastSegment.duration > bufferingTime) {
             return false;
         }
 
@@ -886,11 +908,12 @@ function DodgeDashHandlerOverride(config) {
                     floor = Math.max(floor, switchFloors.need, resumeFrom);
                 }
                 let burst;
-                // Cursor already in trailing padding: no segment left to resume for,
-                // so resume by burst count instead.
+                // In the trailing padding a switch resumes for a trailing index as
+                // a longer member's resumes for a segment (getReleasedFloor). Past
+                // the last buffer directive nothing is left to resume for: resume
+                // by burst count instead.
                 if (previousStream && getResumeCycleIndex(previousStream, resumeFrom) < 0) {
-                    // Every segment was buffered: the cursor is in trailing
-                    // padding. Resume by burst count.
+                    // Every segment and trailing index was released. Resume by burst count.
                     burst = getBurstOrdinal(previousStream, previousCycle) - (defendedStreamInfo['prefetchBursts'] || 0);
                     if (switchFloors && switchFloors.burst !== undefined) {
                         burst = Math.max(burst, switchFloors.burst);
@@ -941,6 +964,18 @@ function DodgeDashHandlerOverride(config) {
         return !!defendedStreamInfo;
     }
 
+    /**
+     * The segment or trailing index the last resume was made for, or -Infinity when
+     * none stands (before any resume, and after a seek until its own). A switch made
+     * before the cursor has passed its release resumes for it too (updateDefendedStreamInfo),
+     * so the switch guard prices such a switch from it (DodgeHandler.shouldHoldSwitch).
+     * Read off buffer directives only, so the same in every member of an anonymity set.
+     * @returns {number}
+     */
+    function getSwitchFloor() {
+        return switchFloors ? switchFloors.from : -Infinity;
+    }
+
     // Whether a finalized stream still has cycles to request, trailing padding
     // included. A progressive stream answers false: its end is settled by
     // finalizeStream, which isLastSegmentRequested already waits for.
@@ -949,12 +984,14 @@ function DodgeDashHandlerOverride(config) {
             lastCycleIndex < defendedStreamInfo['data'].length - 1;
     }
 
-    // Reads one cycle earlier than _isTrailingCycle: the phase begins as soon as
-    // the last content cycle has been requested, because what follows it is
-    // padding. The progressive guard is the same one, and for the same reason.
+    // Reads one cycle earlier than _isTrailingCycle: the phase begins as soon
+    // as the last content cycle has been requested, because what follows it is
+    // padding. The progressive guard is the same. A switch in the phase does
+    // not end it, even where its refetch reaches back to content cycles
+    // (_isTrailingResume).
     function getIsTrailing() {
         return !!(defendedStreamInfo && !defendedStreamInfo['progressive'] &&
-            lastCycleIndex >= defendedStreamInfo['maxNoPad'] &&
+            (lastCycleIndex >= defendedStreamInfo['maxNoPad'] || _isTrailingResume()) &&
             lastCycleIndex < defendedStreamInfo['data'].length - 1);
     }
 
@@ -977,6 +1014,7 @@ function DodgeDashHandlerOverride(config) {
         updateDefendedStreamInfo,
         getIsDefended,
         getIsTrailing,
+        getSwitchFloor,
         hasUnrequestedCycles,
     };
 }

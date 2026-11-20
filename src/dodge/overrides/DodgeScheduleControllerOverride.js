@@ -113,7 +113,20 @@ function DodgeScheduleControllerOverride(config) {
         return false;
     }
 
+    // When the response that the wait before the next request runs from
+    // arrived (DodgeHandler.getResponseTimeInMs), NaN when none is pending.
+    function _getResponseTimeInMs() {
+        const dodgeHandler = context._dodgeHandler;
+        return dodgeHandler && dodgeHandler.getResponseTimeInMs && streamInfo ?
+            dodgeHandler.getResponseTimeInMs(streamInfo.id, type) : NaN;
+    }
+
     function _shouldClearScheduleTimer() {
+        const dodgeHandler = context._dodgeHandler;
+        if (dodgeHandler && dodgeHandler.clearResponseTime && streamInfo) {
+            dodgeHandler.clearResponseTime(streamInfo.id, type);
+        }
+
         // A stalled stream is finished, so this outranks both the parent's
         // verdict and the trailing keep-alive below. `_schedule` consults this
         // before it generates anything, so clearing here is what stops the next
@@ -145,7 +158,12 @@ function DodgeScheduleControllerOverride(config) {
 
     function startScheduleTimer(value) {
         if (dashHandler && dashHandler.getIsDefended && dashHandler.getIsDefended()) {
-            const minDelay = _getScheduleWait();
+            // Measured from the last response while no tick has run since: the
+            // timer restarts as each released segment finishes appending, which
+            // takes each member its own time.
+            const responseTimeInMs = _getResponseTimeInMs();
+            const elapsedInMs = isNaN(responseTimeInMs) ? 0 : Math.max(0, Date.now() - responseTimeInMs);
+            const minDelay = Math.max(0, _getScheduleWait() - elapsedInMs);
             _parentStartScheduleTimer.call(parent, Math.max(value || 0, minDelay));
         } else {
             _parentStartScheduleTimer.call(parent, value);

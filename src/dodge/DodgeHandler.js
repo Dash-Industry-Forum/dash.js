@@ -1056,11 +1056,12 @@ function DodgeHandler(config) {
             return false;
         }
         // Cursor: the next position to complete. If no buffer directive releases anything
-        // from there on (every segment already released: trailing padding), hold every switch.
+        // from there on, a segment or a trailing index (every member of a set reaches that
+        // point at the same request), hold every switch: the plan has nothing left to refetch.
         const position = getLastCompletedCycle(streamId, mediaType, from.id) + 1;
         if (getReleaseCycleIndex(fromStream, getReleasedFloor(fromStream, position)) < 0) {
             logger.debug('Holding the ' + mediaType + ' switch from ' + from.id + ' to ' + to.id +
-                ': every segment has been released');
+                ': the last buffer directive has gone out');
             return true;
         }
         // Never hold: a switch down, a target stream without prefetchBursts, or a switch before
@@ -1074,7 +1075,17 @@ function DodgeHandler(config) {
         // Mean wait the scheduler adds before each request: base + half the random part.
         const waitInMs = resolveNumericSetting(settings, 'scheduleWaitBase').value +
             resolveNumericSetting(settings, 'scheduleWaitRandom').value / 2;
-        const dryTimeInSeconds = getSwitchDryTimeInSeconds(fromStream, toStream, position,
+        // Price the switch from what it would resume for. In a resume's refetch, the cursor stands
+        // behind the floor that resume was made for, and a switch there resumes for that floor
+        // (DashHandler.getSwitchFloor), whose refetch can be longer than the cursor's.
+        const sp = _getStreamProcessor(mediaType);
+        const dashHandler = sp && sp.getDashHandler ? sp.getDashHandler() : null;
+        const switchFloor = dashHandler && dashHandler.getSwitchFloor ? dashHandler.getSwitchFloor() : -Infinity;
+        const floorReleasePosition = switchFloor > getReleasedFloor(fromStream, position)
+            ? getReleaseCycleIndex(fromStream, switchFloor)
+            : -1;
+        const pricedPosition = floorReleasePosition >= 0 ? floorReleasePosition : position;
+        const dryTimeInSeconds = getSwitchDryTimeInSeconds(fromStream, toStream, pricedPosition,
             { throughputInKbit: abrInputs.throughputInKbit, latencyInMs: abrInputs.latencyInMs, waitInMs });
         // Allow when the cost is unknown, or the buffer covers the refetch (dry time) plus one
         // more segment.
@@ -1102,6 +1113,35 @@ function DodgeHandler(config) {
     function isStalled(streamId, mediaType) {
         const state = streamState.get(streamId);
         return !!state && state.stalled.has(mediaType);
+    }
+
+    /**
+     * When the last response of a defended stream's media type arrived, in
+     * wall-clock milliseconds, until a schedule tick has run after it; NaN
+     * otherwise. The schedule override measures the wait before the next
+     * request from it, so that what a member's appends take after the
+     * response, which depends on its own segments, does not move the
+     * request.
+     * @param {string} streamId
+     * @param {string} mediaType
+     * @returns {number}
+     */
+    function getResponseTimeInMs(streamId, mediaType) {
+        const state = streamState.get(streamId);
+        const timeInMs = state ? state.responseTimesInMs.get(mediaType) : undefined;
+        return timeInMs === undefined ? NaN : timeInMs;
+    }
+
+    /**
+     * A schedule tick has run: the wait after the last response is over.
+     * @param {string} streamId
+     * @param {string} mediaType
+     */
+    function clearResponseTime(streamId, mediaType) {
+        const state = streamState.get(streamId);
+        if (state) {
+            state.responseTimesInMs.delete(mediaType);
+        }
     }
 
     /**
@@ -1466,6 +1506,8 @@ function DodgeHandler(config) {
                 pendingMedia: [],
                 stalled: new Set(),
                 lastCompleted: new Map(),
+                // media type -> when its last response arrived, until a schedule tick has run after it.
+                responseTimesInMs: new Map(),
                 upgradePieces: [],
             });
         }
@@ -1571,6 +1613,9 @@ function DodgeHandler(config) {
 
         const state = _getStreamState(strInfo.id);
         const { partialSegments, pendingInit, pendingMedia } = state;
+        // The wait before the next request runs from here, not from whenever this
+        // response's segments finish appending (getResponseTimeInMs).
+        state.responseTimesInMs.set(request.mediaType, Date.now());
         // Record the position this response completes (cyclePosition is set by
         // the DashHandler override).
         if (!isInit && request.cyclePosition !== undefined) {
@@ -1718,8 +1763,7 @@ function DodgeHandler(config) {
         );
         // ABR may check quality at every buffer (a response carrying a buffer
         // directive that releases media), never on an init response.
-        const enableQualityCheck = !isInit && _isBufferActive(request.buffer) &&
-            (primaryEvent.event === events.MEDIA_FRAGMENT_LOADED || hasDataSecondary);
+        const enableQualityCheck = !isInit && _isBufferActive(request.buffer);
 
         // Release order is segment order, not download order. A defense may
         // download segment 3 before segment 2, but the SourceBuffer must still
@@ -1790,6 +1834,8 @@ function DodgeHandler(config) {
                     byteLength: bytes.byteLength,
                     trail: request.trail,
                     buffer: request.buffer === true && !hasDataSecondary,
+                    // Init padding names none.
+                    trailingIndex: request.trailingIndex === undefined ? -1 : request.trailingIndex,
                     bufferFlag: enableQualityCheck,
                     suppress: false
                 },
@@ -1804,7 +1850,7 @@ function DodgeHandler(config) {
      * it). Its pieces are kept aside, and once the cycle that completes it has
      * arrived and they cover it from its first byte, the whole segment goes to
      * the buffer controller, which appends it if it is a better copy than the
-     * buffered one (R2.16). Nothing else changes: the responses are padding
+     * buffered one (SW-7). Nothing else changes: the responses are padding
      * in every event, so scheduling and the mock buffer go on as before.
      *
      * @param {Object} state - The stream's state.
@@ -1982,6 +2028,8 @@ function DodgeHandler(config) {
         shouldPadRequest,
         isStalled,
         getLastCompletedCycle,
+        getResponseTimeInMs,
+        clearResponseTime,
         getPlayheadClock,
         shouldHoldSwitch,
         recordStall,

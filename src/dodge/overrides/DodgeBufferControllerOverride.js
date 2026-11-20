@@ -65,8 +65,9 @@ const PLAYHEAD_STALL_THRESHOLD_IN_SECONDS = 1;
  *  - onBufferCycleLoaded: increments by (segmentDuration - actualDuration) after
  *    each non-trailing buffer cycle, absorbing variance in segment durations.
  *    This value can be negative if a segment is longer than the MPD duration.
- *  - onPaddingLoaded: increments by segmentDuration for each trailing buffer
- *    cycle, covering the virtual buffer time after all playable content.
+ *  - onPaddingLoaded: increments by segmentDuration once for each trailing
+ *    index a trailing buffer cycle releases, covering the virtual buffer time
+ *    after all playable content.
  *
  * During the trailing phase, updateBufferLevel drains mockBuffer by the
  * wall-clock time during which the playhead has not advanced, so the reported
@@ -136,7 +137,10 @@ function DodgeBufferControllerOverride(config) {
         completionReleased,
         // the parent reported completion while the handler still had cycles to request; hidden until a response
         // arrives after the last request, or until the trailing deferral releases it.
-        completionHeld;
+        completionHeld,
+        // trailing indices whose buffer directive has been credited in this trailing phase: a switch can request
+        // one again.
+        creditedTrailingIndices;
 
     function setup() {
         logger = debug.getLogger({ __dashjs_factory_name: 'DodgeBufferControllerOverride' });
@@ -151,6 +155,7 @@ function DodgeBufferControllerOverride(config) {
         completionDeferred = false;
         completionReleased = false;
         completionHeld = false;
+        creditedTrailingIndices = new Set();
     }
 
     function reset(errored, keepBuffers) {
@@ -165,6 +170,7 @@ function DodgeBufferControllerOverride(config) {
         completionDeferred = false;
         completionReleased = false;
         completionHeld = false;
+        creditedTrailingIndices.clear();
         _parentReset.call(parent, errored, keepBuffers);
     }
 
@@ -225,7 +231,7 @@ function DodgeBufferControllerOverride(config) {
 
     /**
      * A defended stream's playhead stalls before the picture runs out: at an open-GOP
-     * segment's end Chrome's decoder could stop for good after an underflow (R5.14).
+     * segment's end, Chrome's decoder could stop for good after an underflow (PLAY-3).
      * @param {number} stallThreshold
      * @return {number}
      */
@@ -236,9 +242,9 @@ function DodgeBufferControllerOverride(config) {
 
     /**
      * ABR's buffer state, and BUFFER_EMPTY and BUFFER_LOADED, follow the level the scheduler
-     * reads, measured against the playhead clock (R5.12), so they change at the same point of
+     * reads, measured against the playhead clock (PACE-11), so they change at the same point of
      * the plan in every member of a set. Decided from real media, as the playhead's stall is,
-     * they followed each member's own segment lengths, and so did ABR's decisions (R5.14).
+     * they followed each member's own segment lengths, and so did ABR's decisions (PLAY-3).
      * @param {number} stallLevelInSeconds
      * @param {number} bufferLevelInSeconds
      * @return {number}
@@ -316,6 +322,7 @@ function DodgeBufferControllerOverride(config) {
             logger.debug('Trailing reset on buffer cycle loaded, ' + trailClock.drainedInSeconds + ' s had drained');
             currentMockBuffer = 0;
             trailClock = null;
+            creditedTrailingIndices.clear();
             _syncMockBuffer();
         }
         
@@ -329,6 +336,12 @@ function DodgeBufferControllerOverride(config) {
     /**
      * Called when a padding cycle is finished. Increment the mock buffer for
      * trailing cycles; reset it if trailing ended due to a seek.
+     *
+     * A trailing buffer directive credits a nominal segment once for the trailing index
+     * it releases. A switch in the trailing padding resumes bursts back and requests
+     * buffer directives again, as a longer video's refetch requests segments it has
+     * buffered, and the content cycles such a refetch reaches release nothing new:
+     * neither adds to the mock buffer, and neither ends the phase.
      */
     function onPaddingLoaded(e) {
         if (!e.trail) {
@@ -337,15 +350,20 @@ function DodgeBufferControllerOverride(config) {
                 logger.debug('Trailing reset on padding loaded, ' + trailClock.drainedInSeconds + ' s had drained');
                 currentMockBuffer = 0;
                 trailClock = null;
+                creditedTrailingIndices.clear();
                 _syncMockBuffer();
             }
             _releaseHeldCompletion();
             return;
         }
 
-        if (e.buffer) {
+        if (e.buffer && e.trailingIndex >= 0 && !creditedTrailingIndices.has(e.trailingIndex)) {
+            creditedTrailingIndices.add(e.trailingIndex);
             currentMockBuffer += e.representation.segmentDuration;
             _syncMockBuffer();
+            // Report it at once, as an appended segment's level is reported: the
+            // audio scheduler's target reads the video level last reported.
+            updateBufferLevel();
         }
 
         // A trailing padding response arriving after the handler has left the
@@ -864,6 +882,7 @@ function DodgeBufferControllerOverride(config) {
                 logger.debug('Trailing reset on buffer level update, ' + trailClock.drainedInSeconds + ' s had drained');
                 currentMockBuffer = 0;
                 trailClock = null;
+                creditedTrailingIndices.clear();
                 _syncMockBuffer();
             }
         }

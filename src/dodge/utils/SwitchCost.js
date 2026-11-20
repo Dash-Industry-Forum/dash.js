@@ -34,14 +34,14 @@ import { getCycleBytes, getReleaseCycleIndex, getReleasedFloor, getResumeCycleIn
 /**
  * How long a representation switch leaves a defended stream without new content.
  *
- * A switch resumes the new representation at a burst boundary every member of an
- * anonymity set shares (getResumeCycleIndex): for a stream that declares
- * prefetchBursts, that many bursts before the burst that releases the first
- * segment not yet released (getReleasedFloor). Until that burst's buffer directive
- * has gone out, nothing new reaches the buffer: every cycle from the resume point
- * to it is fetched first, one request at a time, each after the runtime's wait.
- * The time that takes is the switch's dry time, during which the buffer only
- * drains.
+ * A switch restarts the new representation's init sequence and resumes its data at
+ * a burst boundary every member of an anonymity set shares (getResumeCycleIndex):
+ * for a stream that declares prefetchBursts, that many bursts before the burst that
+ * releases the first segment or trailing index not yet released (getReleasedFloor).
+ * Until that burst's buffer directive has gone out, nothing new reaches the buffer:
+ * every init cycle, then every data cycle from the resume point to it, is fetched
+ * first, one request at a time, each after the runtime's wait. The time that
+ * takes is the switch's dry time, during which the buffer only drains.
  *
  * It is read off the defended streams's positions and sizes, the cursor's buffer
  * directives and the network, so it is the same for every member of a set, up to
@@ -59,8 +59,8 @@ import { getCycleBytes, getReleaseCycleIndex, getReleasedFloor, getResumeCycleIn
  * @param {number} [abrInputs.latencyInMs] - A request's latency.
  * @param {number} [abrInputs.waitInMs] - The runtime's mean wait before a request.
  * @returns {number|null} Seconds, or null when the defended stream or the network does not say:
- *          every segment already released (the cursor is in trailing padding), a range without
- *          an end, no throughput.
+ *          nothing left to release (the cursor past the last buffer directive), a range without
+ *          an end or no range, no throughput.
  */
 export function getSwitchDryTimeInSeconds(fromStream, toStream, position, { throughputInKbit, latencyInMs, waitInMs }) {
     // No throughput estimate yet (or NaN): cannot price, the caller then does not hold.
@@ -73,15 +73,16 @@ export function getSwitchDryTimeInSeconds(fromStream, toStream, position, { thro
     const resumeCycleIndex = getResumeCycleIndex(toStream, segmentIndex);
     // The cycle whose buffer directive releases that segment in the new defended stream: nothing new plays before it.
     const releaseCycleIndex = getReleaseCycleIndex(toStream, segmentIndex);
-    // -1 means no such cycle (e.g. every segment already released, in trailing padding): nothing to price.
+    // -1 means no such cycle (past the last buffer directive): nothing to price.
     if (resumeCycleIndex < 0 || releaseCycleIndex < resumeCycleIndex) {
         return null;
     }
 
-    // Sum the bytes of every request from the restart point to the releasing one, inclusive.
+    // Every init cycle, then every data cycle from the restart point to the releasing one, inclusive.
+    const cycles = (toStream['init'] || []).concat(toStream['data'].slice(resumeCycleIndex, releaseCycleIndex + 1));
     let refetchBytes = 0;
-    for (let i = resumeCycleIndex; i <= releaseCycleIndex; i++) {
-        const cycleBytes = getCycleBytes(toStream['data'][i]);
+    for (const cycle of cycles) {
+        const cycleBytes = getCycleBytes(cycle);
         // A range without an end (or no range: the whole file) has unknown size: do not guess.
         if (cycleBytes === null) {
             return null;
@@ -91,6 +92,6 @@ export function getSwitchDryTimeInSeconds(fromStream, toStream, position, { thro
 
     // Requests go out one at a time, each costing the runtime's mean wait plus a round trip, plus the transfer
     // time of all those bytes at ABR's safe throughput (kbit/s * 1000 = bit/s).
-    const requestCount = releaseCycleIndex - resumeCycleIndex + 1;
+    const requestCount = cycles.length;
     return requestCount * ((waitInMs || 0) + (latencyInMs || 0)) / 1000 + refetchBytes * 8 / (throughputInKbit * 1000);
 }
