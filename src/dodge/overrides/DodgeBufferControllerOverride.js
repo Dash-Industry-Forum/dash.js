@@ -69,6 +69,14 @@ const PLAYHEAD_STALL_THRESHOLD_IN_SECONDS = 1;
  *    index a trailing buffer cycle releases, covering the virtual buffer time
  *    after all playable content.
  *
+ * Beside it, a segment a buffer directive releases is credited its nominal duration
+ * from its release until its append ends: the level counts it from the response, as
+ * the scheduler's tick after the response does (PACE-13), not from the end of an
+ * append, which takes each member of a set its own time. As the append adds to the
+ * buffered end the credit gives way by as much, since a browser may report the
+ * segment buffered before the append has ended, and once it ends the variance
+ * above takes the rest of its place.
+ *
  * During the trailing phase, updateBufferLevel drains mockBuffer by the
  * wall-clock time during which the playhead has not advanced, so the reported
  * buffer level falls at playback rate once real content is exhausted and the
@@ -140,7 +148,10 @@ function DodgeBufferControllerOverride(config) {
         completionHeld,
         // trailing indices whose buffer directive has been credited in this trailing phase: a switch can request
         // one again.
-        creditedTrailingIndices;
+        creditedTrailingIndices,
+        // released segments whose append has not ended, by the request that fetched each: its nominal duration
+        // and, once its append has begun, the buffered end it began from.
+        releaseCredits;
 
     function setup() {
         logger = debug.getLogger({ __dashjs_factory_name: 'DodgeBufferControllerOverride' });
@@ -156,6 +167,7 @@ function DodgeBufferControllerOverride(config) {
         completionReleased = false;
         completionHeld = false;
         creditedTrailingIndices = new Set();
+        releaseCredits = new Map();
     }
 
     function reset(errored, keepBuffers) {
@@ -171,6 +183,7 @@ function DodgeBufferControllerOverride(config) {
         completionReleased = false;
         completionHeld = false;
         creditedTrailingIndices.clear();
+        releaseCredits.clear();
         _parentReset.call(parent, errored, keepBuffers);
     }
 
@@ -312,11 +325,18 @@ function DodgeBufferControllerOverride(config) {
      * buffer by the difference between the nominal and actual segment duration,
      * absorbing variance. The value can be negative when a segment is slightly
      * longer than segmentDuration.
+     * 
+     * The segment's release credit ends here, as its real duration and the
+     * variance take its place, so the level does not move.
      * @param {Object} e
      * @param {Object} e.representation
      * @param {number} e.actualDuration - Actual segment duration from the timeline.
+     * @param {Object} [e.request] - The request that fetched the segment.
      */
     function onBufferCycleLoaded(e) {
+        if (e.request) {
+            releaseCredits.delete(e.request);
+        }
         completionReleased = false;
         if (trailClock) {
             logger.debug('Trailing reset on buffer cycle loaded, ' + trailClock.drainedInSeconds + ' s had drained');
@@ -418,13 +438,76 @@ function DodgeBufferControllerOverride(config) {
      * by segment index.
      */
     function _onMediaFragmentLoaded(e) {
+        _creditRelease(e);
         appendChain = appendChain
             .then(() => _appendMediaFragment(e))
             .catch((err) => {
                 // One failed release must not poison the chain for the rest.
                 logger.warn('Media fragment append failed, defense may not progress: ' + (err && err.message ? err.message : err));
-            });
+            })
+            // A release whose append ended without onBufferCycleLoaded (it failed,
+            // stalled or measured nothing) gives its credit back.
+            .then(() => _endReleaseCredit(e.request));
         return appendChain;
+    }
+
+    /**
+     * Count a segment a buffer directive released in the level now, at its response:
+     * the scheduler's next tick is due a wait after the response, and the append
+     * may not have ended by then, on a member's own schedule.
+     * 
+     * Only the releases whose append corrects the mock buffer by their real
+     * duration (BufferController._onAppended): onBufferCycleLoaded ends the credit
+     * where that correction begins.
+     */
+    function _creditRelease(e) {
+        const chunk = e.chunk;
+        const request = e.request;
+        if (!dashHandler || !dashHandler.getIsDefended || !dashHandler.getIsDefended() || !request ||
+                !request.buffer || request.trail || !chunk || chunk.segmentType !== HTTPRequest.MEDIA_SEGMENT_TYPE ||
+                !chunk.representation || !(chunk.representation.segmentDuration > 0)) {
+            return;
+        }
+        releaseCredits.set(request, { nominalInSeconds: chunk.representation.segmentDuration, startEndInSeconds: NaN });
+        _syncMockBuffer();
+        updateBufferLevel();
+    }
+
+    // The release's append is about to begin: from here what it adds to the buffered
+    // end takes the credit's place.
+    function _beginReleaseAppend(request) {
+        const credit = request ? releaseCredits.get(request) : undefined;
+        if (credit) {
+            credit.startEndInSeconds = _getBufferedEndInSeconds();
+        }
+    }
+
+    function _getBufferedEndInSeconds() {
+        const sink = parent.getBuffer ? parent.getBuffer() : null;
+        const ranges = sink && sink.getAllBufferRanges ? sink.getAllBufferRanges() : null;
+        return ranges && ranges.length > 0 ? ranges.end(ranges.length - 1) : 0;
+    }
+
+    function _endReleaseCredit(request) {
+        if (request && releaseCredits.delete(request)) {
+            _syncMockBuffer();
+            updateBufferLevel();
+        }
+    }
+
+    function _getReleaseCreditInSeconds() {
+        let creditInSeconds = 0;
+        let bufferedEndInSeconds = NaN;
+        releaseCredits.forEach((credit) => {
+            creditInSeconds += credit.nominalInSeconds;
+            if (!isNaN(credit.startEndInSeconds)) {
+                if (isNaN(bufferedEndInSeconds)) {
+                    bufferedEndInSeconds = _getBufferedEndInSeconds();
+                }
+                creditInSeconds -= Math.max(0, bufferedEndInSeconds - credit.startEndInSeconds);
+            }
+        });
+        return creditInSeconds;
     }
 
     /**
@@ -494,9 +577,11 @@ function DodgeBufferControllerOverride(config) {
                 // timer. The home init append below records the same thing again.
                 _setLastInitializedRepresentation(homeRepId);
 
-                // Quality-override media (a segment fetched from a sibling rung, SELECT)
+                // Quality-override media (a segment fetched from a sibling rung)
                 // gets hole closing too.
-                await parent.appendToBuffer(_closeHole(chunk), e.request);
+                const overrideChunk = _closeHole(chunk);
+                _beginReleaseAppend(e.request);
+                await parent.appendToBuffer(overrideChunk, e.request);
                 if (useChangeType) {
                     await parent.changeType(homeRep);
                 }
@@ -509,7 +594,9 @@ function DodgeBufferControllerOverride(config) {
         
         // The normal path: every media segment goes through _closeHole
         // (a no-op unless video, defended, and a hole or overlap).
-        return parent.appendToBuffer(_closeHole(chunk), e.request);
+        const appendedChunk = _closeHole(chunk);
+        _beginReleaseAppend(e.request);
+        return parent.appendToBuffer(appendedChunk, e.request);
     }
 
     /**
@@ -767,7 +854,7 @@ function DodgeBufferControllerOverride(config) {
     }
 
     function _syncMockBuffer() {
-        _parentSetMockBuffer.call(parent, currentMockBuffer);
+        _parentSetMockBuffer.call(parent, currentMockBuffer + _getReleaseCreditInSeconds());
     }
 
     // The shared playhead clock (utils/PlayheadClock.js), for defended
@@ -813,7 +900,8 @@ function DodgeBufferControllerOverride(config) {
         // The buffered range containing the playhead, bridging holes up to
         // smallGapLimit (as the gap controller would).
         const range = parent.getRangeAt(playheadInSeconds, gaps.jumpGaps ? gaps.smallGapLimit : NaN);
-        const realEndInSeconds = playheadInSeconds + Math.max(range ? range.end - playheadInSeconds : 0, 0);
+        const realEndInSeconds = playheadInSeconds + Math.max(range ? range.end - playheadInSeconds : 0, 0) +
+            _getReleaseCreditInSeconds();
         playheadClock.setEnd(type,
             dashHandler.getIsTrailing() ? realEndInSeconds : realEndInSeconds + currentMockBuffer);
     }
@@ -877,13 +965,21 @@ function DodgeBufferControllerOverride(config) {
 
                 // Sync the decremented mockBuffer to parent before it
                 // computes buffer level.
-                _parentSetMockBuffer.call(parent, Math.max(currentMockBuffer, 0));
-            } else if (trailClock) {
-                logger.debug('Trailing reset on buffer level update, ' + trailClock.drainedInSeconds + ' s had drained');
-                currentMockBuffer = 0;
-                trailClock = null;
-                creditedTrailingIndices.clear();
-                _syncMockBuffer();
+                _parentSetMockBuffer.call(parent, Math.max(currentMockBuffer, 0) + _getReleaseCreditInSeconds());
+            } else {
+                if (trailClock) {
+                    logger.debug('Trailing reset on buffer level update, ' + trailClock.drainedInSeconds +
+                        ' s had drained');
+                    currentMockBuffer = 0;
+                    trailClock = null;
+                    creditedTrailingIndices.clear();
+                    _syncMockBuffer();
+                }
+                // A release credit gives way as its append adds to the buffered end, so it is synced on every
+                // report while one is outstanding, not only when the mock buffer changes.
+                if (releaseCredits.size > 0) {
+                    _syncMockBuffer();
+                }
             }
         }
 

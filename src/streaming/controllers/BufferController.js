@@ -411,7 +411,8 @@ function BufferController(config) {
                     }
                 }
                 if (actualDuration > 0) {
-                    instance.onBufferCycleLoaded({ representation: appendedBytesInfo.representation, actualDuration });
+                    instance.onBufferCycleLoaded({ representation: appendedBytesInfo.representation, actualDuration,
+                        request: e.request });
                 }
             }
         }

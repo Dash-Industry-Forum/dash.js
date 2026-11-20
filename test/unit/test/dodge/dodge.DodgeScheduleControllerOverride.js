@@ -15,9 +15,9 @@ import PlaybackControllerMock from '../../mocks/PlaybackControllerMock.js';
 import sinon from 'sinon';
 import { expect } from 'chai';
 
-// ************************************************************************
+// ****************************************************************************
 // TESTS
-// ************************************************************************
+// ****************************************************************************
 
 describe('DodgeScheduleControllerOverride', function () {
 
@@ -25,7 +25,7 @@ describe('DodgeScheduleControllerOverride', function () {
         releaseDodgeContexts();
     });
 
-    function makeOverride({ parentResult, isTrailing, hasDashHandler = true, isDefended = false, scheduleWaitBase = 100, scheduleWaitRandom = 50, isStalled = null, mediaSourceState = 'open', attached = true, responseTimeInMs = null }) {
+    function makeOverride({ parentResult, isTrailing, hasDashHandler = true, isDefended = false, scheduleWaitBase = 100, scheduleWaitRandom = 50, isStalled = null, mediaSourceState = 'open', attached = true, responseTimeInMs = null, type = 'text', video = null }) {
         const parentShouldClearStub = sinon.stub().returns(parentResult);
         const parentStartScheduleTimerStub = sinon.stub();
         const getIsTrailingStub = sinon.stub().returns(isTrailing);
@@ -76,14 +76,30 @@ describe('DodgeScheduleControllerOverride', function () {
             getBuffer: () => ({ getBuffer: () => sourceBuffer })
         };
 
+        // The video stream's buffer controller, which DodgeHandler finds among the active stream processors.
+        const videoUpdateBufferLevelStub = sinon.stub();
+        if (video) {
+            const videoSourceBuffer = {};
+            const videoMediaSource = {
+                readyState: video.mediaSourceState || 'open', sourceBuffers: [videoSourceBuffer]
+            };
+            context._dodgeHandler = Object.assign(context._dodgeHandler || {}, {
+                getBufferController: (mediaType) => mediaType !== 'video' ? null : {
+                    updateBufferLevel: videoUpdateBufferLevelStub,
+                    getMediaSource: () => videoMediaSource,
+                    getBuffer: () => ({ getBuffer: () => videoSourceBuffer })
+                }
+            });
+        }
+
         const override = DodgeScheduleControllerOverride.call(
             { context, parent, factory: {} },
-            { dashHandler, settings, bufferController, streamInfo: { id: 'stream-1' }, type: 'text' }
+            { dashHandler, settings, bufferController, streamInfo: { id: 'stream-1' }, type }
         );
 
         return {
             override, parentShouldClearStub, parentStartScheduleTimerStub, getIsTrailingStub, getIsDefendedStub,
-            isStalledStub, updateBufferLevelStub, loggerSpy, clearResponseTimeStub
+            isStalledStub, updateBufferLevelStub, loggerSpy, clearResponseTimeStub, context, videoUpdateBufferLevelStub
         };
     }
 
@@ -183,6 +199,48 @@ describe('DodgeScheduleControllerOverride', function () {
 
         it('a longer delay asked for still wins', function () {
             expect(delayAfter(30, 500)).to.equal(500);
+        });
+
+        // Every restart after one response aims at the same moment, the response's time plus one draw, so the
+        // last restart to arrive, the one after an append included, does not move the tick.
+        it('restarts after one response aim at one moment: the wait is drawn once', function () {
+            const random = sinon.stub(Math, 'random');
+            random.onFirstCall().returns(0);
+            random.onSecondCall().returns(1);
+            try {
+                const { override, parentStartScheduleTimerStub } = makeOverride({
+                    parentResult: false, isTrailing: false, isDefended: true, scheduleWaitBase: 100,
+                    scheduleWaitRandom: 50, responseTimeInMs: Date.now()
+                });
+                override.startScheduleTimer(0);
+                clock.tick(30);
+                override.startScheduleTimer(0);
+
+                expect(parentStartScheduleTimerStub.args.map((a) => a[0])).to.deep.equal([100, 70]);
+            } finally {
+                random.restore();
+            }
+        });
+
+        it('a tick ends the draw: the next response draws its own', function () {
+            const random = sinon.stub(Math, 'random');
+            random.onFirstCall().returns(0);
+            random.onSecondCall().returns(1);
+            try {
+                const { override, parentStartScheduleTimerStub, context } = makeOverride({
+                    parentResult: false, isTrailing: false, isDefended: true, scheduleWaitBase: 100,
+                    scheduleWaitRandom: 50, responseTimeInMs: Date.now()
+                });
+                override.startScheduleTimer(0);
+                override._shouldClearScheduleTimer();
+                clock.tick(10);
+                context._dodgeHandler.getResponseTimeInMs.returns(Date.now());
+                override.startScheduleTimer(0);
+
+                expect(parentStartScheduleTimerStub.args.map((a) => a[0])).to.deep.equal([100, 150]);
+            } finally {
+                random.restore();
+            }
         });
 
         it('a tick ends the wait after the response, for its own stream and type', function () {
@@ -418,6 +476,34 @@ describe('DodgeScheduleControllerOverride', function () {
             expect(updateBufferLevelStub.called).to.be.false; // jshint ignore:line
         });
 
+        // The audio scheduler's target is the video level plus a second, read from the level the video stream last
+        // reported, at moments of its own: its appends, the element's timeupdate.
+        it('an audio tick refreshes the video level its target is read from, before the parent decides', function () {
+            const { override, parentShouldClearStub, videoUpdateBufferLevelStub } = makeOverride({
+                parentResult: false, isTrailing: false, isDefended: true, type: 'audio', video: {}
+            });
+            override._shouldClearScheduleTimer();
+            expect(videoUpdateBufferLevelStub.calledOnce).to.be.true; // jshint ignore:line
+            expect(videoUpdateBufferLevelStub.calledBefore(parentShouldClearStub)).to.be.true; // jshint ignore:line
+        });
+
+        it('a video tick refreshes its own level alone', function () {
+            const { override, updateBufferLevelStub, videoUpdateBufferLevelStub } = makeOverride({
+                parentResult: false, isTrailing: false, isDefended: true, type: 'video', video: {}
+            });
+            override._shouldClearScheduleTimer();
+            expect(updateBufferLevelStub.calledOnce).to.be.true; // jshint ignore:line
+            expect(videoUpdateBufferLevelStub.called).to.be.false; // jshint ignore:line
+        });
+
+        it('an audio tick leaves a video buffer it cannot read alone', function () {
+            const { override, videoUpdateBufferLevelStub } = makeOverride({
+                parentResult: false, isTrailing: false, isDefended: true, type: 'audio', video: { mediaSourceState: 'closed' }
+            });
+            override._shouldClearScheduleTimer();
+            expect(videoUpdateBufferLevelStub.called).to.be.false; // jshint ignore:line
+        });
+
         it('does not refresh a stalled stream, which is finished', function () {
             const { override, updateBufferLevelStub } =
                 makeOverride({ parentResult: true, isTrailing: true, isDefended: true, isStalled: true });
@@ -503,8 +589,8 @@ describe('DodgeScheduleControllerOverride', function () {
             releaseDodgeContexts();
         });
 
-        // Appends (through StreamProcessor), partial segments, and padding (through
-        // DodgeHandler) all restart the timer with startScheduleTimer(0).
+        // Responses (through DodgeHandler) and StreamProcessor's restarts, a defended
+        // stream's appends excepted, all restart the timer with startScheduleTimer(0).
         it('a restart from outside waits the drawn delay before the next segment is asked for', function () {
             scheduleController.startScheduleTimer(0);
             timers.tick(119);

@@ -817,6 +817,9 @@ export function createSession(spec) {
                         scheduleController.setInitSegmentRequired(true);
                         scheduleController.startScheduleTimer(mediaPlayerModel.getScheduleTimeout());
                     }
+                } else if (dashHandler.getIsDefended()) {
+                    scheduleController.setLastInitializedRepresentationId(e.representationId);
+                    scheduleController.startScheduleTimer(0);
                 }
             },
             // StreamProcessor._onMediaFragmentNeeded and _noMediaRequestGenerated
@@ -837,16 +840,19 @@ export function createSession(spec) {
                 }
                 scheduleController.startScheduleTimer(mediaPlayerModel.getScheduleTimeout());
             },
-            // StreamProcessor._onBytesAppended
+            // StreamProcessor._onBytesAppended: a defended stream's timer is re-armed at each response, not here.
             bytesAppended(e) {
                 if (e.segmentType === HTTPRequest.INIT_SEGMENT_TYPE) {
                     scheduleController.setLastInitializedRepresentationId(e.representationId);
                 }
-                scheduleController.startScheduleTimer(0);
+                if (!dashHandler.getIsDefended()) {
+                    scheduleController.startScheduleTimer(0);
+                }
                 _maybeStartPlayback();
             },
             levelUpdated(e) {
                 session.levels.push({ at: Date.now(), type, level: e.bufferLevel });
+                _maybeRequestPlay();
             },
             stateChanged(e) {
                 session.bufferStates.push({ at: Date.now(), type, state: e.state, playheadState: e.playheadState });
@@ -915,13 +921,35 @@ export function createSession(spec) {
     };
 
     let timeUpdateTimer = null;
-    // The element plays once every media type has its first segment in.
+    let isPlayRequested = false;
+    let isPlayStarted = false;
+    // StreamController._onBufferLevelUpdated: dash.js asks the element to play at a level report once every media
+    // type's level has reached the start level (`streaming.buffer.initialBufferLevel`), at the first one when none
+    // is set, and the element's `play` (PLAYBACK_STARTED) follows as a task.
+    function _maybeRequestPlay() {
+        if (isPlayRequested) {
+            return;
+        }
+        const startLevel = settings.get().streaming.buffer.initialBufferLevel;
+        const levels = Object.values(session.tracks).map((t) => t.bufferController.getBufferLevel());
+        if (!isNaN(startLevel) && !(startLevel <= Math.min(...levels))) {
+            return;
+        }
+        isPlayRequested = true;
+        setTimeout(() => {
+            isPlayStarted = true;
+            eventBus.trigger(MediaPlayerEvents.PLAYBACK_STARTED, { startTime: 0 });
+            _maybeStartPlayback();
+        }, 0);
+    }
+
+    // The element plays (PLAYBACK_PLAYING) once it has been asked to and every media type has its first segment in.
     function _maybeStartPlayback() {
-        if (playhead.isStarted || !tracks.every((t) => t.sourceBuffer && t.sourceBuffer._ranges.length > 0)) {
+        if (!isPlayStarted || playhead.isStarted ||
+                !tracks.every((t) => t.sourceBuffer && t.sourceBuffer._ranges.length > 0)) {
             return;
         }
         playhead.start(Date.now());
-        eventBus.trigger(MediaPlayerEvents.PLAYBACK_STARTED, { startTime: 0 });
         eventBus.trigger(MediaPlayerEvents.PLAYBACK_PLAYING, { playingTime: 0 });
         const every = spec.timeUpdateMs || 250;
         const tick = () => {

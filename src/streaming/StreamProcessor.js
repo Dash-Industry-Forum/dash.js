@@ -419,8 +419,8 @@ function StreamProcessor(config) {
             // (primary partials or alternate representation inits), skip the init
             // cache short-circuit - we need to drive every init cycle through
             // getInitRequest so the wire shape matches the extended manifest.
-            const hasMoreInitCycles = dashHandler && dashHandler.getIsDefended && dashHandler.getIsDefended() &&
-                dashHandler.getRemainingInitCycles() > 0;
+            const isDodgeDefended = dashHandler && dashHandler.getIsDefended && dashHandler.getIsDefended();
+            const hasMoreInitCycles = isDodgeDefended && dashHandler.getRemainingInitCycles() > 0;
             if (hasMoreInitCycles || !bufferController.appendInitSegmentFromCache(e.representationId)) {
                 const rep = representationController.getCurrentRepresentation();
                 // Dummy init segment (fragmented tracks without initialization segment)
@@ -439,6 +439,13 @@ function StreamProcessor(config) {
                     scheduleController.setInitSegmentRequired(true);
                     _noValidRequest();
                 }
+            } else if (isDodgeDefended) {
+                // Dodge: an init segment from dash.js's own cache goes in with no
+                // response behind it, and a defended stream's append does not re-arm
+                // the timer (_onBytesAppended). Arm it here, with the representation
+                // recorded for a tick that comes before the append ends.
+                scheduleController.setLastInitializedRepresentationId(e.representationId);
+                scheduleController.startScheduleTimer(0);
             }
         }
     }
@@ -475,7 +482,10 @@ function StreamProcessor(config) {
         if (!isNaN(request.startTime + request.duration)) {
             bufferingTime = request.startTime + request.duration;
         }
-        request.delayLoadingTime = new Date().getTime() + scheduleController.getTimeToLoadDelay();
+        // Dodge: BOLA's delay would hold a defended stream's request back past the wait that runs from the
+        // response, by an amount that follows BOLA's state of this video.
+        const isDefended = dashHandler && dashHandler.getIsDefended && dashHandler.getIsDefended();
+        request.delayLoadingTime = isDefended ? NaN : new Date().getTime() + scheduleController.getTimeToLoadDelay();
         scheduleController.setTimeToLoadDelay(0);
         if (!_shouldIgnoreRequest(request)) {
             logger.debug(`Next fragment request url for stream id ${streamInfo.id} and media type ${type} is ${request.url} with request range ${request.range}`);
@@ -697,9 +707,14 @@ function StreamProcessor(config) {
             logger.info('[' + type + '] ' + 'lastInitializedRepresentationId changed to ' + lastInitializedRepresentationId);
         }
 
+        // Dodge: a defended stream's timer is re-armed at each response
+        // (DodgeHandler), and the wait runs from the response. An append ends when
+        // the member's own segment has gone in, which differs between the members
+        // of an anonymity set, so its end does not re-arm the timer.
+        const isDodgeDefended = dashHandler && dashHandler.getIsDefended && dashHandler.getIsDefended();
         if (pendingSwitchToVoRepresentation && pendingSwitchToVoRepresentation.enabled) {
             _prepareForDefaultQualitySwitch(pendingSwitchToVoRepresentation.newRepresentation, pendingSwitchToVoRepresentation.oldRepresentation);
-        } else if (!trackSwitchInProgress) {
+        } else if (!trackSwitchInProgress && !isDodgeDefended) {
             scheduleController.startScheduleTimer(0);
         }
     }

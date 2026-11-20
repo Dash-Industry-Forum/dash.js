@@ -35,11 +35,12 @@
  * 1. Keeps the schedule timer running during the trailing phase (padding
  *    cycles after all playable content).
  * 2. Enforces a random-walk delay on every schedule timer start when a
- *    Dodge defense is active, so that buffered segment loads (which go
- *    through the normal dash.js _onBytesAppended → startScheduleTimer(0)
- *    path) still get the same random delay as partial and padding events.
+ *    Dodge defense is active. After a response, every restart aims at one
+ *    moment, the response's time plus one draw of the delay, so the tick
+ *    does not depend on when anything after the response happens.
  * 3. Refreshes the reported buffer level on every schedule tick of a defended
- *    stream, so a tick decides on the level at that moment in every phase.
+ *    stream, so a tick decides on the level at that moment in every phase, and
+ *    at an audio tick the video level the audio target is read from.
  *
  * Registered via mediaPlayer.extend('ScheduleController', DodgeScheduleControllerOverride, true).
  */
@@ -63,6 +64,10 @@ function DodgeScheduleControllerOverride(config) {
     const logger = getDodgeDebug(context).getLogger({ __dashjs_factory_name: 'DodgeScheduleControllerOverride' });
     let warnedScheduleRandom = false;
     let warnedScheduleBase = false;
+    // When the tick after the last response is due (its arrival plus one draw of the wait), and which response
+    // that is; NaN until a restart after a response draws it, and again once a tick has run.
+    let dueTimeInMs = NaN;
+    let dueForResponseTimeInMs = NaN;
 
     function _getScheduleWait() {
         const base = resolveNumericSetting(settings, 'scheduleWaitBase');
@@ -97,9 +102,9 @@ function DodgeScheduleControllerOverride(config) {
      * `SourceBuffer.buffered` throws once the buffer is removed from its
      * MediaSource. An ended MediaSource keeps its buffers attached.
      */
-    function _areBufferRangesReadable() {
-        const mediaSource = bufferController.getMediaSource ? bufferController.getMediaSource() : null;
-        const sink = bufferController.getBuffer ? bufferController.getBuffer() : null;
+    function _areBufferRangesReadable(controller = bufferController) {
+        const mediaSource = controller.getMediaSource ? controller.getMediaSource() : null;
+        const sink = controller.getBuffer ? controller.getBuffer() : null;
         const sourceBuffer = sink && sink.getBuffer ? sink.getBuffer() : null;
         if (!mediaSource || !sourceBuffer || mediaSource.readyState === 'closed') {
             return false;
@@ -121,11 +126,33 @@ function DodgeScheduleControllerOverride(config) {
             dodgeHandler.getResponseTimeInMs(streamInfo.id, type) : NaN;
     }
 
+    /**
+     * The audio scheduler's target is the video level plus a second
+     * (ScheduleController._getBufferTargetForAudio), read from the level the
+     * video stream last reported, at moments of its own: its appends, the element's
+     * timeupdate. An audio tick refreshes it first, so it is the level against the
+     * playhead clock now, as the video scheduler would read it.
+     */
+    function _refreshVideoLevelForAudio() {
+        if (type !== 'audio') {
+            return;
+        }
+        const dodgeHandler = context._dodgeHandler;
+        const videoBufferController = dodgeHandler && dodgeHandler.getBufferController
+            ? dodgeHandler.getBufferController('video') : null;
+        if (videoBufferController && videoBufferController.updateBufferLevel &&
+                _areBufferRangesReadable(videoBufferController)) {
+            videoBufferController.updateBufferLevel();
+        }
+    }
+
     function _shouldClearScheduleTimer() {
         const dodgeHandler = context._dodgeHandler;
         if (dodgeHandler && dodgeHandler.clearResponseTime && streamInfo) {
             dodgeHandler.clearResponseTime(streamInfo.id, type);
         }
+        dueTimeInMs = NaN;
+        dueForResponseTimeInMs = NaN;
 
         // A stalled stream is finished, so this outranks both the parent's
         // verdict and the trailing keep-alive below. `_schedule` consults this
@@ -142,6 +169,7 @@ function DodgeScheduleControllerOverride(config) {
         if (dashHandler && dashHandler.getIsDefended && dashHandler.getIsDefended() &&
                 bufferController && bufferController.updateBufferLevel && _areBufferRangesReadable()) {
             bufferController.updateBufferLevel();
+            _refreshVideoLevelForAudio();
         }
 
         const parentResult = _parentShouldClearScheduleTimer.call(parent);
@@ -158,12 +186,22 @@ function DodgeScheduleControllerOverride(config) {
 
     function startScheduleTimer(value) {
         if (dashHandler && dashHandler.getIsDefended && dashHandler.getIsDefended()) {
-            // Measured from the last response while no tick has run since: the
-            // timer restarts as each released segment finishes appending, which
-            // takes each member its own time.
+            // While no tick has run since the last response, every restart aims at
+            // the same moment, drawn once: the response's arrival plus the wait.
+            // What happens after the response, such as its segments' appends,
+            // takes each member of a set its own time, so it must not move
+            // the tick.
             const responseTimeInMs = _getResponseTimeInMs();
-            const elapsedInMs = isNaN(responseTimeInMs) ? 0 : Math.max(0, Date.now() - responseTimeInMs);
-            const minDelay = Math.max(0, _getScheduleWait() - elapsedInMs);
+            let minDelay;
+            if (isNaN(responseTimeInMs)) {
+                minDelay = _getScheduleWait();
+            } else {
+                if (responseTimeInMs !== dueForResponseTimeInMs) {
+                    dueForResponseTimeInMs = responseTimeInMs;
+                    dueTimeInMs = responseTimeInMs + _getScheduleWait();
+                }
+                minDelay = Math.max(0, dueTimeInMs - Date.now());
+            }
             _parentStartScheduleTimer.call(parent, Math.max(value || 0, minDelay));
         } else {
             _parentStartScheduleTimer.call(parent, value);

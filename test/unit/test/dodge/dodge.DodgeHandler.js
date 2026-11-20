@@ -1155,7 +1155,7 @@ describe('DodgeHandler', function () {
     // Scheduling logic
 
     describe('Scheduling logic, _onPartialSegment and _onPaddingLoaded', function () {
-        let handler, eventBus, settings, startTimerSpy, setQualitySpy, onPaddingLoadedSpy;
+        let handler, eventBus, settings, startTimerSpy, setQualitySpy, onPaddingLoadedSpy, setLastInitSpy;
 
         beforeEach(function () {
             eventBus = EventBus(context).getInstance();
@@ -1164,12 +1164,14 @@ describe('DodgeHandler', function () {
             startTimerSpy = sinon.spy();
             setQualitySpy = sinon.spy();
             onPaddingLoadedSpy = sinon.spy();
+            setLastInitSpy = sinon.spy();
 
             const mockStreamController = {
                 getActiveStreamProcessors: () => [{
                     getScheduleController: () => ({
                         startScheduleTimer: startTimerSpy,
                         setShouldCheckPlaybackQuality: setQualitySpy,
+                        setLastInitializedRepresentationId: setLastInitSpy,
                     }),
                     getType: () => 'video',
                     getBufferController: () => ({ onPaddingLoaded: onPaddingLoadedSpy }),
@@ -1311,11 +1313,13 @@ describe('DodgeHandler', function () {
             expect(setQualitySpy.calledOnceWith(false)).to.be.true; // jshint ignore:line
         });
 
-        it('INIT_FRAGMENT_LOADED: startScheduleTimer not called by Dodge, quality check disabled', function () {
+        it('INIT_FRAGMENT_LOADED: the response re-arms the schedule timer, quality check disabled', function () {
             // When the last init cycle fires (full = true, buffer = true),
             // DodgeHandler emits INIT_FRAGMENT_LOADED, not INIT_FRAGMENT_PARTIAL.
-            // _scheduleAll is not called. Quality checks are only enabled for
-            // MEDIA_FRAGMENT_LOADED with buffer=true, not for init fragments.
+            // The wait before the next request runs from the response, so the
+            // timer is re-armed here, not when the append finishes (PACE-13).
+            // Quality checks are only enabled for MEDIA_FRAGMENT_LOADED with
+            // buffer=true, not for init fragments.
             eventBus.trigger(Events.FRAGMENT_LOADING_COMPLETED, {
                 sender: { context: 'test' },
                 request: {
@@ -1352,15 +1356,18 @@ describe('DodgeHandler', function () {
                 error: null,
             }, { streamId: 'stream-1' });
 
-            expect(startTimerSpy.called).to.be.false; // jshint ignore:line
+            expect(startTimerSpy.calledOnceWith(0)).to.be.true; // jshint ignore:line
             expect(setQualitySpy.calledOnceWith(false)).to.be.true; // jshint ignore:line
+            // The next tick can come before the init segment's append ends: it must
+            // not take the representation for one still needing its init segment.
+            expect(setLastInitSpy.calledOnceWith('rep0')).to.be.true; // jshint ignore:line
         });
 
-        it('MEDIA_FRAGMENT_LOADED: startScheduleTimer not called by Dodge, quality check enabled', function () {
+        it('MEDIA_FRAGMENT_LOADED: the response re-arms the schedule timer, quality check enabled', function () {
             // When a full cycle with buffer completes (full = true, buffer = true),
-            // DodgeHandler emits MEDIA_FRAGMENT_LOADED, not MEDIA_FRAGMENT_PARTIAL.
-            // _scheduleAll is not called (scheduling is left to the vanilla path),
-            // but quality checks are enabled via _setQualityCheckAll(true).
+            // DodgeHandler emits MEDIA_FRAGMENT_LOADED, not MEDIA_FRAGMENT_PARTIAL,
+            // and re-arms the timer from the response, not from the append's end
+            // (PACE-13), with quality checks enabled.
             eventBus.trigger(Events.FRAGMENT_LOADING_COMPLETED, {
                 sender: { context: 'test' },
                 request: {
@@ -1398,8 +1405,9 @@ describe('DodgeHandler', function () {
                 error: null,
             }, { streamId: 'stream-1' });
 
-            expect(startTimerSpy.called).to.be.false; // jshint ignore:line
+            expect(startTimerSpy.calledOnceWith(0)).to.be.true; // jshint ignore:line
             expect(setQualitySpy.calledOnceWith(true)).to.be.true; // jshint ignore:line
+            expect(setLastInitSpy.called).to.be.false; // jshint ignore:line
         });
 
         function mediaRequest(over) {
@@ -1576,8 +1584,8 @@ describe('DodgeHandler', function () {
             expect(delay).to.be.at.most(150);
         });
 
-        // The delay must come from one draw. A partial segment's event is the one the
-        // handler schedules itself; a release is scheduled by its append (PACE-2).
+        // The delay must come from one draw. The handler schedules every response's event
+        // itself, a release's included (PACE-13); this one is a partial segment's.
         it('a partial segment event consumes exactly one random draw', function () {
             const timerSpy = sinon.spy();
             makeHandler([videoProcessor(timerSpy)]);
@@ -4442,6 +4450,16 @@ describe('DodgeHandler', function () {
             expect(dodgeHandler.getPlayheadClock().getTime(now())).to.be.NaN; // jshint ignore:line
             bus.trigger(Events.PLAYBACK_PLAYING, { playingTime: 4 });
             timers.tick(1500);
+            expect(dodgeHandler.getPlayheadClock().getTime(now())).to.be.closeTo(5.5, 1e-9);
+        });
+
+        // The element starts once its own appends are in, a moment each member's segments set; playback is asked
+        // for (dash.js's play(), the element's `play`) at a moment the plan sets (PACE-11).
+        it('starts where playback is asked for, not where the element starts playing', function () {
+            bus.trigger(Events.PLAYBACK_STARTED, { startTime: 4 });
+            timers.tick(300);
+            bus.trigger(Events.PLAYBACK_PLAYING, { playingTime: 4 });
+            timers.tick(1200);
             expect(dodgeHandler.getPlayheadClock().getTime(now())).to.be.closeTo(5.5, 1e-9);
         });
 

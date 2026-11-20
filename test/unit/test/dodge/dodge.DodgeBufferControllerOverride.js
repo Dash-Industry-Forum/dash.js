@@ -554,6 +554,17 @@ describe('DodgeBufferControllerOverride', function () {
             expect(override._getPlayheadLag()).to.be.closeTo(1.5, 1e-6);
         });
 
+        it('a released segment whose append has not ended counts toward where it stops', function () {
+            mockParent.getRangeAt.returns({ start: 0, end: 101 });
+            mockParent.appendToBuffer.returns(new Promise(() => {}));
+            override._onMediaFragmentLoaded({
+                chunk: { segmentType: 'MediaSegment', index: 50, representation: { id: 'video_1000k', segmentDuration: 2 } },
+                request: { buffer: true, trail: false }
+            });
+            clock.tick(5000);
+            expect(override._getPlayheadLag()).to.be.closeTo(3, 1e-6);
+        });
+
         it('in the trailing phase it stops at the end of the real media', function () {
             mockParent.getRangeAt.returns({ start: 0, end: 101 });
             override.onBufferCycleLoaded({ representation: { segmentDuration: 2 }, actualDuration: 1.5 });

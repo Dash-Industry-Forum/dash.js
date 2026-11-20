@@ -160,6 +160,7 @@ function DodgeHandler(config) {
         eventBus.on(events.REPRESENTATION_SWITCHED, _onRepresentationSwitched, instance);
         eventBus.on(events.STREAM_TEARDOWN_COMPLETE, _onStreamTeardownComplete, instance);
         // The playhead clock follows playback.
+        eventBus.on(events.PLAYBACK_STARTED, _onPlaybackStarted, instance);
         eventBus.on(events.PLAYBACK_PLAYING, _onPlaybackPlaying, instance);
         eventBus.on(events.PLAYBACK_PAUSED, _onPlaybackPaused, instance);
         eventBus.on(events.PLAYBACK_SEEKING, _onPlaybackSeeking, instance);
@@ -1120,8 +1121,7 @@ function DodgeHandler(config) {
      * wall-clock milliseconds, until a schedule tick has run after it; NaN
      * otherwise. The schedule override measures the wait before the next
      * request from it, so that what a member's appends take after the
-     * response, which depends on its own segments, does not move the
-     * request.
+     * response, which depends on its own segments, does not move the \equest.
      * @param {string} streamId
      * @param {string} mediaType
      * @returns {number}
@@ -1270,6 +1270,7 @@ function DodgeHandler(config) {
         eventBus.off(events.PADDING_LOADED, _onPaddingLoaded, instance);
         eventBus.off(events.REPRESENTATION_SWITCHED, _onRepresentationSwitched, instance);
         eventBus.off(events.STREAM_TEARDOWN_COMPLETE, _onStreamTeardownComplete, instance);
+        eventBus.off(events.PLAYBACK_STARTED, _onPlaybackStarted, instance);
         eventBus.off(events.PLAYBACK_PLAYING, _onPlaybackPlaying, instance);
         eventBus.off(events.PLAYBACK_PAUSED, _onPlaybackPaused, instance);
         eventBus.off(events.PLAYBACK_SEEKING, _onPlaybackSeeking, instance);
@@ -1300,8 +1301,18 @@ function DodgeHandler(config) {
         return playheadClock;
     }
 
+    // Playback has been asked for (dash.js's play(), the element's `play`): the clock
+    // starts here, at a moment the plan sets in every member, since dash.js asks once
+    // the level reaches the start level, and stands where the buffered media ends
+    // until releases move that end. The element starts once its own appends are in,
+    // later by what each member's segments take, which the clock does not follow.
+    function _onPlaybackStarted(e) {
+        playheadClock.play(Date.now() / 1000, e.startTime);
+    }
+
     // dash.js playback events drive the clock; e.playingTime is the real playhead
-    // when playback (re)starts.
+    // when playback (re)starts. It anchors the clock only where `play` did not, as
+    // after a seek of the viewer's, and otherwise resumes it.
     function _onPlaybackPlaying(e) {
         playheadClock.play(Date.now() / 1000, e.playingTime);
     }
@@ -1338,14 +1349,14 @@ function DodgeHandler(config) {
         return streamController.getActiveStreamProcessors().find(sp => sp.getType() === mediaType) || null;
     }
 
-    function _setQualityCheck(checkQuality, mediaType) {
+    /**
+     * A media type's active BufferController, or null.
+     * @param {string} mediaType
+     * @returns {Object|null}
+     */
+    function getBufferController(mediaType) {
         const sp = _getStreamProcessor(mediaType);
-        if (sp) {
-            const sc = sp.getScheduleController();
-            if (sc) {
-                sc.setShouldCheckPlaybackQuality(checkQuality);
-            }
-        }
+        return sp && sp.getBufferController ? sp.getBufferController() : null;
     }
 
     /**
@@ -1787,7 +1798,6 @@ function DodgeHandler(config) {
                 index: primaryEvent.index,
                 request: request
             });
-            _setQualityCheck(enableQualityCheck, request.mediaType);
         }
         secondaryEvents.sort(_releaseOrder);
 
@@ -1804,6 +1814,15 @@ function DodgeHandler(config) {
                 event.request.trail = request.trail && event.event !== events.MEDIA_FRAGMENT_LOADED;
             }
 
+            // The tick this response arms can come before a released init segment
+            // has finished appending. Recorded now, its representation is not taken
+            // for one still needing its init segment, whose init cycles would then
+            // be replayed on the wire (SW-6). The append records it again.
+            if (event.event === events.INIT_FRAGMENT_LOADED && event.chunk && event.chunk.representation &&
+                    !event.chunk.homeRepresentationId) {
+                setLastInitializedRepresentation(request.mediaType, event.chunk.representation.id);
+            }
+
             eventBus.trigger(event.event,
                 {
                     chunk: event.chunk,
@@ -1815,16 +1834,14 @@ function DodgeHandler(config) {
         }
 
         if (primaryIsAppend) {
-            // Alternate-representation init segments are cached by the
-            // DodgeBufferControllerOverride and never reach the SourceBuffer,
-            // so BufferController's normal _onAppended path never fires
-            // BYTES_APPENDED_END_FRAGMENT and the ScheduleController never
-            // re-arms its timer. Kick the schedule explicitly here so the
-            // next init/media cycle is requested.
-            if (primaryEvent.event === events.INIT_FRAGMENT_LOADED && request.homeRepresentationId) {
-                _schedule(false, request.mediaType);
-            }
-
+            // The wait before the next request runs from this response (PACE-13),
+            // so the timer is re-armed here, as for a partial or padding response,
+            // and not when the released segments finish appending: that takes each
+            // member of a set its own time, and a defended stream's append does not
+            // re-arm it (StreamProcessor._onBytesAppended). An alternate
+            // representation's init segment is cached and never appended
+            // at all.
+            _schedule(enableQualityCheck, request.mediaType);
         } else {
             eventBus.trigger(primaryEvent.event,
                 {
@@ -2018,6 +2035,7 @@ function DodgeHandler(config) {
         registerEvents,
         tryProcessExtendedManifest,
         rejectParsedManifest,
+        getBufferController,
         rejectIfDynamic,
         rejectIfRangeDiscovery,
         rejectIfUnshapedTracks,

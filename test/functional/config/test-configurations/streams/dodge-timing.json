@@ -86,6 +86,61 @@
             }
         },
         {
+            "name": "Members that append different amounts, or through a quality override, at 100 Mbit/s, with a 1 ms wait that their appends outlast",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "append",
+                "rate": "c100",
+                "durationS": 64,
+                "reference": "low",
+                "members": [
+                    "high",
+                    "override"
+                ],
+                "repetitions": 3,
+                "compareSendTimes": false,
+                "memberSettings": {
+                    "low": {
+                        "streaming": {
+                            "abr": {
+                                "initialBitrate": {
+                                    "video": 1100
+                                }
+                            }
+                        }
+                    },
+                    "high": {
+                        "streaming": {
+                            "abr": {
+                                "initialBitrate": {
+                                    "video": 5000
+                                }
+                            }
+                        }
+                    },
+                    "override": {
+                        "streaming": {
+                            "abr": {
+                                "initialBitrate": {
+                                    "video": 5000
+                                }
+                            }
+                        }
+                    }
+                },
+                "compareBufferDirectives": true,
+                "settings": {
+                    "dodge": {
+                        "scheduleWaitBase": 1
+                    }
+                }
+            }
+        },
+        {
             "name": "Switches with prefetching under a rate that falls and recovers",
             "type": "vod",
             "url": "/dodge-timing/",

@@ -412,14 +412,14 @@ describe('Dodge anonymity set', function () {
         });
     });
 
-    // Every append's completion restarts the schedule timer
-    // (StreamProcessor._onBytesAppended; `suppress` on a release is read by
-    // nothing), and what a member appends after a buffer directive is its own:
-    // its segment's bytes, the hole closer's rewrite, the quality override's
-    // sandwich of three appends, or, in the trailing phase, nothing. The wait
-    // before the next request is measured from the response (PACE-13), so a
-    // restart after an append waits only what is left of it. In the tests
-    // above appends take no time; here they do.
+    // What a member appends after a buffer directive is its own: its segment's
+    // bytes, the hole closer's rewrite, the quality override's sandwich of
+    // three appends, or, in the trailing phase, nothing. For a defended stream,
+    // the response re-arms the schedule timer, and an append's completion does
+    // not (StreamProcessor._onBytesAppended); and the level counts a released
+    // segment from its response (PACE-13), so the time an append takes moves
+    // neither the next request nor what the next tick reads. In the tests
+    // above, appends take no time; here, they do.
     describe('the time a member\'s appends take', function () {
 
         it('does not move its requests when its segments are larger', async function () {
@@ -455,6 +455,75 @@ describe('Dodge anonymity set', function () {
             const [a, b] = await play([
                 { name: 'a', media: title(A_SIZES), session: perAppend },
                 { name: 'b', media: title(B_SIZES.slice(0, 8)), session: perAppend }
+            ]);
+
+            expectSameTraffic(a, b);
+        });
+
+        // A wait of 5 ms and a millisecond per 1,000 bytes: the larger segment's append (9 ms) outlasts the wait,
+        // the smaller one's (3 ms) does not, and at every index after the first one member releases each. Their
+        // first segments are the same size, so the element starts playing at the same moment in both; the last
+        // test gives one member a first segment that takes longer.
+        const outlasting = { settings: { dodge: { scheduleWaitBase: 5 } }, appendLatencyMs: (n) => n / 1000 };
+        const A_SAME_FIRST = [SMALL].concat(A_SIZES.slice(1));
+
+        it('sends the request after a buffer directive the wait after its response, however long the append',
+            async function () {
+                const [s] = await play([
+                    { name: 'a', media: title(A_SIZES),
+                        session: { settings: { dodge: { scheduleWaitBase: 5 } }, appendLatencyMs: () => 40 } }
+                ], 4000);
+                // While the buffer fills to its target (four segments), every tick fetches: the next request goes
+                // out the wait after the response.
+                const gaps = [];
+                for (let i = 1; i < 5; i++) {
+                    gaps.push(s.wire[i].at - s.wire[i - 1].done);
+                }
+
+                expect(gaps).to.deep.equal([5, 5, 5, 5]);
+            });
+
+        it('sends one request at a time when an append outlasts the wait', async function () {
+            // Both members' appends outlast a 2 ms wait, the one released by a padding cycle's buffer
+            // directive included.
+            const outlastingBoth = { settings: { dodge: { scheduleWaitBase: 2 } }, appendLatencyMs: (n) => n / 1000 };
+            const [a, b] = await play([
+                { name: 'a', media: title(A_SIZES), session: outlastingBoth },
+                { name: 'b', media: title(B_SIZES), session: outlastingBoth }
+            ]);
+
+            [a, b].forEach((s) => {
+                const overlapping = s.wire.filter((r, i) => i > 0 && r.at < s.wire[i - 1].done);
+                expect(overlapping.map((r) => r.index), s.name).to.deep.equal([]);
+            });
+        });
+
+        it('does not move its requests when its append outlasts the wait and the other\'s does not', async function () {
+            const [a, b] = await play([
+                { name: 'a', media: title(A_SAME_FIRST), session: outlasting },
+                { name: 'b', media: title(B_SIZES), session: outlasting }
+            ]);
+
+            expectSameTraffic(a, b);
+        });
+
+        it('shows ABR the same buffer level at the same moments when its append outlasts the wait', async function () {
+            const [a, b] = await play([
+                { name: 'a', media: title(A_SAME_FIRST), session: outlasting },
+                { name: 'b', media: title(B_SIZES), session: outlasting }
+            ]);
+
+            expectSameAbrInputs(a, b);
+        });
+
+        // The element starts playing once its first segment has gone in, a moment each member's own append sets;
+        // the playhead clock the level is measured against starts where playback is asked for, a moment the plan
+        // sets (PACE-11). Started where the element starts, a member whose first segment takes longer to append
+        // runs its clock that much behind, and with A_SIZES against B_SIZES request 23 goes out 500 ms apart.
+        it('does not move its requests when its first segment takes longer to append', async function () {
+            const [a, b] = await play([
+                { name: 'a', media: title(A_SIZES), session: outlasting },
+                { name: 'b', media: title(B_SIZES), session: outlasting }
             ]);
 
             expectSameTraffic(a, b);

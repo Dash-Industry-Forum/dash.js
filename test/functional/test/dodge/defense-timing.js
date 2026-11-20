@@ -84,6 +84,12 @@ const LEVEL_TOLERANCE_MS = 10;
 const BUFFER_DIRECTIVE_TOLERANCE_MS = 0.5;
 const BUFFER_DIRECTIVE_T = 4;
 
+// Flips, buffer directives after which a member's next burst left a poll before or after the reference's: a
+// member fails with more than FLIP_FACTOR times the calibration pair's, and more than MIN_FLIP_ALLOWANCE, since
+// two sessions of one member see a few when a level crossing falls near a poll.
+const FLIP_FACTOR = 2;
+const MIN_FLIP_ALLOWANCE = 2;
+
 // A still longer than this is a frozen picture.
 const FROZEN_MS = 3000;
 
@@ -286,15 +292,32 @@ Utils.getTestvectorsForTestcase(TESTCASE).filter((item) => item.timing).forEach(
             pairs().forEach((pair) => {
                 byLabel.set(pair.label, (byLabel.get(pair.label) || []).concat([[pair.a, pair.b]]));
             });
+            const flips = new Map();
             byLabel.forEach((sessionPairs, label) => {
                 MEDIA_TYPES.forEach((type) => {
                     const d = bufferDirectiveDifference(sessionPairs, type, pollMs);
+                    flips.set(label + ' ' + type, d.flips);
                     _report('buffer-directive', { vector: item.name, pair: label, type, n: d.n, flips: d.flips,
                         meanMs: _round(d.meanMs), seMs: _round(d.seMs), sdMs: _round(d.sdMs) });
                     if (asserted && d.n > 1 && Math.abs(d.meanMs) > BUFFER_DIRECTIVE_TOLERANCE_MS &&
                             Math.abs(d.meanMs) > BUFFER_DIRECTIVE_T * d.seMs) {
                         failures.push({ label, text: `${label} ${type}: ${d.meanMs.toFixed(2)} ms ` +
                             `per buffer directive (standard error ${d.seMs.toFixed(2)}, ${d.n} buffer directives)` });
+                    }
+                });
+            });
+            // Flips are set aside from the mean above; a member with many more of them than the calibration pair
+            // puts its bursts a poll from the reference's.
+            byLabel.forEach((sessionPairs, label) => {
+                if (label === 'calibration' || !asserted) {
+                    return;
+                }
+                MEDIA_TYPES.forEach((type) => {
+                    const memberFlips = flips.get(label + ' ' + type) || 0;
+                    const calibrationFlips = flips.get('calibration ' + type) || 0;
+                    if (memberFlips > Math.max(MIN_FLIP_ALLOWANCE, FLIP_FACTOR * calibrationFlips)) {
+                        failures.push({ label, text: `${label} ${type}: ${memberFlips} buffer directives a poll ` +
+                            `from the reference's, the calibration pair ${calibrationFlips}` });
                     }
                 });
             });

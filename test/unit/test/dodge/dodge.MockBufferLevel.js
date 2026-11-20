@@ -520,3 +520,95 @@ describe('Dodge mock buffer: each segment of a flush is measured on its own', fu
     });
 });
 
+/**
+ * A segment a buffer directive releases is in the level from the moment it is
+ * released, at the response, not from the end of its append: the tick after the
+ * response reads the level, and an append ends when the member's own segment has
+ * gone in, which differs between members of a set (PACE-13). When the append ends,
+ * the real buffered time takes the credit's place and the duration variance its
+ * difference (PACE-6), so the level does not move.
+ */
+describe('Dodge mock buffer: a released segment is in the level from its release', function () {
+    let bufferContext, merged, sourceBuffer, isDefended;
+
+    beforeEach(function () {
+        isDefended = true;
+        bufferContext = createDodgeContext();
+        Debug(bufferContext).getInstance();
+        bufferContext._dodgeHandler = { getPlayheadClock: () => null, setLastInitializedRepresentation: () => {} };
+        FactoryMaker.extend('BufferController', DodgeBufferControllerOverride, true, bufferContext);
+        merged = BufferController(bufferContext).create({
+            streamInfo: { id: 'stream-1' },
+            type: 'video',
+            dashHandler: {
+                getIsDefended: () => isDefended,
+                getIsTrailing: () => false,
+                hasUnrequestedCycles: () => true
+            },
+            capabilities: { supportsChangeType: () => true },
+            dashMetrics: new DashMetricsMock(),
+            errHandler: new ErrorHandlerMock(),
+            streamController: new StreamControllerMock(),
+            mediaController: new MediaControllerMock(),
+            adapter: new AdapterMock(),
+            textController: new TextControllerMock(),
+            abrController: new AbrControllerMock(),
+            representationController: new RepresentationControllerMock(),
+            playbackController: new PlaybackControllerMock(),
+            mediaPlayerModel: new MediaPlayerModelMock(),
+            settings: Settings(bufferContext).getInstance()
+        });
+        sourceBuffer = new ScriptedSourceBuffer();
+        merged.initialize(scriptedMediaSource(sourceBuffer));
+        return merged.createBufferSink(MEDIA_INFO);
+    });
+
+    afterEach(function () {
+        merged.reset();
+        releaseDodgeContexts();
+    });
+
+    it('counts a released segment in the level as soon as it is released', function () {
+        sourceBuffer.script.push([0, 1.9]);
+        merged._onMediaFragmentLoaded({ chunk: mediaChunk(0), request: { buffer: true, trail: false } });
+
+        expect(merged.getBufferLevel()).to.be.closeTo(2, 1e-9);
+    });
+
+    it('the level does not move when the released segment\'s append ends', async function () {
+        sourceBuffer.script.push([0, 1.9], [1.9, 4.1]);
+        // Each release carries the request that fetched its own segment (REL-5).
+        merged._onMediaFragmentLoaded({ chunk: mediaChunk(0), request: { buffer: true, trail: false } });
+        const appended = merged._onMediaFragmentLoaded({
+            chunk: mediaChunk(1), request: { buffer: true, trail: false }
+        });
+        const levels = [merged.getBufferLevel()];
+        await appended;
+        levels.push(merged.getBufferLevel());
+
+        expect(levels[0]).to.be.closeTo(4, 1e-9);
+        expect(levels[1]).to.be.closeTo(4, 1e-9);
+    });
+
+    it('a release that never goes in gives its credit back', async function () {
+        // A quality override whose init segments are not cached stalls rather than append (REQ-11).
+        const chunk = mediaChunk(0, {
+            homeRepresentationId: 'video_1000k',
+            representation: { id: 'video_low', segmentDuration: 2, mediaInfo: { type: 'video' } }
+        });
+        await merged._onMediaFragmentLoaded({ chunk, request: { buffer: true, trail: false } });
+
+        expect(merged.getBufferLevel()).to.equal(0);
+    });
+
+    it('a segment no buffer directive released, or of a stream no defense covers, waits for its append', function () {
+        sourceBuffer.script.push([0, 1.9], [1.9, 3.9]);
+        merged._onMediaFragmentLoaded({ chunk: mediaChunk(0), request: null });
+        const undirected = merged.getBufferLevel();
+        isDefended = false;
+        merged._onMediaFragmentLoaded({ chunk: mediaChunk(1), request: { buffer: true, trail: false } });
+
+        expect(undirected).to.equal(0);
+        expect(merged.getBufferLevel()).to.equal(0);
+    });
+});
