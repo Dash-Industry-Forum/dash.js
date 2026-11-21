@@ -535,6 +535,96 @@ describe('DefenseRegistry', function () {
         });
     });
 
+    // A real data cycle at another representation is appended between that
+    // representation's init segment and the home one's (REL-6), both taken from
+    // what the stream's own init cycles fetched. Without one, the stream stalls
+    // when the cycle's segment is released, part way into playback.
+    describe('a real data cycle at another representation needs its init segment', function () {
+        function manifest(init, data) {
+            return {
+                start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
+                streams: [{ label: 'v4', init, data }]
+            };
+        }
+
+        describe('rejected', function () {
+            it('a representation no init cycle fetches', function () {
+                const m = manifest([{ buffer: true }], [{ index: 0, buffer: true }, { index: 1, quality: 'v1', buffer: true }]);
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('a representation whose only init cycle is padding', function () {
+                const m = manifest([{ buffer: true }, { quality: 'v1', range: '0-99', padding: true }],
+                    [{ index: 0, quality: 'v1', buffer: true }]);
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            // Resolving an index needs the MPD, and an appended batch has none, so
+            // a quality is matched as written.
+            it('a representation the init cycles name by index where the data cycle names it by ID', function () {
+                const m = manifest([{ buffer: true }, { quality: 1, buffer: true }], [{ index: 0, quality: 'v1', buffer: true }]);
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('a representation the init cycles name by ID where the data cycle names it by index', function () {
+                const m = manifest([{ buffer: true }, { quality: 'v1', buffer: true }], [{ index: 0, quality: 1, buffer: true }]);
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('a stream that fetches the other representation\'s init segment but not its own', function () {
+                const m = manifest([{ quality: 'v1', buffer: true }],
+                    [{ index: 0, buffer: true }, { index: 1, quality: 'v1', buffer: true }]);
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+
+            it('a data-only stream with a quality override', function () {
+                const m = manifest([], [{ index: 0, quality: 'v1', buffer: true }]);
+                expect(isValidExtendedManifest(m)).to.be.false; // jshint ignore:line
+            });
+        });
+
+        describe('accepted', function () {
+            it('a representation an init cycle names by ID', function () {
+                const m = manifest([{ buffer: true }, { quality: 'v1', buffer: true }], [{ index: 0, quality: 'v1', buffer: true }]);
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('a representation an init cycle names by index', function () {
+                const m = manifest([{ buffer: true }, { quality: 1, buffer: true }], [{ index: 0, quality: 1, buffer: true }]);
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('a padding cycle at a representation no init cycle fetches', function () {
+                const m = manifest([{ buffer: true }],
+                    [{ index: 0, range: '0-99', quality: 'v1', padding: true }, { index: 0, buffer: true }]);
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('a data cycle that names the stream\'s own representation', function () {
+                const m = manifest([{ buffer: true }], [{ index: 0, quality: 'v4', buffer: true }]);
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+
+            it('a home init cycle that names the stream\'s own representation', function () {
+                const m = manifest([{ quality: 'v4', buffer: true }, { quality: 'v1', buffer: true }],
+                    [{ index: 0, quality: 'v1', buffer: true }]);
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
+            });
+        });
+
+        describe('diagnostics', function () {
+            it('the refusal names the stream, the segment and the quality', function () {
+                const logged = [];
+                isValidExtendedManifest(manifest([{ buffer: true }], [{ index: 0, buffer: true }, { index: 7, quality: 'v1', buffer: true }]),
+                    { error: (m) => logged.push(m), warn: () => {} });
+                const msg = logged.join(' ');
+                expect(msg).to.include('v4');
+                expect(msg).to.include('segment 7');
+                expect(msg).to.include('"v1"');
+            });
+        });
+    });
+
     describe('progressive flag validation', function () {
         function progressiveManifest(data) {
             return {
@@ -1060,7 +1150,11 @@ describe('DefenseRegistry', function () {
             it('data cycle with quality = string (representation id) is accepted', function () {
                 const m = {
                     start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, quality: 'video_500k', buffer: true }] }]
+                    streams: [{
+                        label: 'a',
+                        init: [{ buffer: true }, { quality: 'video_500k', buffer: true }],
+                        data: [{ index: 0, quality: 'video_500k', buffer: true }]
+                    }]
                 };
                 expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
             });
@@ -1068,7 +1162,11 @@ describe('DefenseRegistry', function () {
             it('data cycle with quality = 0 (non-negative integer) is accepted', function () {
                 const m = {
                     start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, quality: 0, buffer: true }] }]
+                    streams: [{
+                        label: 'a',
+                        init: [{ buffer: true }, { quality: 0, buffer: true }],
+                        data: [{ index: 0, quality: 0, buffer: true }]
+                    }]
                 };
                 expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
             });
@@ -1076,7 +1174,11 @@ describe('DefenseRegistry', function () {
             it('data cycle with quality = 2 (positive integer) is accepted', function () {
                 const m = {
                     start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, quality: 2, buffer: true }] }]
+                    streams: [{
+                        label: 'a',
+                        init: [{ buffer: true }, { quality: 2, buffer: true }],
+                        data: [{ index: 0, quality: 2, buffer: true }]
+                    }]
                 };
                 expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
             });
@@ -1084,7 +1186,11 @@ describe('DefenseRegistry', function () {
             it('data cycle with quality = "3" (numeric string) is accepted and kept as string (treated as representation ID), warning emitted', function () {
                 const m = {
                     start: { mpd: '<MPD/>', base_uri: 'https://x.com/' },
-                    streams: [{ label: 'a', init: [{}], data: [{ index: 0, quality: '3', buffer: true }] }]
+                    streams: [{
+                        label: 'a',
+                        init: [{}],
+                        data: [{ index: 0, range: '0-9', quality: '3', padding: true }, { index: 0, buffer: true }]
+                    }]
                 };
                 const warnings = [];
                 const logger = { warn: (msg) => warnings.push(msg), info: () => {}, debug: () => {}, error: () => {} };
@@ -1506,11 +1612,13 @@ describe('DefenseRegistry', function () {
             // The assembler matches pieces by representation, so cycles fetched at a
             // different quality form a separate group and cannot fill each other's holes.
             it('quality override cycles in a group of their own are accepted', function () {
-                expect(isValidExtendedManifest(ranged([
+                const m = ranged([
                     { index: 0, range: '0-999' },
                     { index: 0, range: '0-499', quality: 'alt' },
                     { index: 0, range: '500-999', quality: 'alt', buffer: true }
-                ]))).to.be.true; // jshint ignore:line
+                ]);
+                m.streams[0].init = [{ buffer: true }, { quality: 'alt', buffer: true }];
+                expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
             });
 
             it('init cycle ranges that tile are accepted', function () {
@@ -1810,7 +1918,8 @@ describe('DefenseRegistry', function () {
         // quality is deliberately NOT normalized: a numeric string there is a
         // representation ID, and coercing it would turn it into an array index.
         it('a numeric-string quality is still stored as a string', function () {
-            const m = manifest([{ index: '0', quality: '2', buffer: true }]);
+            const m = manifest([{ index: '0', quality: '2', buffer: true }],
+                { init: [{ range: '0-9', buffer: true }, { quality: '2', range: '0-9', buffer: true }] });
             expect(isValidExtendedManifest(m)).to.be.true; // jshint ignore:line
             expect(m.streams[0].data[0].index).to.equal(0);
             expect(m.streams[0].data[0].quality).to.equal('2');
@@ -2102,6 +2211,25 @@ describe('DefenseRegistry', function () {
             it('appendDataCycles returns false for an empty batch', function () {
                 addProgressive([{ index: 0, buffer: true }]);
                 expect(registry.appendDataCycles('video_1000k', null, [])).to.be.false; // jshint ignore:line
+            });
+
+            it('appendDataCycles rejects a batch with a real data cycle at a representation whose init the stream never fetches, changing nothing', function () {
+                addProgressive([{ index: 0, buffer: true }]);
+                const before = registry.getDefendedStreamInfo('video_1000k').data.length;
+                expect(registry.appendDataCycles('video_1000k', null, [{ index: 1, quality: 'video_500k', buffer: true }])).to.be.false; // jshint ignore:line
+                expect(registry.getDefendedStreamInfo('video_1000k').data.length).to.equal(before);
+            });
+
+            it('appendDataCycles accepts a real data cycle at a representation whose init the seed fetches', function () {
+                registry.addExtendedManifest({
+                    start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
+                    streams: [{
+                        label: 'video_1000k', progressive: true,
+                        init: [{ range: '0-99', buffer: true }, { quality: 'video_500k', range: '0-99', buffer: true }],
+                        data: [{ index: 0, buffer: true }]
+                    }]
+                });
+                expect(registry.appendDataCycles('video_1000k', null, [{ index: 1, quality: 'video_500k', buffer: true }])).to.be.true; // jshint ignore:line
             });
 
             it('appendDataCycles appends a self-contained batch and returns true', function () {

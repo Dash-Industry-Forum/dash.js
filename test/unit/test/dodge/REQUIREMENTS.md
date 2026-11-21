@@ -10,8 +10,8 @@ and where it cannot do both, it refuses the source or stalls the stream rather t
 The last section tests the second criterion whole, with members of a set played side by side.
 
 - Settings and logging: CFG-1 to CFG-5
-- The extended manifest: MAN-1 to MAN-11
-- Accepting a source as defended, or refusing it: SRC-1 to SRC-10
+- The extended manifest: MAN-1 to MAN-12
+- Accepting a source as defended, or refusing it: SRC-1 to SRC-12
 - Traffic outside the plan, and settings to prevent it: POL-1 to POL-8
 - Which streams the plan covers: COV-1 to COV-8
 - Requests from cycles: REQ-1 to REQ-14
@@ -477,6 +477,27 @@ The optional `period` field on stream entries must be a non-negative integer whe
 | `dodge.DefenseRegistry.js` | getCycleIndexBySegmentIndex | returns -1 when segment index is not in the stream |
 | `dodge.DefenseRegistry.js` | getCycleIndexBySegmentIndex | skips padding cycles when searching by index |
 
+### MAN-12 - A real data cycle at another representation needs that representation's init segment among its stream's init cycles
+
+A real data cycle whose `quality` names another representation is appended between that representation's init segment and the home representation's (REL-6), and the buffer controller has them only if the stream's own init cycles fetched them (REL-7). Missing either, the stream stalls when that cycle's segment is released, part way into playback. `isValidExtendedManifest` therefore refuses a stream in which a real data cycle names a representation that no real init cycle of the stream names, or which fetches no init segment of its own (an init cycle without `quality`, or one naming the stream's own label), and `appendDataCycles` refuses such a batch the same way, changing nothing (PROG-2).
+
+A quality is matched as written, an ID to an ID and an index to an index. Resolving an index takes the MPD, which the registry validates a manifest without and an appended batch never has, so a plan names a representation the same way wherever it names it. A padding cycle is never appended and needs neither: a padding cycle taken from another representation needs no init segment.
+
+| File | Suite | Test |
+|---|---|---|
+| `dodge.DefenseRegistry.js` | a real data cycle at another representation needs its init segment > rejected | a representation no init cycle fetches |
+| `dodge.DefenseRegistry.js` | a real data cycle at another representation needs its init segment > rejected | a representation whose only init cycle is padding |
+| `dodge.DefenseRegistry.js` | a real data cycle at another representation needs its init segment > rejected | a representation the init cycles name by index where the data cycle names it by ID |
+| `dodge.DefenseRegistry.js` | a real data cycle at another representation needs its init segment > rejected | a representation the init cycles name by ID where the data cycle names it by index |
+| `dodge.DefenseRegistry.js` | a real data cycle at another representation needs its init segment > rejected | a stream that fetches the other representation's init segment but not its own |
+| `dodge.DefenseRegistry.js` | a real data cycle at another representation needs its init segment > rejected | a data-only stream with a quality override |
+| `dodge.DefenseRegistry.js` | a real data cycle at another representation needs its init segment > accepted | a representation an init cycle names by ID |
+| `dodge.DefenseRegistry.js` | a real data cycle at another representation needs its init segment > accepted | a representation an init cycle names by index |
+| `dodge.DefenseRegistry.js` | a real data cycle at another representation needs its init segment > accepted | a padding cycle at a representation no init cycle fetches |
+| `dodge.DefenseRegistry.js` | a real data cycle at another representation needs its init segment > accepted | a data cycle that names the stream's own representation |
+| `dodge.DefenseRegistry.js` | a real data cycle at another representation needs its init segment > accepted | a home init cycle that names the stream's own representation |
+| `dodge.DefenseRegistry.js` | a real data cycle at another representation needs its init segment > diagnostics | the refusal names the stream, the segment and the quality |
+
 ---
 
 ## Accepting a source as defended, or refusing it
@@ -556,13 +577,14 @@ A source whose manifest is a plain MPD never parses as JSON, so it never reaches
 
 ### SRC-7 - One post-parse gate is exposed to the dash.js core
 
-`ManifestLoader` calls a single function, `DodgeHandler.rejectParsedManifest()`, immediately after `parser.parse(data)`, and aborts the load when it returns true. The composition of the individual gates lives in `DodgeHandler`, so a new check that needs the parsed manifest is added inside Dodge with no further edits to the dash.js core. It reports the side channels first (POL-3), which only warn, and then runs the gates that can refuse: the dynamic MPD (SRC-8), byte-range discovery (POL-2), unshaped tracks (POL-1), and the extended manifest against the MPD (SRC-9, SRC-10).
+`ManifestLoader` calls a single function, `DodgeHandler.rejectParsedManifest()`, immediately after `parser.parse(data)`, and aborts the load when it returns true. The composition of the individual gates lives in `DodgeHandler`, so a new check that needs the parsed manifest is added inside Dodge with no further edits to the dash.js core. It reports the side channels first (POL-3), which only warn, and then runs the gates that can refuse: the dynamic MPD (SRC-8), MPD features that shape the plan's traffic (SRC-11), byte-range discovery (POL-2), unshaped tracks (POL-1), and the extended manifest against the MPD (SRC-9, SRC-10).
 
 Gates run in order and stop at the first rejection. A manifest that is already refused will not be played, so the remaining gates have nothing to report on and do not add a second diagnostic for the same source.
 
 | File | Suite | Test |
 |---|---|---|
 | `dodge.DodgeHandler.js` | rejectParsedManifest, the single post-parse gate | runs the dynamic gate |
+| `dodge.DodgeHandler.js` | rejectParsedManifest, the single post-parse gate | runs the gate for MPD features that shape the plan's traffic |
 | `dodge.DodgeHandler.js` | rejectParsedManifest, the single post-parse gate | runs the range discovery gate |
 | `dodge.DodgeHandler.js` | rejectParsedManifest, the single post-parse gate | a static manifest with explicit ranges passes both gates |
 | `dodge.DodgeHandler.js` | rejectParsedManifest, the single post-parse gate | stops at the first rejection |
@@ -605,8 +627,10 @@ An absent `@type` means static, per the DASH spec, and is not rejected.
 1. Every `label` names a Representation, scoped by period exactly as the runtime scopes it:
    an entry with a `period` is looked up only in that period, one without matches any.
 2. Every Representation that reaches `DashHandler` has a stream entry, checked through
-   `getDefendedStreamInfo()`. Thumbnail and sidecar text adaptations are excluded: they
-   bypass `DashHandler` and carry no cycles by design.
+   `getDefendedStreamInfo()`. Thumbnail and non-fragmented text adaptations are excluded. A
+   thumbnail track bypasses `DashHandler`; a non-fragmented text track does not: `StreamProcessor`
+   asks `DashHandler.getInitRequest` for the whole file, so a plan with init cycles for it shapes it
+   (REQ-3), and without an entry it is blocked under every strict mode (COV-4) rather than refused here.
 3. `stream.period` is within the MPD's period count.
 4. Every init and data cycle `quality` resolves against the siblings of the representation
    its stream names - a string against their IDs, an integer against their count.
@@ -615,7 +639,7 @@ An absent `@type` means static, per the DASH spec, and is not rejected.
 
 Unlike the side-channel gates, this is fatal in every mode that enforces anything, because a mismatch is a playback failure rather than a leak. Under `strictMode: false`, the module is inert by design, and the check does not run at all. All findings are reported in one message.
 
-The representation lists read here are the ones `DashParser` produced. `CapabilitiesFilter` later removes representations the device cannot decode, mutating the same manifest, but it runs from `StreamController` well after this gate. Checking before it is deliberate: the verdict is a property of the manifest rather than of the device it was opened on.
+The representation lists read here are the ones `DashParser` produced. `CapabilitiesFilter` later removes representations the device cannot decode, mutating the same manifest, but it runs from `StreamController` well after this gate. Checking before it is deliberate: the verdict is a property of the manifest rather than of the device it was opened on. What the device then removes is checked after the filter (SRC-12).
 
 | File | Suite | Test |
 |---|---|---|
@@ -656,13 +680,69 @@ Where the MPD does not settle a count, the check does not run: a SegmentBase rep
 | `dodge.DodgeHandler.js` | rejectIfManifestMismatch, extended manifest against the MPD | a cycle past the end of a SegmentTimeline is rejected |
 | `dodge.DodgeHandler.js` | rejectIfManifestMismatch, extended manifest against the MPD | a SegmentTimeline that repeats to the period end is not checked |
 
+### SRC-11 - MPD features that would make the plan's own traffic depend on the title are refused
+
+The plan fixes what a defended stream sends; dash.js still decides from the MPD when to send it and through which loader, and some MPD features make that a property of one title rather than of its set. `rejectIfTitleShapesTraffic()` refuses them in every mode that enforces anything, as SRC-8 refuses a dynamic MPD, and reports every finding in one message:
+
+- Low-latency mode, which dash.js keeps on for a static MPD too when a representation's segments are declared incomplete (`availabilityTimeComplete="false"` on a segment element or a BaseURL) or split into parts (`@k` above 1). The scheduler then polls without waiting, leaves the segment duration out of its buffer test, and media goes through the Fetch API. A DVB low-latency property is accepted: dash.js turns the mode on when it initializes a track carrying one and recomputes it from those two attributes when it selects the track's first representation, before any request. On a text track, which initializes after video and audio and whose switches recompute nothing, the mode lasts until the first quality switch, alike in every member that declares the property.
+- Manifest refresh (`MPD@minimumUpdatePeriod`), which dash.js runs for a static MPD too: requests at an interval the title chooses, and a refreshed extended manifest would replace the defense in the middle of playback (SRC-6). A `Location` or a `PatchLocation` is accepted: dash.js reads them only when it refreshes, to choose where the refresh fetches from, so they act only when something else makes dash.js refresh.
+- A ServiceDescription entry that acts on a static presentation under the settings in force when the MPD is parsed. `ClientDataReporting` turns CMCD on with `streaming.cmcd.applyParametersFromMpd` (the default), whatever `streaming.cmcd.enabled` says, and chooses the requests that carry it while CMCD is on (POL-6 reads only the setting). `ContentSteering` names a steering server while `streaming.applyContentSteering` is on, the default. Neither acts with `streaming.applyServiceDescription` off, and both are accepted when the settings make them inert. `OperatingBandwidth`, which sets ABR's bounds and its start, is accepted: like the bitrate ladder, every member of a set can declare the same one. `Latency` and `PlaybackRate` act on live presentations only and are accepted.
+- The MPD's own `ContentSteering` element, which dash.js prefers to a ServiceDescription's, while `streaming.applyContentSteering` is on: `streaming.applyServiceDescription` does not reach it.
+- A SegmentTimeline whose segments are not one duration (the last may be shorter). The scheduler's buffer test, the mock buffer (PACE-6) and the switch guard (SW-8) read a representation's segment duration as nominal, and a timeline's changes with every segment (REQ-8).
+
+Thumbnail and sidecar text tracks are left to POL-1. It runs right after SRC-8 in `rejectParsedManifest()` (SRC-7).
+
+| File | Suite | Test |
+|---|---|---|
+| `dodge.DodgeHandler.js` | rejectIfTitleShapesTraffic, MPD features that shape the plan's own traffic > low-latency mode | a segment template whose segments are declared incomplete is refused |
+| `dodge.DodgeHandler.js` | rejectIfTitleShapesTraffic, MPD features that shape the plan's own traffic > low-latency mode | a BaseURL whose segments are declared incomplete is refused |
+| `dodge.DodgeHandler.js` | rejectIfTitleShapesTraffic, MPD features that shape the plan's own traffic > low-latency mode | a segment template split into parts is refused |
+| `dodge.DodgeHandler.js` | rejectIfTitleShapesTraffic, MPD features that shape the plan's own traffic > low-latency mode > a DVB low-latency property | on a video track is accepted |
+| `dodge.DodgeHandler.js` | rejectIfTitleShapesTraffic, MPD features that shape the plan's own traffic > low-latency mode > a DVB low-latency property | on a text track is accepted |
+| `dodge.DodgeHandler.js` | rejectIfTitleShapesTraffic, MPD features that shape the plan's own traffic > low-latency mode | segments declared complete, in one part, are accepted |
+| `dodge.DodgeHandler.js` | rejectIfTitleShapesTraffic, MPD features that shape the plan's own traffic > manifest refresh | MPD@minimumUpdatePeriod is refused |
+| `dodge.DodgeHandler.js` | rejectIfTitleShapesTraffic, MPD features that shape the plan's own traffic > manifest refresh | a Location is accepted |
+| `dodge.DodgeHandler.js` | rejectIfTitleShapesTraffic, MPD features that shape the plan's own traffic > manifest refresh | a PatchLocation is accepted |
+| `dodge.DodgeHandler.js` | rejectIfTitleShapesTraffic, MPD features that shape the plan's own traffic > service description | an operating bandwidth, which every member of a set can declare alike, is accepted |
+| `dodge.DodgeHandler.js` | rejectIfTitleShapesTraffic, MPD features that shape the plan's own traffic > service description | client data reporting, which turns CMCD on with the MPD's parameters, is refused |
+| `dodge.DodgeHandler.js` | rejectIfTitleShapesTraffic, MPD features that shape the plan's own traffic > service description | client data reporting is refused while CMCD is on: it chooses the requests that carry it |
+| `dodge.DodgeHandler.js` | rejectIfTitleShapesTraffic, MPD features that shape the plan's own traffic > service description | client data reporting is accepted with CMCD off and the MPD's parameters not applied |
+| `dodge.DodgeHandler.js` | rejectIfTitleShapesTraffic, MPD features that shape the plan's own traffic > service description | content steering is refused while content steering is applied |
+| `dodge.DodgeHandler.js` | rejectIfTitleShapesTraffic, MPD features that shape the plan's own traffic > service description | content steering is accepted while content steering is not applied |
+| `dodge.DodgeHandler.js` | rejectIfTitleShapesTraffic, MPD features that shape the plan's own traffic > service description | both are accepted while service descriptions are not applied |
+| `dodge.DodgeHandler.js` | rejectIfTitleShapesTraffic, MPD features that shape the plan's own traffic > service description | latency and playback rate, which act on live presentations only, are accepted |
+| `dodge.DodgeHandler.js` | rejectIfTitleShapesTraffic, MPD features that shape the plan's own traffic > content steering on the MPD | is refused while content steering is applied |
+| `dodge.DodgeHandler.js` | rejectIfTitleShapesTraffic, MPD features that shape the plan's own traffic > content steering on the MPD | is refused while content steering is applied, whether service descriptions are or not |
+| `dodge.DodgeHandler.js` | rejectIfTitleShapesTraffic, MPD features that shape the plan's own traffic > content steering on the MPD | is accepted while content steering is not applied |
+| `dodge.DodgeHandler.js` | rejectIfTitleShapesTraffic, MPD features that shape the plan's own traffic > segment durations | a timeline whose segments are not one duration is refused |
+| `dodge.DodgeHandler.js` | rejectIfTitleShapesTraffic, MPD features that shape the plan's own traffic > segment durations | a timeline of one duration and a shorter last segment is accepted |
+| `dodge.DodgeHandler.js` | rejectIfTitleShapesTraffic, MPD features that shape the plan's own traffic > segment durations | a timeline whose last segment is longer is refused |
+| `dodge.DodgeHandler.js` | rejectIfTitleShapesTraffic, MPD features that shape the plan's own traffic | the plain static MPD is accepted in every mode |
+| `dodge.DodgeHandler.js` | rejectIfTitleShapesTraffic, MPD features that shape the plan's own traffic | manifest and max refuse as well |
+| `dodge.DodgeHandler.js` | rejectIfTitleShapesTraffic, MPD features that shape the plan's own traffic | strictMode false checks nothing |
+| `dodge.DodgeHandler.js` | rejectIfTitleShapesTraffic, MPD features that shape the plan's own traffic | the refusal names every finding in one message and fires the strict mode error |
+
+### SRC-12 - A defended source the device cannot decode in full is refused
+
+`CapabilitiesFilter` removes the representations this device cannot decode (by codec, resolution, frame rate and HDR metadata, through the Media Capabilities API or `isTypeSupported`), and whole adaptation sets with them, after the post-parse gates have run: SRC-9 reads the MPD as parsed, so its verdict is the manifest's. A title's codec and resolution are its own, though, so on some devices one member of a set loses a rung its set-mates keep. ABR then plays another ladder than its set, with another top quality and so another buffer target, and a quality override naming the removed representation, or an index the removal moved to another representation, fetches what the plan did not measure (REQ-11 stalls the first; the second fetches the plan's ranges from the wrong file).
+
+Once the filter has run, `StreamController` asks `DodgeHandler.rejectIfFilteredRepresentations()`, which compares what is left with the representations the post-parse gate read: every representation a stream entry names must remain, every string quality must remain among its siblings, and every index quality must still name the representation it named in the MPD. On a finding it logs every one in one message, reports `DODGE_STRICT_MODE_ERROR` to the application with `Events.ERROR`, and `StreamController` composes no streams, so nothing is fetched. It runs in every mode that enforces anything, and not under `strictMode: false`.
+
+| File | Suite | Test |
+|---|---|---|
+| `dodge.DodgeHandler.js` | rejectIfFilteredRepresentations, after the device's capability check | nothing removed: accepted |
+| `dodge.DodgeHandler.js` | rejectIfFilteredRepresentations, after the device's capability check | a defended representation the device cannot decode is refused, and the application told |
+| `dodge.DodgeHandler.js` | rejectIfFilteredRepresentations, after the device's capability check | a quality override naming a removed representation is refused |
+| `dodge.DodgeHandler.js` | rejectIfFilteredRepresentations, after the device's capability check | an index quality the removal moves to another representation is refused |
+| `dodge.DodgeHandler.js` | rejectIfFilteredRepresentations, after the device's capability check | strictMode false checks nothing |
+
 ---
 
 ## Traffic outside the plan, and settings to prevent it
 
 ### POL-1 - Unshaped tracks and references are detected after parsing
 
-Thumbnail tracks, sidecar text tracks, XLink references, and event streams with network side effects all fetch bytes without passing through `DashHandler`, so no cycle describes them: `ThumbnailTracks` uses its own loader, a sidecar subtitle is one unshaped request for a whole file, XLink resolution fetches external XML before playback starts, and the callback and reload event schemes fire a request at a content-relative time chosen by the manifest author. `rejectIfUnshapedTracks()` reports all four from the manifest `DashParser` produced, rejecting under `'max'`, warning under `'representation'` and `'manifest'`, and doing nothing when strict mode is off. Every finding is reported in a single message naming the periods and representations involved.
+Thumbnail tracks, sidecar text tracks, XLink references, and event streams with network side effects all fetch bytes without passing through `DashHandler`, so no cycle describes them: `ThumbnailTracks` uses its own loader, a sidecar subtitle is one request for a whole file (it goes through `DashHandler` as an init request, so init-only cycles can shape it, REQ-3, and strict mode blocks it without them), XLink resolution fetches external XML before playback starts, and the callback and reload event schemes fire a request at a content-relative time chosen by the manifest author. A DVB text track can also name a font, which dash.js hands to the browser (`FontFace`) to fetch, unpadded, from an address the title chooses. `rejectIfUnshapedTracks()` reports all five from the manifest `DashParser` produced, rejecting under `'max'`, warning under `'representation'` and `'manifest'`, and doing nothing when strict mode is off. Every finding is reported in a single message naming the periods and representations involved.
 
 | File | Suite | Test |
 |---|---|---|
@@ -681,6 +761,8 @@ Thumbnail tracks, sidecar text tracks, XLink references, and event streams with 
 | `dodge.DodgeHandler.js` | rejectIfUnshapedTracks and side-channel warnings, post-parse > event streams with network side effects | an ID3 metadata InbandEventStream is not flagged |
 | `dodge.DodgeHandler.js` | rejectIfUnshapedTracks and side-channel warnings, post-parse > event streams with network side effects | the reload scheme with a value other than 1 is not flagged |
 | `dodge.DodgeHandler.js` | rejectIfUnshapedTracks and side-channel warnings, post-parse > event streams with network side effects | an event stream warns rather than rejecting below max |
+| `dodge.DodgeHandler.js` | rejectIfUnshapedTracks and side-channel warnings, post-parse > DVB font downloads | a text track whose font is downloaded is flagged |
+| `dodge.DodgeHandler.js` | rejectIfUnshapedTracks and side-channel warnings, post-parse > DVB font downloads | a text track whose font is downloaded warns rather than rejects below max |
 | `dodge.DodgeHandler.js` | rejectIfUnshapedTracks and side-channel warnings, post-parse > warn rather than reject below max | thumbnails warn under representation |
 | `dodge.DodgeHandler.js` | rejectIfUnshapedTracks and side-channel warnings, post-parse > warn rather than reject below max | thumbnails warn under manifest |
 | `dodge.DodgeHandler.js` | rejectIfUnshapedTracks and side-channel warnings, post-parse > warn rather than reject below max | XLink warns under representation |
@@ -718,15 +800,15 @@ The requests themselves *are* padded: `SegmentBaseLoader` builds its loader thro
 
 ### POL-3 - Side channels are reported but never rejected
 
-DRM license traffic, content steering, and DVB reporting each emit their own requests, but they go to platform-wide endpoints and are unlikely to identify the content on their own. `_warnAboutSideChannels()` warns about all three in every mode except `false`, and never rejects, in any mode including `'max'`. It runs before the rejecting gates in `rejectParsedManifest` so its findings are reported even when a gate below rejects the manifest.
+DRM license traffic and DVB reporting each emit their own requests, but they go to platform-wide endpoints and are unlikely to identify the content on their own. `_warnAboutSideChannels()` warns about both in every mode except `false`, and never rejects, in any mode including `'max'`. It runs before the rejecting gates in `rejectParsedManifest` so its findings are reported even when a gate below rejects the manifest. Content steering, whose server can also move media between hosts, is not among them: it is refused while it can act (SRC-11).
 
-Detection reads the parsed manifest: `ContentProtection` elements at period, adaptation, or representation level; a `ContentSteering` element on the MPD; and any `Metrics` entry carrying a `Reporting` child.
+Detection reads the parsed manifest: `ContentProtection` elements at period, adaptation, or representation level, and any `Metrics` entry carrying a `Reporting` child.
 
 | File | Suite | Test |
 |---|---|---|
 | `dodge.DodgeHandler.js` | rejectIfUnshapedTracks and side-channel warnings, post-parse > side channels warn but never reject | ContentProtection warns about DRM |
 | `dodge.DodgeHandler.js` | rejectIfUnshapedTracks and side-channel warnings, post-parse > side channels warn but never reject | a urn:uuid: value outside ContentProtection does not warn about DRM |
-| `dodge.DodgeHandler.js` | rejectIfUnshapedTracks and side-channel warnings, post-parse > side channels warn but never reject | ContentSteering warns |
+| `dodge.DodgeHandler.js` | rejectIfUnshapedTracks and side-channel warnings, post-parse > side channels warn but never reject | ContentSteering does not warn |
 | `dodge.DodgeHandler.js` | rejectIfUnshapedTracks and side-channel warnings, post-parse > side channels warn but never reject | nothing warns when strictMode is false |
 | `dodge.DodgeHandler.js` | rejectIfUnshapedTracks and side-channel warnings, post-parse > side channels warn but never reject | DVB Reporting warns |
 
@@ -878,7 +960,7 @@ When `strictMode` is `'representation'` and `defenseRegistry.hasContent()` is tr
 
 ### COV-7 - Audio, fragmented text, and muxed streams are defended as video is
 
-Video is the media type every other requirement is written and tested against, so it has no tests of its own here. Defended audio streams and fragmented text streams (init and data cycles both) behave identically to video across all request generation functions, and fall back to dash.js when no extended manifest is loaded. Muxed representations, audio and video in the same segments, are defended by their single representation ID: the extended manifest names the muxed representation's label, and nothing else is needed. Text that is not fragmented has init cycles alone (REQ-3), a self-initialized stream has data cycles alone (REQ-4), and a sidecar text track bypasses `DashHandler` altogether (POL-1).
+Video is the media type every other requirement is written and tested against, so it has no tests of its own here. Defended audio streams and fragmented text streams (init and data cycles both) behave identically to video across all request generation functions, and fall back to dash.js when no extended manifest is loaded. Muxed representations, audio and video in the same segments, would be defended by their single representation ID, which the tests below pin; dash.js itself refuses a multiplexed adaptation set before any request (`Stream._isMediaSupported`, `MANIFEST_ERROR_ID_MULTIPLEXED_CODE`), so none is ever played. Text that is not fragmented has init cycles alone (REQ-3), a self-initialized stream has data cycles alone (REQ-4), and a sidecar text track bypasses `DashHandler` altogether (POL-1).
 
 | File | Suite | Test |
 |---|---|---|
@@ -1353,9 +1435,9 @@ When a media chunk carries a `homeRepresentationId` (set by `DodgeDashHandlerOve
 | `dodge.DodgeBufferControllerOverride.js` | _onMediaFragmentLoaded | stalls when both inits are not cached |
 | `dodge.DodgeBufferControllerOverride.js` | _onMediaFragmentLoaded | handles consecutive quality overrides correctly |
 
-### REL-7 - Dodge owns the alternate init cache, cleared only by `reset`
+### REL-7 - Dodge keeps every init segment it is handed, cleared only by `reset`
 
-`DodgeBufferControllerOverride` maintains a local `Map<representationId, chunk>` for alternate-representation init segments (identified by `chunk.homeRepresentationId` being set). These are stored unconditionally, not subject to `streaming.cacheInitSegments`, and are cleared only by `reset`. The sandwich looks up the alternate init from this local cache (with parent `InitCache` as a fallback) and the home init from the parent `InitCache`.
+`DodgeBufferControllerOverride` keeps every init segment it is handed in a `Map<representationId, chunk>`: an alternate representation's (`chunk.homeRepresentationId` set), which it caches and does not append, and the home representation's, which it caches and hands on to dash.js to append. The map is filled whatever `streaming.cacheInitSegments` says and is cleared only by `reset`. The sandwich (REL-6) reads both init segments from it, and the hole closer reads a representation's track timing from it (PLAY-2), each falling back to dash.js's `InitCache`, which holds anything only when `cacheInitSegments` is on. Quality overrides therefore do not need `cacheInitSegments`.
 
 | File | Suite | Test |
 |---|---|---|
@@ -2429,13 +2511,15 @@ A stream entry may carry an optional `progressive` boolean (string `'true'`/`'fa
 
 ### PROG-2 - Runtime append and finalize of progressive manifests
 
-`appendDataCycles(label, period, cycles)` extends a progressive stream at runtime. The append is atomic and self-contained: the stream must exist and be progressive; every cycle is structurally validated on a clone (a failure changes nothing); `full` flags are computed over the batch alone, and a selective buffer array may only reference indices the batch names, so a segment's last cycle must ride in the batch that releases it (the generator's target defense cuts batches at buffer directives and refuses a plan that breaks this). An index the batch leaves unflushed is carried in `pendingIndices` for a later batch, which marks its last cycle `full` when it flushes it; earlier pieces were accumulated as partials like any other. On success, the cycles are appended with correct `full` flags, `maxNoPad` is recomputed, and the already-consumed prefix is never touched. Because `getDefendedStreamInfo` returns the stored stream by reference, appended cycles are visible to the override immediately. `finalizeStream(label, period, paddingCycles)` requires the stream to exist, still be progressive and have no index still pending (a non-progressive or already-finalized stream is rejected, so a double finalize changes nothing); it appends optional trailing padding (which must be padding cycles), clears the `progressive` flag, and recomputes `maxNoPad`; after finalize, both `appendDataCycles` and a further `finalizeStream` fail.
+`appendDataCycles(label, period, cycles)` extends a progressive stream at runtime. The append is atomic and self-contained: the stream must exist and be progressive; every cycle is structurally validated on a clone (a failure changes nothing); `full` flags are computed over the batch alone, and a selective buffer array may only reference indices the batch names, so a segment's last cycle must ride in the batch that releases it (the generator's target defense cuts batches at buffer directives and refuses a plan that breaks this). An index the batch leaves unflushed is carried in `pendingIndices` for a later batch, which marks its last cycle `full` when it flushes it; earlier pieces were accumulated as partials like any other. On success, the cycles are appended with correct `full` flags, `maxNoPad` is recomputed, and the already-consumed prefix is never touched. A batch whose real data cycles name a representation whose init segment the stream's init cycles never fetch is refused (MAN-12). Because `getDefendedStreamInfo` returns the stored stream by reference, appended cycles are visible to the override immediately. `finalizeStream(label, period, paddingCycles)` requires the stream to exist, still be progressive and have no index still pending (a non-progressive or already-finalized stream is rejected, so a double finalize changes nothing); it appends optional trailing padding (which must be padding cycles), clears the `progressive` flag, and recomputes `maxNoPad`; after finalize, both `appendDataCycles` and a further `finalizeStream` fail.
 
 | File | Suite | Test |
 |---|---|---|
 | `dodge.DefenseRegistry.js` | instance > progressive append and finalize | appendDataCycles returns false when no stream matches the label |
 | `dodge.DefenseRegistry.js` | instance > progressive append and finalize | appendDataCycles returns false when the stream is not progressive |
 | `dodge.DefenseRegistry.js` | instance > progressive append and finalize | appendDataCycles returns false for an empty batch |
+| `dodge.DefenseRegistry.js` | instance > progressive append and finalize | appendDataCycles rejects a batch with a real data cycle at a representation whose init the stream never fetches, changing nothing |
+| `dodge.DefenseRegistry.js` | instance > progressive append and finalize | appendDataCycles accepts a real data cycle at a representation whose init the seed fetches |
 | `dodge.DefenseRegistry.js` | instance > progressive append and finalize | appendDataCycles appends a self-contained batch and returns true |
 | `dodge.DefenseRegistry.js` | instance > progressive append and finalize | appendDataCycles makes new cycles visible via the live stream reference |
 | `dodge.DefenseRegistry.js` | instance > progressive append and finalize | appendDataCycles computes full flags over the batch alone |
@@ -2598,17 +2682,20 @@ ABR decides at buffer directives (SW-2), from a level measured against the playh
 | MAN-9 The registry stores and retrieves extended manifests by label | 5 |
 | MAN-10 Period-scoped stream lookup for multi-period MPDs | 4 |
 | MAN-11 Cycle index lookup | 4 |
+| MAN-12 A real data cycle at another representation needs that representation's init segment among its stream's init cycles | 12 |
 | SRC-1 `tryProcessExtendedManifest` parses JSON and returns MPD data or gracefully degrades | 4 |
 | SRC-2 `strictMode` `'manifest'` or `'max'` refuses a source that is not an extended manifest | 6 |
 | SRC-3 Below `'manifest'`, a source that is not an extended manifest raises no error | 1 |
 | SRC-4 Turning strict mode off is reported | 1 |
 | SRC-5 A refusal is reported to the application, not only to the log | 4 |
 | SRC-6 A new source replaces the defense set | 8 |
-| SRC-7 One post-parse gate is exposed to the dash.js core | 5 |
+| SRC-7 One post-parse gate is exposed to the dash.js core | 6 |
 | SRC-8 A dynamic (live) MPD is rejected after parsing, in every strict mode | 19 |
 | SRC-9 The extended manifest's references into the MPD are verified at load | 15 |
 | SRC-10 Cycle segment indices must be ones the MPD can supply | 10 |
-| POL-1 Unshaped tracks and references are detected after parsing | 22 |
+| SRC-11 MPD features that would make the plan's own traffic depend on the title are refused | 27 |
+| SRC-12 A defended source the device cannot decode in full is refused | 5 |
+| POL-1 Unshaped tracks and references are detected after parsing | 24 |
 | POL-2 Representations needing byte-range discovery are reported, and refused under `'max'` | 16 |
 | POL-3 Side channels are reported but never rejected | 5 |
 | POL-4 A DRM key session during defended playback is reported | 3 |
@@ -2652,7 +2739,7 @@ ABR decides at buffer directives (SW-2), from a level measured against the playh
 | REL-4 Selective buffer: an array buffer directive flushes only the matching pending segments | 10 |
 | REL-5 Segments are released to the buffer in segment order, not download order | 7 |
 | REL-6 A quality override segment is appended between init segment switches | 8 |
-| REL-7 Dodge owns the alternate init cache, cleared only by `reset` | 8 |
+| REL-7 Dodge keeps every init segment it is handed, cleared only by `reset` | 8 |
 | REL-8 The sandwich re-records the home representation as soon as the alternate init is appended | 6 |
 | REL-9 Releases are appended one at a time | 9 |
 | REL-10 `getStreamStats` returns correct counts | 3 |
@@ -2697,7 +2784,7 @@ ABR decides at buffer directives (SW-2), from a level measured against the playh
 | END-9 The mock buffer resets when the stream leaves the trailing phase | 4 |
 | END-10 No spurious seeks during trailing | 11 |
 | PROG-1 Progressive flag validation and self-contained seed requirement | 10 |
-| PROG-2 Runtime append and finalize of progressive manifests | 22 |
+| PROG-2 Runtime append and finalize of progressive manifests | 24 |
 | PROG-3 `DodgeHandler` exposes progressive append and finalize by delegation | 6 |
 | PROG-4 The override stalls, and does not finish, while a manifest is progressive | 6 |
 | PROG-5 A progressive stream is never in the trailing phase | 8 |
@@ -2706,9 +2793,9 @@ ABR decides at buffer directives (SW-2), from a level measured against the playh
 | SET-3 Members send each request at the same moment, whatever their media's timing | 15 |
 | SET-4 A shorter member trails while a longer one plays, and their traffic is the same to its end | 2 |
 | SET-5 ABR is shown the same buffer level at the same moments in every member | 3 |
-| **Total** | **1280** |
+| **Total** | **1329** |
 
-The tables list 1,275 tests: 1,235 in the 14 files of
+The tables list 1,324 tests: 1,284 in the 14 files of
 `test/unit/test/dodge/`, and 40 in dash.js's own test files that pin a hook the Dodge overrides
-use or a change Dodge makes to dash.js's own code. The column above sums to 1,280 because five tests each pin two requirements and are listed
+use or a change Dodge makes to dash.js's own code. The column above sums to 1,329 because five tests each pin two requirements and are listed
 under both: `rejects an override group fetched after its index was flushed` under MAN-4 and MAN-6; `a complete manifest is held to the same rule as a progressive batch` under MAN-6 and PROG-1; `an index past the end of the timeline stalls without advancing` under REQ-8 and STALL-2; `release: real segments released by a trailing-position padding flush are not trailing` under REL-5 and END-7; `two segments released together are each measured by their own append` under REL-9 and PACE-6.

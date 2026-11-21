@@ -826,7 +826,11 @@ describe('DodgeDashHandlerOverride', function () {
                 start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
                 streams: [{
                     label: 'rep0',
-                    init: [{ range: '0-855', buffer: true }],
+                    init: [
+                        { range: '0-855', buffer: true },
+                        { quality: 'rep_low', range: '0-855', buffer: true },
+                        { quality: 1, range: '0-855', buffer: true }
+                    ],
                     data: [
                         { index: 0 }, // cycle 0, no override
                         { index: 1, quality: 'rep_low' }, // cycle 1, string override
@@ -878,7 +882,7 @@ describe('DodgeDashHandlerOverride', function () {
                 start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
                 streams: [{
                     label: 'rep0',
-                    init: [{ range: '0-855', buffer: true }],
+                    init: [{ range: '0-855', buffer: true }, { quality: 99, range: '0-855', buffer: true }],
                     data: [{ index: 0, quality: 99, buffer: true }]
                 }]
             });
@@ -894,7 +898,10 @@ describe('DodgeDashHandlerOverride', function () {
                 start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
                 streams: [{
                     label: 'rep0',
-                    init: [{ range: '0-855', buffer: true }],
+                    init: [
+                        { range: '0-855', buffer: true },
+                        { quality: 'rep_nonexistent', range: '0-855', buffer: true }
+                    ],
                     data: [{ index: 0, quality: 'rep_nonexistent', buffer: true }]
                 }]
             });
@@ -910,7 +917,7 @@ describe('DodgeDashHandlerOverride', function () {
                 start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
                 streams: [{
                     label: 'rep0',
-                    init: [{ range: '0-855', buffer: true }],
+                    init: [{ range: '0-855', buffer: true }, { quality: 'rep_low', range: '0-855', buffer: true }],
                     data: [{ index: 0, quality: 'rep_low', buffer: true }]
                 }]
             });
@@ -931,7 +938,10 @@ describe('DodgeDashHandlerOverride', function () {
                 start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
                 streams: [{
                     label: 'rep0',
-                    init: [{ range: '0-855', buffer: true }],
+                    init: [
+                        { range: '0-855', buffer: true },
+                        { quality: 'rep_nonexistent', range: '0-855', buffer: true }
+                    ],
                     data: [
                         { index: 0, quality: 'rep_nonexistent' },
                         { index: 1, buffer: true },
@@ -956,7 +966,7 @@ describe('DodgeDashHandlerOverride', function () {
                 start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
                 streams: [{
                     label: 'rep0',
-                    init: [{ range: '0-855', buffer: true }],
+                    init: [{ range: '0-855', buffer: true }, { quality: 'rep_low', range: '0-855', buffer: true }],
                     data: [
                         { index: 0, range: '0-999', quality: 'rep_low' },
                         { index: 0, range: '1000-', buffer: true },
@@ -979,7 +989,10 @@ describe('DodgeDashHandlerOverride', function () {
                 start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
                 streams: [{
                     label: 'rep0',
-                    init: [{ range: '0-855', buffer: true }],
+                    init: [
+                        { range: '0-855', buffer: true },
+                        { quality: 'rep_nonexistent', range: '0-855', buffer: true }
+                    ],
                     data: [{ index: 0, quality: 'rep_nonexistent', buffer: true }]
                 }]
             });
@@ -996,7 +1009,7 @@ describe('DodgeDashHandlerOverride', function () {
                 start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
                 streams: [{
                     label: 'rep0',
-                    init: [{ range: '0-855', buffer: true }],
+                    init: [{ range: '0-855', buffer: true }, { quality: 'rep_low', range: '0-855', buffer: true }],
                     data: [
                         { index: 0, buffer: true },
                         { index: 1, quality: 'rep_low', buffer: true },
@@ -1055,7 +1068,7 @@ describe('DodgeDashHandlerOverride', function () {
                 start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
                 streams: [{
                     label: 'rep0',
-                    init: [{ range: '0-855', buffer: true }],
+                    init: [{ range: '0-855', buffer: true }, { quality: 'rep_low', range: '0-855', buffer: true }],
                     data: [
                         { index: 0, buffer: true },
                         { index: 1, quality: 'rep_low', buffer: true },
@@ -1075,7 +1088,7 @@ describe('DodgeDashHandlerOverride', function () {
                 start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
                 streams: [{
                     label: 'rep0',
-                    init: [{ range: '0-855', buffer: true }],
+                    init: [{ range: '0-855', buffer: true }, { quality: 'rep_low', range: '0-855', buffer: true }],
                     data: [
                         { index: 0, buffer: true },
                         { index: 1, quality: 'rep_low', buffer: true },
@@ -1095,7 +1108,7 @@ describe('DodgeDashHandlerOverride', function () {
                 start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
                 streams: [{
                     label: 'rep0',
-                    init: [{ range: '0-855', buffer: true }],
+                    init: [{ range: '0-855', buffer: true }, { quality: 'rep_low', range: '0-855', buffer: true }],
                     data: [{ index: 0, quality: 'rep_low', buffer: true }]
                 }]
             });
@@ -2735,7 +2748,11 @@ describe('DodgeDashHandlerOverride', function () {
                         defenseController.addExtendedManifest({
                             start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
                             streams: ['rep_low', 'rep_high'].map(label => ({
-                                label, init: [{ buffer: true }], data: member, prefetchBursts
+                                label,
+                                init: label === 'rep_high' ? [{ buffer: true }, { quality: 'rep_low', buffer: true }]
+                                    : [{ buffer: true }],
+                                data: member,
+                                prefetchBursts
                             }))
                         });
                         override.reset();
@@ -3991,7 +4008,7 @@ describe('DodgeDashHandlerOverride', function () {
                 start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
                 streams: [{
                     label: 'rep0',
-                    init: [{ range: '0-855', buffer: true }],
+                    init: [{ range: '0-855', buffer: true }, { quality: 'rep_low', range: '0-855', buffer: true }],
                     data: [{ index: 0, quality: 'rep_low', buffer: true }]
                 }]
             });

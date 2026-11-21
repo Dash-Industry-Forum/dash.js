@@ -3460,6 +3460,26 @@ describe('DodgeHandler', function () {
             });
         });
 
+        // dash.js hands a font a DVB text track names to the browser (FontFace), which fetches it unpadded from
+        // an address the title chooses.
+        describe('DVB font downloads', function () {
+            const FONT_TTML = '<AdaptationSet mimeType="application/ttml+xml">'
+                + '<SupplementalProperty schemeIdUri="urn:dvb:dash:fontdownload:2014" value="1" '
+                + 'xmlns:dvb="urn:dvb:dash-extensions:2014-1" dvb:url="https://fonts.example.com/f.woff" '
+                + 'dvb:mimeType="application/font-woff" dvb:fontFamily="F"/>'
+                + '<SegmentTemplate initialization="init.m4s" media="$Number$.ttml"/>'
+                + '<Representation id="t0" bandwidth="100"/></AdaptationSet>';
+
+            it('a text track whose font is downloaded is flagged', function () {
+                expect(check('max', mpd(period(VIDEO + FONT_TTML)))).to.be.true; // jshint ignore:line
+            });
+
+            it('a text track whose font is downloaded warns rather than rejects below max', function () {
+                expect(check('representation', mpd(period(VIDEO + FONT_TTML)))).to.be.false; // jshint ignore:line
+                expect(warnedAbout('font')).to.be.true; // jshint ignore:line
+            });
+        });
+
         describe('thumbnail tracks', function () {
             const THUMBS = '<AdaptationSet mimeType="image/jpeg">'
                 + '<SegmentTemplate initialization="init.m4s" media="$Number$.jpg"/>'
@@ -3612,11 +3632,13 @@ describe('DodgeHandler', function () {
                 expect(warnedAbout('DRM')).to.be.false; // jshint ignore:line
             });
 
-            it('ContentSteering warns', function () {
+            // Content steering also moves media between hosts at its server's direction, so it is refused while it
+            // can act (SRC-11) rather than reported here.
+            it('ContentSteering does not warn', function () {
                 const xml = mpd('<ContentSteering defaultServiceLocation="a">https://example.com/steer</ContentSteering>'
                     + period(VIDEO));
-                expect(gateAll('max', xml)).to.be.false; // jshint ignore:line
-                expect(warnedAbout('ContentSteering')).to.be.true; // jshint ignore:line
+                expect(gateAll('max', xml)).to.be.true; // jshint ignore:line
+                expect(warnedAbout('ContentSteering')).to.be.false; // jshint ignore:line
             });
 
             it('nothing warns when strictMode is false', function () {
@@ -3869,7 +3891,10 @@ describe('DodgeHandler', function () {
 
         it('a string quality naming a sibling is accepted', function () {
             const xml = mpd(period(videoSet(['v0', 'v1'])));
-            const streams = [entry('v0', { data: [{ index: 0, buffer: true, quality: 'v1' }] }), entry('v1')];
+            const streams = [entry('v0', {
+                init: [{ buffer: true }, { quality: 'v1', buffer: true }],
+                data: [{ index: 0, buffer: true, quality: 'v1' }]
+            }), entry('v1')];
             expect(gate('representation', xml, streams)).to.be.false; // jshint ignore:line
         });
 
@@ -3881,7 +3906,10 @@ describe('DodgeHandler', function () {
 
         it('an integer quality within the sibling count is accepted', function () {
             const xml = mpd(period(videoSet(['v0', 'v1'])));
-            const streams = [entry('v0', { data: [{ index: 0, buffer: true, quality: 1 }] }), entry('v1')];
+            const streams = [entry('v0', {
+                init: [{ buffer: true }, { quality: 1, buffer: true }],
+                data: [{ index: 0, buffer: true, quality: 1 }]
+            }), entry('v1')];
             expect(gate('representation', xml, streams)).to.be.false; // jshint ignore:line
         });
 
@@ -3924,6 +3952,337 @@ describe('DodgeHandler', function () {
             expect(gate(false, xml, [entry('typo')])).to.be.false; // jshint ignore:line
             expect(loggerSpy.error.called).to.be.false; // jshint ignore:line
             expect(errorSpy.called).to.be.false; // jshint ignore:line
+        });
+    });
+
+    // SRC-11. The plan fixes what a defended stream sends; dash.js still decides from the MPD when it is
+    // sent and through which loader, and these features would make that the title's own.
+    describe('rejectIfTitleShapesTraffic, MPD features that shape the plan\'s own traffic', function () {
+        let eventBus, settings, handler, loggerSpy, errorSpy, listener;
+        const dashParser = DashParser({}).create({ debug: new DebugMock() });
+
+        function mpd(body, mpdAttrs) {
+            return '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" minBufferTime="PT1S" '
+                + 'mediaPresentationDuration="PT10S"' + (mpdAttrs || '') + '>' + body + '</MPD>';
+        }
+
+        function period(set) {
+            return '<Period id="p0" duration="PT10S">' + set + '</Period>';
+        }
+
+        function videoSet({ template = '', set = '', rep = '', timeline = null } = {}) {
+            return '<AdaptationSet mimeType="video/mp4">' + set
+                + '<SegmentTemplate initialization="init.m4s" media="$Number$.m4s" timescale="1"'
+                + (timeline ? '' : ' duration="2"') + template + '>'
+                + (timeline ? '<SegmentTimeline>' + timeline + '</SegmentTimeline>' : '') + '</SegmentTemplate>'
+                + '<Representation id="v0" bandwidth="1000">' + rep + '</Representation></AdaptationSet>';
+        }
+
+        function check(strictMode, xml) {
+            settings.update({ dodge: { strictMode } });
+            return handler.rejectIfTitleShapesTraffic(dashParser.parse(xml), 'http://example.com/v.json');
+        }
+
+        function errors() {
+            return loggerSpy.error.getCalls().map(c => c.args.join(' ')).join(' | ');
+        }
+
+        beforeEach(function () {
+            eventBus = EventBus(context).getInstance();
+            settings = Settings(context).getInstance();
+            loggerSpy = {
+                fatal: sinon.spy(), error: sinon.spy(), warn: sinon.spy(), info: sinon.spy(), debug: sinon.spy()
+            };
+            sinon.stub(Debug(context).getInstance(), 'getLogger').returns(loggerSpy);
+            handler = DodgeHandler(context).create({
+                eventBus, events: Events, settings,
+                streamController: null,
+                mediaPlayer: { extend: () => {}, updateSettings: () => {} }
+            });
+            listener = {};
+            errorSpy = sinon.spy();
+            eventBus.on(Events.INTERNAL_MANIFEST_LOADED, errorSpy, listener);
+        });
+
+        afterEach(function () {
+            eventBus.off(Events.INTERNAL_MANIFEST_LOADED, errorSpy, listener);
+            settings.reset();
+            handler.reset();
+        });
+
+        // dash.js turns low-latency mode on for a static MPD as well: the scheduler polls without waiting,
+        // leaves the segment duration out of its buffer test, and media goes through the Fetch API.
+        describe('low-latency mode', function () {
+            it('a segment template whose segments are declared incomplete is refused', function () {
+                expect(check('representation', mpd(period(videoSet({ template: ' availabilityTimeComplete="false"' })))))
+                    .to.be.true; // jshint ignore:line
+            });
+
+            it('a BaseURL whose segments are declared incomplete is refused', function () {
+                const rep = '<BaseURL availabilityTimeComplete="false">https://cdn.example.com/</BaseURL>';
+                expect(check('representation', mpd(period(videoSet({ rep }))))).to.be.true; // jshint ignore:line
+            });
+
+            it('a segment template split into parts is refused', function () {
+                expect(check('representation', mpd(period(videoSet({ template: ' k="2"' }))))).to.be.true; // jshint ignore:line
+            });
+
+            // dash.js turns the mode on when it initializes a track carrying the property and recomputes it from the
+            // two attributes above when it selects the track's first representation, before any request. Text
+            // initializes after video and audio, and their switches alone recompute it, so on a text track the
+            // mode lasts until the first quality switch, alike in every member that declares it.
+            describe('a DVB low-latency property', function () {
+                const property = '<SupplementalProperty schemeIdUri="urn:dvb:dash:lowlatency:critical:2019" value="true"/>';
+
+                it('on a video track is accepted', function () {
+                    expect(check('max', mpd(period(videoSet({ set: property }))))).to.be.false; // jshint ignore:line
+                });
+
+                it('on a text track is accepted', function () {
+                    const text = '<AdaptationSet mimeType="application/ttml+xml">' + property
+                        + '<SegmentTemplate initialization="init.m4s" media="$Number$.ttml" duration="2"/>'
+                        + '<Representation id="t0" bandwidth="100"/></AdaptationSet>';
+                    expect(check('max', mpd(period(videoSet() + text)))).to.be.false; // jshint ignore:line
+                });
+            });
+
+            it('segments declared complete, in one part, are accepted', function () {
+                expect(check('max', mpd(period(videoSet({ template: ' availabilityTimeComplete="true" k="1"' })))))
+                    .to.be.false; // jshint ignore:line
+            });
+        });
+
+        // dash.js refreshes a static MPD that asks for it, at an interval and from an address the title chooses,
+        // and a refreshed extended manifest would replace the defense in the middle of playback.
+        describe('manifest refresh', function () {
+            it('MPD@minimumUpdatePeriod is refused', function () {
+                expect(check('representation', mpd(period(videoSet()), ' minimumUpdatePeriod="PT30S"'))).to.be.true; // jshint ignore:line
+            });
+
+            // dash.js reads a Location only to choose where a refresh fetches from, so on its own it changes nothing.
+            it('a Location is accepted', function () {
+                expect(check('max', mpd('<Location>https://example.com/next.mpd</Location>' + period(videoSet()))))
+                    .to.be.false; // jshint ignore:line
+            });
+
+            // Likewise a PatchLocation, which a refresh fetches first and applies when it matches the MPD.
+            it('a PatchLocation is accepted', function () {
+                expect(check('max', mpd('<PatchLocation>https://example.com/p.mpp</PatchLocation>' + period(videoSet()))))
+                    .to.be.false; // jshint ignore:line
+            });
+        });
+
+        // ServiceDescriptionController applies these to a static presentation too, unless
+        // streaming.applyServiceDescription is off.
+        describe('service description', function () {
+            const reporting = '<ClientDataReporting serviceLocations="a" adaptationSets="1"/>';
+            const steering = '<ContentSteering>https://steer.example.com/</ContentSteering>';
+
+            function described(inner) {
+                return mpd('<ServiceDescription id="0">' + inner + '</ServiceDescription>' + period(videoSet()));
+            }
+
+            it('an operating bandwidth, which every member of a set can declare alike, is accepted', function () {
+                expect(check('max', described('<OperatingBandwidth min="1000" max="4000000"/>')))
+                    .to.be.false; // jshint ignore:line
+            });
+
+            it('client data reporting, which turns CMCD on with the MPD\'s parameters, is refused', function () {
+                expect(check('representation', described(reporting))).to.be.true; // jshint ignore:line
+            });
+
+            it('client data reporting is refused while CMCD is on: it chooses the requests that carry it', function () {
+                settings.update({ streaming: { cmcd: { enabled: true, applyParametersFromMpd: false } } });
+                expect(check('representation', described(reporting))).to.be.true; // jshint ignore:line
+            });
+
+            it('client data reporting is accepted with CMCD off and the MPD\'s parameters not applied', function () {
+                settings.update({ streaming: { cmcd: { enabled: false, applyParametersFromMpd: false } } });
+                expect(check('max', described(reporting))).to.be.false; // jshint ignore:line
+            });
+
+            it('content steering is refused while content steering is applied', function () {
+                expect(check('representation', described(steering))).to.be.true; // jshint ignore:line
+            });
+
+            it('content steering is accepted while content steering is not applied', function () {
+                settings.update({ streaming: { applyContentSteering: false } });
+                expect(check('max', described(steering))).to.be.false; // jshint ignore:line
+            });
+
+            it('both are accepted while service descriptions are not applied', function () {
+                settings.update({ streaming: { applyServiceDescription: false } });
+                expect(check('max', described(reporting + steering))).to.be.false; // jshint ignore:line
+            });
+
+            it('latency and playback rate, which act on live presentations only, are accepted', function () {
+                expect(check('max', described('<Latency target="3000"/><PlaybackRate min="0.9" max="1.1"/>')))
+                    .to.be.false; // jshint ignore:line
+            });
+        });
+
+        // The MPD's own ContentSteering element does what a ServiceDescription's does, and dash.js prefers it;
+        // streaming.applyServiceDescription does not reach it.
+        describe('content steering on the MPD', function () {
+            const steering = '<ContentSteering defaultServiceLocation="a">https://steer.example.com/</ContentSteering>';
+
+            it('is refused while content steering is applied', function () {
+                expect(check('representation', mpd(steering + period(videoSet())))).to.be.true; // jshint ignore:line
+            });
+
+            it('is refused while content steering is applied, whether service descriptions are or not', function () {
+                settings.update({ streaming: { applyServiceDescription: false } });
+                expect(check('representation', mpd(steering + period(videoSet())))).to.be.true; // jshint ignore:line
+            });
+
+            it('is accepted while content steering is not applied', function () {
+                settings.update({ streaming: { applyContentSteering: false } });
+                expect(check('max', mpd(steering + period(videoSet())))).to.be.false; // jshint ignore:line
+            });
+        });
+
+        // The scheduler's buffer test, the mock buffer and the switch guard read a representation's segment
+        // duration as nominal; a timeline's changes with every segment.
+        describe('segment durations', function () {
+            it('a timeline whose segments are not one duration is refused', function () {
+                expect(check('representation', mpd(period(videoSet({ timeline: '<S t="0" d="2" r="2"/><S d="3"/><S d="2"/>' })))))
+                    .to.be.true; // jshint ignore:line
+            });
+
+            it('a timeline of one duration and a shorter last segment is accepted', function () {
+                expect(check('max', mpd(period(videoSet({ timeline: '<S t="0" d="2" r="3"/><S d="1"/>' })))))
+                    .to.be.false; // jshint ignore:line
+            });
+
+            it('a timeline whose last segment is longer is refused', function () {
+                expect(check('representation', mpd(period(videoSet({ timeline: '<S t="0" d="2" r="3"/><S d="3"/>' })))))
+                    .to.be.true; // jshint ignore:line
+            });
+        });
+
+        it('the plain static MPD is accepted in every mode', function () {
+            ['representation', 'manifest', 'max'].forEach((mode) => {
+                expect(check(mode, mpd(period(videoSet())))).to.be.false; // jshint ignore:line
+            });
+            expect(errorSpy.called).to.be.false; // jshint ignore:line
+        });
+
+        it('manifest and max refuse as well', function () {
+            ['manifest', 'max'].forEach((mode) => {
+                expect(check(mode, mpd(period(videoSet()), ' minimumUpdatePeriod="PT30S"'))).to.be.true; // jshint ignore:line
+            });
+        });
+
+        it('strictMode false checks nothing', function () {
+            expect(check(false, mpd(period(videoSet()), ' minimumUpdatePeriod="PT30S"'))).to.be.false; // jshint ignore:line
+            expect(errorSpy.called).to.be.false; // jshint ignore:line
+        });
+
+        it('the refusal names every finding in one message and fires the strict mode error', function () {
+            check('representation', mpd(period(videoSet({ template: ' k="2"' })), ' minimumUpdatePeriod="PT30S"'));
+            expect(errorSpy.calledOnce).to.be.true; // jshint ignore:line
+            expect(errorSpy.firstCall.args[0].error.code).to.equal(DodgeErrors.DODGE_STRICT_MODE_ERROR_CODE);
+            expect(errors()).to.include('minimumUpdatePeriod');
+            expect(errors()).to.include('v0');
+        });
+    });
+
+    // SRC-12. CapabilitiesFilter removes what this device cannot decode after the post-parse gates have run,
+    // and a title's resolution, codec, and frame rate are its own: a member that loses a rung plays another ladder
+    // than its set, and a quality override naming a removed representation, or an index the removal moved, fetches
+    // what the plan did not measure.
+    describe('rejectIfFilteredRepresentations, after the device\'s capability check', function () {
+        let eventBus, settings, handler, loggerSpy, errorSpy, listener;
+        const dashParser = DashParser({}).create({ debug: new DebugMock() });
+        const XML = '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" minBufferTime="PT1S">'
+            + '<Period id="p0" duration="PT10S"><AdaptationSet mimeType="video/mp4">'
+            + '<SegmentTemplate initialization="init.m4s" media="$Number$.m4s" duration="2" timescale="1"/>'
+            + '<Representation id="v0" bandwidth="1000"/><Representation id="v1" bandwidth="2000"/>'
+            + '<Representation id="v2" bandwidth="4000"/></AdaptationSet></Period></MPD>';
+
+        function load(streams, strictMode = 'representation') {
+            handler.tryProcessExtendedManifest(JSON.stringify({
+                start: { mpd: XML, base_uri: 'https://example.com/' }, streams
+            }), 'http://example.com/v.json');
+            settings.update({ dodge: { strictMode } });
+            const manifest = dashParser.parse(XML);
+            expect(handler.rejectParsedManifest(manifest, 'http://example.com/v.json')).to.be.false; // jshint ignore:line
+            return manifest;
+        }
+
+        function removeRepresentation(manifest, id) {
+            const set = manifest.Period[0].AdaptationSet[0];
+            set.Representation = set.Representation.filter(r => r.id !== id);
+        }
+
+        function entry(label, extra) {
+            return Object.assign({ label, init: [{ buffer: true }], data: [{ index: 0, buffer: true }] }, extra || {});
+        }
+
+        beforeEach(function () {
+            eventBus = EventBus(context).getInstance();
+            settings = Settings(context).getInstance();
+            loggerSpy = {
+                fatal: sinon.spy(), error: sinon.spy(), warn: sinon.spy(), info: sinon.spy(), debug: sinon.spy()
+            };
+            sinon.stub(Debug(context).getInstance(), 'getLogger').returns(loggerSpy);
+            handler = DodgeHandler(context).create({
+                eventBus, events: Events, settings,
+                streamController: null,
+                mediaPlayer: { extend: () => {}, updateSettings: () => {} }
+            });
+            listener = {};
+            errorSpy = sinon.spy();
+            eventBus.on(Events.ERROR, errorSpy, listener);
+        });
+
+        afterEach(function () {
+            eventBus.off(Events.ERROR, errorSpy, listener);
+            settings.update({ dodge: { strictMode: false } });
+            handler.reset();
+        });
+
+        it('nothing removed: accepted', function () {
+            const manifest = load([entry('v0'), entry('v1'), entry('v2')]);
+            expect(handler.rejectIfFilteredRepresentations(manifest)).to.be.false; // jshint ignore:line
+            expect(errorSpy.called).to.be.false; // jshint ignore:line
+        });
+
+        it('a defended representation the device cannot decode is refused, and the application told', function () {
+            const manifest = load([entry('v0'), entry('v1'), entry('v2')]);
+            removeRepresentation(manifest, 'v2');
+            expect(handler.rejectIfFilteredRepresentations(manifest)).to.be.true; // jshint ignore:line
+            expect(errorSpy.calledOnce).to.be.true; // jshint ignore:line
+            expect(errorSpy.firstCall.args[0].error.code).to.equal(DodgeErrors.DODGE_STRICT_MODE_ERROR_CODE);
+            expect(loggerSpy.error.getCalls().map(c => c.args.join(' ')).join(' ')).to.include('v2');
+        });
+
+        it('a quality override naming a removed representation is refused', function () {
+            const manifest = load([entry('v0'), entry('v1'), entry('v2', {
+                init: [{ buffer: true }, { quality: 'v1', buffer: true }],
+                data: [{ index: 0, quality: 'v1', buffer: true }]
+            })]);
+            removeRepresentation(manifest, 'v1');
+            expect(handler.rejectIfFilteredRepresentations(manifest)).to.be.true; // jshint ignore:line
+        });
+
+        it('an index quality the removal moves to another representation is refused', function () {
+            const manifest = load([entry('v0'), entry('v1'), entry('v2', {
+                init: [{ buffer: true }, { quality: 1, buffer: true }],
+                data: [{ index: 0, quality: 1, buffer: true }]
+            })]);
+            // Removing v0 moves index 1 from v1 to v2.
+            removeRepresentation(manifest, 'v0');
+            expect(handler.rejectIfFilteredRepresentations(manifest)).to.be.true; // jshint ignore:line
+            const message = loggerSpy.error.getCalls().map(c => c.args.join(' ')).join(' ');
+            expect(message).to.include('quality 1');
+            expect(message).to.include('"v2"');
+        });
+
+        it('strictMode false checks nothing', function () {
+            const manifest = load([entry('v0'), entry('v1'), entry('v2')], false);
+            removeRepresentation(manifest, 'v2');
+            expect(handler.rejectIfFilteredRepresentations(manifest)).to.be.false; // jshint ignore:line
         });
     });
 
@@ -3994,6 +4353,14 @@ describe('DodgeHandler', function () {
 
         it('runs the range discovery gate', function () {
             expect(gate('max', mpd('static'))).to.be.true; // jshint ignore:line
+            expect(errorSpy.firstCall.args[0].error.code).to.equal(DodgeErrors.DODGE_STRICT_MODE_ERROR_CODE);
+        });
+
+        it('runs the gate for MPD features that shape the plan\'s traffic', function () {
+            const xml = HEAD + '"static" minimumUpdatePeriod="PT30S"><Period id="p0" duration="PT10S">'
+                + '<AdaptationSet mimeType="video/mp4"><Representation id="v0" bandwidth="1000"><BaseURL>v.mp4</BaseURL>'
+                + RANGED + '</Representation></AdaptationSet></Period></MPD>';
+            expect(gate('representation', xml)).to.be.true; // jshint ignore:line
             expect(errorSpy.firstCall.args[0].error.code).to.equal(DodgeErrors.DODGE_STRICT_MODE_ERROR_CODE);
         });
 

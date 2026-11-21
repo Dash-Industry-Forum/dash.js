@@ -33,15 +33,6 @@ import { getDodgeDebug } from './utils/DodgeDebug.js';
 import FactoryMaker from '../core/FactoryMaker.js';
 
 /**
- * Group key for an init cycle's `full` computation. Cycles are grouped by the
- * representation they fetch from, so an override cycle terminates its own run
- * rather than the home representation's. Undefined and null both mean the home
- * representation, and the number/string prefixes keep quality `2` distinct from
- * quality `'2'`, which resolve differently.
- * @param {Object} cycle - The init cycle to key.
- * @returns {string} Group key.
- */
-/**
  * True when a range string omits its start, e.g. "-855".
  *
  * Cycle ranges come from measured segment sizes, so an explicit start is
@@ -54,6 +45,14 @@ function _omitsRangeStart(range) {
     return range.charAt(0) === '-';
 }
 
+/**
+ * Group key for an init cycle's `full` computation. Cycles are grouped by the
+ * representation they fetch from. Undefined and null both mean the home
+ * representation, and the number/string prefixes keep quality `2`
+ * distinct from quality `'2'`, which resolve differently.
+ * @param {Object} cycle - The init cycle to key.
+ * @returns {string} Group key.
+ */
 function _initQualityKey(cycle) {
     if (cycle.quality === undefined || cycle.quality === null) {
         return 'home';
@@ -751,6 +750,50 @@ function checkDataCycles(stream, logger) {
 }
 
 /**
+ * A real data cycle fetched at another representation is appended between
+ * that representation's init segment and the home representation's (the quality
+ * override sandwich), and the buffer controller has them only if the stream's
+ * own init cycles fetched them. Missing either, the stream stalls when the
+ * cycle's segment is released, part way into playback. So every representation
+ * a real data cycle names must be named, the same way, by a real init cycle of
+ * the stream, and the stream must fetch its own init segment. A quality is
+ * matched as written, an ID to an ID and an index to an index.
+ * @param {Object} stream - The stream entry, its init cycles already checked.
+ * @param {Array<Object>} cycles - Data cycles of the stream, or a batch appended to it.
+ * @param {Object} [logger] - Optional logger for rejection messages.
+ * @returns {boolean} True if every init segment the cycles' appends need is fetched.
+ */
+function checkAlternateInits(stream, cycles, logger) {
+    const ownKey = 's:' + stream['label'];
+    const fetched = new Set();
+    stream['init'].forEach((cycle) => {
+        if (!cycle.padding) {
+            const key = _initQualityKey(cycle);
+            fetched.add(key === ownKey ? 'home' : key);
+        }
+    });
+
+    for (let i = 0; i < cycles.length; i++) {
+        const key = _initQualityKey(cycles[i]);
+        if (cycles[i].padding || key === 'home' || key === ownKey) {
+            continue;
+        }
+        const missing = !fetched.has(key) ? 'that representation\'s init segment'
+            : (!fetched.has('home') ? 'the stream\'s own init segment' : null);
+        if (missing) {
+            if (logger) {
+                logger.error('Extended manifest rejected: defended stream info with label ' + stream['label'] +
+                    ', data cycle at index ' + i + ' fetches segment ' + cycles[i].index + ' at quality ' +
+                    JSON.stringify(cycles[i].quality) + ', but no real init cycle of the stream fetches ' + missing +
+                    ' (a quality is matched as written: an ID to an ID, an index to an index)');
+            }
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
  * Validate the structure of an extended manifest object. Check for `start.mpd`
  * and `start.base_uri` which should be strings, that `streams` is a non-empty
  * array of well-formed entries (with proper `label`, `period`, and init and/or
@@ -955,6 +998,10 @@ function isValidExtendedManifest(manifest, logger) {
 
         // [check data cycles]
         if (!checkDataCycles(stream, logger)) {
+            return false;
+        }
+
+        if (!checkAlternateInits(stream, stream['data'], logger)) {
             return false;
         }
     }
@@ -1344,6 +1391,10 @@ function DefenseRegistry() {
                 return false;
             }
             batch.push(clone);
+        }
+
+        if (!checkAlternateInits(stream, batch, logger)) {
+            return false;
         }
 
         // full is computed over the batch alone. An index may be left for a

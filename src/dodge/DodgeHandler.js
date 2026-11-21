@@ -107,6 +107,8 @@ function DodgeHandler(config) {
         getStrictMode,
         playheadClock,
         isTurningAbrRulesOff = false,
+        // Per period, each representation's siblings in MPD order, as the post-parse gate read them.
+        parsedSiblingsByPeriod = null,
         instance;
 
     // Per-stream state, keeps track of partial segments and pending events.
@@ -210,6 +212,7 @@ function DodgeHandler(config) {
         // An extended manifest arriving is the start of a new source, so drop what
         // the previous one left behind.
         defenseRegistry.reset();
+        parsedSiblingsByPeriod = null;
         streamState.clear();
         playheadClock.forget();
 
@@ -224,8 +227,8 @@ function DodgeHandler(config) {
 
         // Everything that depends on the MPD's own structure - thumbnail tracks,
         // sidecar text, XLink, DRM, content steering, DVB reporting - is checked
-        // after DashParser has run, by rejectIfUnshapedTracks() and
-        // _warnAboutSideChannels(). The checks below need only the settings.
+        // after DashParser has run, by rejectIfUnshapedTracks(), rejectIfTitleShapesTraffic(),
+        // and _warnAboutSideChannels(). The checks below need only the settings.
         if (strictMode === DodgeConstants.STRICT_MODE.NONE) {
             logger.warn('Dodge strictMode is disabled, undefended representations will fall back to vanilla dash.js without any defense!');
         }
@@ -318,6 +321,7 @@ function DodgeHandler(config) {
         // Drop what was registered before the parse, so a later load cannot
         // pick up a defense belonging to a manifest that was refused.
         defenseRegistry.reset();
+        parsedSiblingsByPeriod = null;
 
         const error = new DashJSError(
             DodgeErrors.DODGE_DYNAMIC_MANIFEST_ERROR_CODE,
@@ -377,6 +381,171 @@ function DodgeHandler(config) {
         }
 
         return reasons.length > 0 ? reasons.join(' and ') : null;
+    }
+
+    function _asArray(value) {
+        if (value === undefined || value === null) {
+            return [];
+        }
+        return Array.isArray(value) ? value : [value];
+    }
+
+    function _isFalse(value) {
+        return value === false || value === 'false';
+    }
+
+    /**
+     * Why a timeline's segments are not one duration, or null when they are: every
+     * entry has one `@d`, but the last, when it is a single segment, may be shorter.
+     */
+    function _unevenTimelineReason(timeline) {
+        const entries = timeline ? _asArray(timeline[DashConstants.S]) : [];
+        if (entries.length === 0) {
+            return null;
+        }
+        const nominal = entries[0].d;
+        for (let i = 0; i < entries.length; i++) {
+            const isLastSegment = i === entries.length - 1 && !(entries[i].r > 0);
+            if (entries[i].d !== nominal && !(isLastSegment && entries[i].d < nominal)) {
+                return 'segments of ' + nominal + ' and ' + entries[i].d + ' (timescale units)';
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Findings for one representation: what would keep it in low-latency mode, and
+     * a timeline that is not one duration. A DVB low-latency property is not among
+     * them: dash.js turns the mode on when it initializes a track carrying one and
+     * recomputes it from these attributes alone when it selects that track's first
+     * representation, before any request. On a text track, which initializes last
+     * and whose switches recompute nothing, the mode lasts until the first quality
+     * switch, alike in every member that declares the property.
+     */
+    function _titleShapedFindings(mpd, period, adaptation, representation) {
+        const findings = [];
+        const segmentElements = [DashConstants.SEGMENT_TEMPLATE, DashConstants.SEGMENT_LIST, DashConstants.SEGMENT_BASE]
+            .map(key => _inheritedSegmentElement(period, adaptation, representation, key))
+            .filter(element => !!element);
+        const baseUrls = [mpd, period, adaptation, representation]
+            .reduce((all, element) => all.concat(_asArray(element[DashConstants.BASE_URL])), []);
+
+        if (segmentElements.concat(baseUrls).some(e => _isFalse(e[DashConstants.AVAILABILITY_TIME_COMPLETE]))) {
+            findings.push('segments declared incomplete (availabilityTimeComplete)');
+        }
+        if (segmentElements.some(e => Number(e[DashConstants.K]) > 1 ||
+                _asArray(e[DashConstants.SEGMENT_TIMELINE] && e[DashConstants.SEGMENT_TIMELINE][DashConstants.S])
+                    .some(s => Number(s[DashConstants.K]) > 1))) {
+            findings.push('segments split into parts (@k)');
+        }
+        for (let e = 0; e < segmentElements.length; e++) {
+            const reason = _unevenTimelineReason(segmentElements[e][DashConstants.SEGMENT_TIMELINE]);
+            if (reason) {
+                findings.push('a SegmentTimeline with ' + reason);
+                break;
+            }
+        }
+        return findings;
+    }
+
+    /**
+     * Refuse an MPD whose own features would make the plan's requests, or when
+     * they go out, depend on the title, in every mode that enforces anything.
+     *
+     * The plan fixes what a defended stream sends. dash.js still decides from the
+     * MPD when to send it and through which loader, and these features make that
+     * a property of one title rather than of its set:
+     * - Low-latency mode, which dash.js keeps on for a static MPD too when a
+     *   representation's segments are declared incomplete (`availabilityTimeComplete`
+     *   false) or split into parts (`@k` above 1): the scheduler then polls without
+     *   waiting, leaves the segment duration out of its buffer test, and media goes
+     *   through the Fetch API. A DVB low-latency property is accepted (see
+     *   `_titleShapedFindings`).
+     * - Manifest refresh (`MPD@minimumUpdatePeriod`), which dash.js runs for a
+     *   static MPD too: requests at an interval the title chooses, and a refreshed
+     *   extended manifest would replace the defense in the middle of playback. A
+     *   `Location` or `PatchLocation` is accepted: dash.js reads them only when
+     *   it refreshes, to choose where the refresh fetches from.
+     * - A ServiceDescription entry that acts on a static presentation under the
+     *   settings in force when the MPD is parsed: `ClientDataReporting` turns CMCD
+     *   on with `streaming.cmcd.applyParametersFromMpd` (the default) and chooses
+     *   the requests that carry it while `streaming.cmcd.enabled`, and
+     *   `ContentSteering` names a steering server with
+     *   `streaming.applyContentSteering` (the default). Neither acts with
+     *   `streaming.applyServiceDescription` off. `OperatingBandwidth`, which sets
+     *   ABR's bounds and start, is accepted: every member of a set can declare the
+     *   same one.
+     * - The MPD's own `ContentSteering` element, which dash.js prefers to a
+     *   ServiceDescription's, while `streaming.applyContentSteering` is on:
+     *   `streaming.applyServiceDescription` does not reach it.
+     * - A SegmentTimeline whose segments are not one duration: the scheduler's
+     *   buffer test, the mock buffer and the switch guard read a representation's
+     *   segment duration as nominal, and a timeline's changes with each segment.
+     *
+     * Thumbnail and sidecar text tracks are left to rejectIfUnshapedTracks.
+     *
+     * @param {Object} manifest - Manifest as parsed by DashParser.
+     * @param {string} [url] - Original request URL, for the error message.
+     * @returns {boolean} True when rejected and manifest loading must stop.
+     */
+    function rejectIfTitleShapesTraffic(manifest, url) {
+        if (!manifest || getStrictMode() === DodgeConstants.STRICT_MODE.NONE) {
+            return false;
+        }
+
+        const findings = [];
+        if (manifest[DashConstants.MINIMUM_UPDATE_PERIOD] !== undefined) {
+            findings.push('MPD@minimumUpdatePeriod');
+        }
+        // Refused only while dash.js's settings let them act, since a page can make
+        // them inert.
+        const streamingSettings = settings.get().streaming;
+        const descriptionFields = [];
+        if (streamingSettings.applyServiceDescription) {
+            if (streamingSettings.cmcd.applyParametersFromMpd || streamingSettings.cmcd.enabled) {
+                descriptionFields.push(DashConstants.CLIENT_DATA_REPORTING);
+            }
+            if (streamingSettings.applyContentSteering) {
+                descriptionFields.push(DashConstants.CONTENT_STEERING);
+            }
+        }
+        _asArray(manifest[DashConstants.SERVICE_DESCRIPTION]).forEach((description) => {
+            descriptionFields.forEach((field) => {
+                if (_asArray(description[field]).length > 0) {
+                    findings.push('a ServiceDescription ' + field);
+                }
+            });
+        });
+        // dash.js prefers the MPD's own element to a ServiceDescription's, and
+        // streaming.applyServiceDescription does not reach it.
+        if (streamingSettings.applyContentSteering && _hasContentSteering(manifest)) {
+            findings.push('a ContentSteering element');
+        }
+
+        const periods = _asArray(manifest[DashConstants.PERIOD]);
+        for (let p = 0; p < periods.length; p++) {
+            const adaptations = _asArray(periods[p][DashConstants.ADAPTATION_SET]);
+            for (let a = 0; a < adaptations.length; a++) {
+                if (dashManifestModel.getIsTypeOf(adaptations[a], Constants.IMAGE)) {
+                    continue;
+                }
+                const representations = _asArray(adaptations[a][DashConstants.REPRESENTATION]);
+                for (let r = 0; r < representations.length; r++) {
+                    _titleShapedFindings(manifest, periods[p], adaptations[a], representations[r]).forEach((finding) => {
+                        findings.push((representations[r].id || '(no id)') + ': ' + finding);
+                    });
+                }
+            }
+        }
+
+        if (findings.length === 0) {
+            return false;
+        }
+
+        logger.error('Extended manifest\'s MPD has features that make the defended traffic depend on the title - ' +
+            findings.join(', ') + ' - blocking playback');
+        _triggerStrictModeError(url);
+        return true;
     }
 
     /**
@@ -444,27 +613,6 @@ function DodgeHandler(config) {
     }
 
     /**
-     * Verify that the extended manifest's references into the MPD resolve.
-     *
-     * Only *references* are checkable. Cycle byte ranges are built from measured
-     * segment sizes, which the MPD does not carry, so nothing here can confirm
-     * them; they remain the defense designer's responsibility.
-     *
-     * Unlike the side channel gates, a mismatch is a playback failure rather than
-     * a leak, so it is fatal in every mode that enforces anything. Under
-     * strictMode false, the check does not run.
-     *
-     * The representation lists read here are the ones DashParser produced.
-     * CapabilitiesFilter later removes representations this device cannot decode,
-     * mutating the same manifest, but it runs from StreamController well after
-     * this gate. Checking before it is deliberate: the verdict is a property
-     * of the manifest rather than of the device it was opened on.
-     *
-     * @param {Object} manifest - Manifest as parsed by DashParser.
-     * @param {string} [url] - Original request URL, for the error message.
-     * @returns {boolean} True when rejected and manifest loading must stop.
-     */
-    /**
      * The segment addressing element that applies to a representation, honoring
      * the Representation over AdaptationSet over Period inheritance the DASH
      * spec defines.
@@ -529,6 +677,27 @@ function DodgeHandler(config) {
         return Math.ceil(periodDuration / (duration / timescale));
     }
 
+    /**
+     * Verify that the extended manifest's references into the MPD resolve.
+     *
+     * Only *references* are checkable. Cycle byte ranges are built from measured
+     * segment sizes, which the MPD does not carry, so nothing here can confirm
+     * them; they remain the defense designer's responsibility.
+     *
+     * Unlike the side channel gates, a mismatch is a playback failure rather than
+     * a leak, so it is fatal in every mode that enforces anything. Under
+     * strictMode false, the check does not run.
+     *
+     * The representation lists read here are the ones DashParser produced.
+     * CapabilitiesFilter later removes representations this device cannot decode,
+     * mutating the same manifest, but it runs from StreamController well after
+     * this gate. Checking before it is deliberate: the verdict is a property
+     * of the manifest rather than of the device it was opened on.
+     *
+     * @param {Object} manifest - Manifest as parsed by DashParser.
+     * @param {string} [url] - Original request URL, for the error message.
+     * @returns {boolean} True when rejected and manifest loading must stop.
+     */
     function rejectIfManifestMismatch(manifest, url) {
         if (getStrictMode() === DodgeConstants.STRICT_MODE.NONE) {
             return false;
@@ -577,6 +746,8 @@ function DodgeHandler(config) {
                 shaped: shaped
             });
         }
+
+        parsedSiblingsByPeriod = byPeriod.map(entry => entry.siblingsById);
 
         // Every stream entry resolves, and its cycle qualities resolve
         // against the siblings of the representation it names.
@@ -659,6 +830,90 @@ function DodgeHandler(config) {
     }
 
     /**
+     * Refuse a defended source once the device's capability check has removed a
+     * representation its plan defends or fetches from.
+     *
+     * CapabilitiesFilter removes what this device cannot decode, by codec,
+     * resolution, frame rate, and HDR, after the post-parse gates have run
+     * (rejectIfManifestMismatch reads the MPD as parsed). A title's codec
+     * and resolution are its own, so on some devices one member of a set
+     * loses a rung its set-mates keep: ABR then plays another ladder, and a
+     * quality override naming the removed representation, or an index the
+     * removal moved to another one, fetches what the plan did not measure.
+     * StreamController calls this once the filter has run and composes no
+     * streams when it refuses.
+     *
+     * @param {Object} manifest - The manifest as CapabilitiesFilter left it.
+     * @returns {boolean} True when refused.
+     */
+    function rejectIfFilteredRepresentations(manifest) {
+        if (getStrictMode() === DodgeConstants.STRICT_MODE.NONE || !defenseRegistry.hasContent() ||
+                !parsedSiblingsByPeriod) {
+            return false;
+        }
+
+        const periods = _asArray(manifest && manifest[DashConstants.PERIOD]);
+        const filteredByPeriod = periods.map((period) => {
+            const siblingsById = {};
+            _asArray(period[DashConstants.ADAPTATION_SET]).forEach((adaptation) => {
+                const ids = _asArray(adaptation[DashConstants.REPRESENTATION]).map(r => r.id);
+                ids.forEach((id) => {
+                    siblingsById[id] = ids;
+                });
+            });
+            return siblingsById;
+        });
+
+        const problems = [];
+        defenseRegistry.getAllStreams().forEach((stream) => {
+            const label = stream['label'];
+            const scoped = stream['period'];
+            const indices = (scoped === undefined || scoped === null)
+                ? parsedSiblingsByPeriod.map((_, p) => p)
+                : [scoped];
+            const p = indices.find(i => parsedSiblingsByPeriod[i] && parsedSiblingsByPeriod[i][label]);
+            if (p === undefined) {
+                return;
+            }
+            const parsed = parsedSiblingsByPeriod[p][label];
+            const filtered = filteredByPeriod[p] ? filteredByPeriod[p][label] : undefined;
+            if (!filtered) {
+                problems.push('representation "' + label + '" was removed');
+                return;
+            }
+            const qualities = new Set();
+            (stream['init'] || []).concat(stream['data'] || []).forEach((cycle) => {
+                if (cycle.quality !== undefined && cycle.quality !== null) {
+                    qualities.add(cycle.quality);
+                }
+            });
+            qualities.forEach((quality) => {
+                if (typeof quality === 'number') {
+                    if (filtered[quality] !== parsed[quality]) {
+                        problems.push('stream "' + label + '" quality ' + quality + ' named ' +
+                            JSON.stringify(parsed[quality]) + ' and now names ' + JSON.stringify(filtered[quality]));
+                    }
+                } else if (filtered.indexOf(quality) === -1) {
+                    problems.push('stream "' + label + '" quality ' + JSON.stringify(quality) + ' was removed');
+                }
+            });
+        });
+
+        if (problems.length === 0) {
+            return false;
+        }
+
+        logger.error('This device cannot decode representations the extended manifest defends - ' +
+            problems.join('; ') + ' - so its traffic would not be its set\'s; blocking playback');
+        const error = new DashJSError(
+            DodgeErrors.DODGE_STRICT_MODE_ERROR_CODE,
+            DodgeErrors.DODGE_STRICT_MODE_ERROR_MESSAGE + 'representations removed by the capability check'
+        );
+        eventBus.trigger(events.ERROR, { error: error });
+        return true;
+    }
+
+    /**
      * Every gate that has to run on the parsed manifest in one call.
      *
      * `ManifestLoader` invokes this immediately after `parser.parse(data)` and
@@ -674,6 +929,7 @@ function DodgeHandler(config) {
         _warnAboutSideChannels(manifest);
 
         return rejectIfDynamic(manifest, url) ||
+            rejectIfTitleShapesTraffic(manifest, url) ||
             rejectIfRangeDiscovery(manifest, url) ||
             rejectIfUnshapedTracks(manifest, url) ||
             rejectIfManifestMismatch(manifest, url);
@@ -782,6 +1038,28 @@ function DodgeHandler(config) {
         return found;
     }
 
+    /**
+     * Text tracks whose font dash.js hands to the browser to download (DVB font
+     * download), which the browser fetches unpadded.
+     */
+    function _findFontDownloads(manifest) {
+        const found = [];
+        const periods = (manifest && manifest[DashConstants.PERIOD]) || [];
+        for (let p = 0; p < periods.length; p++) {
+            const adaptations = periods[p][DashConstants.ADAPTATION_SET] || [];
+            for (let a = 0; a < adaptations.length; a++) {
+                const hosts = [adaptations[a]].concat(adaptations[a][DashConstants.REPRESENTATION] || []);
+                const downloads = hosts.some(host =>
+                    _asArray(host[DashConstants.SUPPLEMENTAL_PROPERTY]).concat(_asArray(host[DashConstants.ESSENTIAL_PROPERTY]))
+                        .some(prop => prop.schemeIdUri === Constants.FONT_DOWNLOAD_DVB_SCHEME));
+                if (downloads) {
+                    found.push('period ' + p + ' adaptation ' + a);
+                }
+            }
+        }
+        return found;
+    }
+
     // MPD event schemes that make dash.js issue a request. EventController fires
     // a GET to a URL carried in the event payload for the callback scheme, and
     // refetches the manifest for the reload scheme, both only at value 1; any
@@ -863,7 +1141,7 @@ function DodgeHandler(config) {
     }
 
     function _hasContentSteering(manifest) {
-        return !!manifest && (manifest[DashConstants.CONTENT_STEERING] || []).length > 0;
+        return !!manifest && _asArray(manifest[DashConstants.CONTENT_STEERING]).length > 0;
     }
 
     function _hasDvbReporting(manifest) {
@@ -885,9 +1163,6 @@ function DodgeHandler(config) {
 
         if (_hasContentProtection(manifest)) {
             logger.warn('Extended manifest contains DRM-protected content, which has not been tested with defenses, verify that license request patterns do not undermine the defense');
-        }
-        if (_hasContentSteering(manifest)) {
-            logger.warn('Extended manifest contains ContentSteering - steering requests go to a platform-wide endpoint and are unlikely to aid passive fingerprinting, but verify');
         }
         if (_hasDvbReporting(manifest)) {
             logger.warn('Extended manifest contains DVB Reporting - reporting requests go to a platform-wide endpoint and are unlikely to aid passive fingerprinting, but verify');
@@ -942,6 +1217,10 @@ function DodgeHandler(config) {
         const events = _findNetworkEventStreams(manifest);
         if (events.length > 0) {
             findings.push('event streams with network side effects (' + events.join(', ') + ')');
+        }
+        const fonts = _findFontDownloads(manifest);
+        if (fonts.length > 0) {
+            findings.push('downloaded DVB fonts (' + fonts.join(', ') + ')');
         }
 
         if (findings.length === 0) {
@@ -1245,6 +1524,7 @@ function DodgeHandler(config) {
         }
         logger.debug('Source torn down, dropping the defense set it was loaded with');
         defenseRegistry.reset();
+        parsedSiblingsByPeriod = null;
         streamState.clear();
     }
 
@@ -1268,6 +1548,7 @@ function DodgeHandler(config) {
             eventBus.off(events.KEY_SESSION_CREATED, _onKeySessionCreated, instance);
         }
         defenseRegistry.reset();
+        parsedSiblingsByPeriod = null;
         streamState.clear();
         playheadClock.forget();
     }
@@ -2061,7 +2342,9 @@ function DodgeHandler(config) {
         tryProcessExtendedManifest,
         rejectParsedManifest,
         getBufferController,
+        rejectIfFilteredRepresentations,
         rejectIfDynamic,
+        rejectIfTitleShapesTraffic,
         rejectIfRangeDiscovery,
         rejectIfUnshapedTracks,
         rejectIfManifestMismatch,

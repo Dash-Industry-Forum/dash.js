@@ -1336,6 +1336,12 @@ function StreamController() {
             // It is important to filter before initializing the baseUrlController. Otherwise we might end up with wrong references in case we remove AdaptationSets.
             capabilitiesFilter.filterUnsupportedFeatures(manifest)
                 .then(() => {
+                    // Dodge: a defended source this device cannot decode in full is refused.
+                    const dodgeHandler = context._dodgeHandler;
+                    if (dodgeHandler && dodgeHandler.rejectIfFilteredRepresentations &&
+                            dodgeHandler.rejectIfFilteredRepresentations(manifest)) {
+                        return;
+                    }
                     baseURLController.initialize(manifest);
 
                     let manifestUTCTimingSources = adapter.getUTCTimingSources();
