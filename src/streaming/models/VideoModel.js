@@ -210,6 +210,11 @@ function VideoModel() {
     function setElement(value) {
         //add check of value type
         if (value === null || value === undefined || (value && (/^(VIDEO|AUDIO)$/i).test(value.nodeName))) {
+            // Dodge: a stall's end still waiting for the ready state (removeStalledStream) waits on the element
+            // being replaced. Left there, it resumes playback on an element the player no longer has, and reads it
+            // once detached: a player destroyed during a synthetic stall, which Dodge turns on for defended
+            // playback (DodgeHandler), threw from the old element's event.
+            _removeResumeListener();
             element = value;
             _registerResizeObserver(element);
         } else {
@@ -322,12 +327,17 @@ function VideoModel() {
             if (settings.get().streaming.buffer.syntheticStallEvents.ignoreReadyState) {
                 resume();
             } else {
-                if (resumeReadyStateFunction && resumeReadyStateFunction.func && resumeReadyStateFunction.event) {
-                    removeEventListener(resumeReadyStateFunction.event, resumeReadyStateFunction.func);
-                }
+                _removeResumeListener();
                 resumeReadyStateFunction = waitForReadyState(Constants.VIDEO_ELEMENT_READY_STATES.HAVE_FUTURE_DATA, resume);
             }
         }
+    }
+
+    function _removeResumeListener() {
+        if (resumeReadyStateFunction && resumeReadyStateFunction.func && resumeReadyStateFunction.event) {
+            removeEventListener(resumeReadyStateFunction.event, resumeReadyStateFunction.func);
+        }
+        resumeReadyStateFunction = null;
     }
 
     function stallStream(type, isStalled) {

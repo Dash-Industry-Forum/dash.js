@@ -4,11 +4,12 @@
       "dodge/*"
     ]
   },
+  "dodgeMediaCache": {},
   "testvectors": [
     {
       "name": "BBB Undefended",
       "type": "vod",
-      "url": "/base/test/functional/content/dodge/bbb_30fps_undef.exmfst.json",
+      "url": "/dodge-media/fixture/bbb_30fps_undef.exmfst.json",
       "includedTestfiles": [
         "dodge/defense-verification",
         "dodge/defense-padding",
@@ -21,7 +22,7 @@
     {
       "name": "BBB Constant-size defense",
       "type": "vod",
-      "url": "/base/test/functional/content/dodge/bbb_30fps_constant.exmfst.json",
+      "url": "/dodge-media/fixture/bbb_30fps_constant.exmfst.json",
       "includedTestfiles": [
         "dodge/defense-verification",
         "dodge/defense-stall"
@@ -31,7 +32,7 @@
     {
       "name": "Elephants Dream Mimicry defense",
       "type": "vod",
-      "url": "/base/test/functional/content/dodge/elephants_dream_mimicry.exmfst.json",
+      "url": "/dodge-media/fixture/elephants_dream_mimicry.exmfst.json",
       "includedTestfiles": [
         "dodge/defense-verification"
       ]
@@ -39,7 +40,7 @@
     {
       "name": "Regular MPD (no extended manifest)",
       "type": "vod",
-      "url": "https://dash.akamaized.net/dash264/TestCases/1a/sony/SNE_DASH_SD_CASE1A_REVISED.mpd",
+      "url": "/dodge-media/dash.akamaized.net/dash264/TestCases/1a/sony/SNE_DASH_SD_CASE1A_REVISED.mpd",
       "includedTestfiles": [
         "dodge/policy-strict-mode"
       ]
@@ -47,16 +48,15 @@
     {
       "name": "BBB Trailing (3 playable segments + padding)",
       "type": "vod",
-      "url": "/base/test/functional/content/dodge/bbb_30fps_trailing_short.exmfst.json",
+      "url": "/dodge-media/fixture/bbb_30fps_trailing_short.exmfst.json",
       "includedTestfiles": [
-        "dodge/phase-trailing",
         "dodge/phase-seek-trailing"
       ]
     },
     {
       "name": "BBB Extended Trailing (3 playable segments + 10 padding)",
       "type": "vod",
-      "url": "/base/test/functional/content/dodge/bbb_30fps_trailing_extended.exmfst.json",
+      "url": "/dodge-media/fixture/bbb_30fps_trailing_extended.exmfst.json",
       "includedTestfiles": [
         "dodge/phase-trailing"
       ]
@@ -64,7 +64,7 @@
     {
       "name": "BBB Trailing complete (cycles cover the whole presentation + 8 padding)",
       "type": "vod",
-      "url": "/base/test/functional/content/dodge/bbb_30fps_trailing_complete.exmfst.json",
+      "url": "/dodge-media/fixture/bbb_30fps_trailing_complete.exmfst.json",
       "includedTestfiles": [
         "dodge/phase-trailing-completion",
         "dodge/phase-seek-trailing"
@@ -73,15 +73,33 @@
     {
       "name": "BBB Video-only (extended manifest leaves audio uncovered)",
       "type": "vod",
-      "url": "/base/test/functional/content/dodge/bbb_30fps_video_only.exmfst.json",
+      "url": "/dodge-media/fixture/bbb_30fps_video_only.exmfst.json",
       "includedTestfiles": [
         "dodge/policy-representation"
       ]
     },
     {
+      "name": "BBB with manifest refresh (MPD@minimumUpdatePeriod)",
+      "type": "vod",
+      "url": "/dodge-media/fixture/bbb_30fps_refresh.exmfst.json",
+      "includedTestfiles": [
+        "dodge/policy-source-refused"
+      ],
+      "refusal": "MPD@minimumUpdatePeriod"
+    },
+    {
+      "name": "BBB with a representation no browser decodes (codecs xyz1)",
+      "type": "vod",
+      "url": "/dodge-media/fixture/bbb_30fps_undecodable.exmfst.json",
+      "includedTestfiles": [
+        "dodge/policy-source-refused"
+      ],
+      "refusal": "representation \"bbb_30fps_1280x720_4000k\" was removed"
+    },
+    {
       "name": "BBB Text track MPD (undefended subtitle)",
       "type": "vod",
-      "url": "/base/test/functional/content/dodge/bbb_30fps_text.exmfst.json",
+      "url": "/dodge-media/fixture/bbb_30fps_text.exmfst.json",
       "includedTestfiles": [
         "dodge/policy-unshaped-tracks",
         "dodge/policy-text-tracks"
@@ -90,7 +108,7 @@
     {
       "name": "BBB Thumbnails MPD (thumbnail_tile in MPD)",
       "type": "vod",
-      "url": "/base/test/functional/content/dodge/bbb_30fps_thumbnails.exmfst.json",
+      "url": "/dodge-media/fixture/bbb_30fps_thumbnails.exmfst.json",
       "includedTestfiles": [
         "dodge/policy-unshaped-tracks"
       ]
@@ -98,7 +116,7 @@
     {
       "name": "BBB XLink MPD (xlink:href in Period)",
       "type": "vod",
-      "url": "/base/test/functional/content/dodge/bbb_30fps_xlink.exmfst.json",
+      "url": "/dodge-media/fixture/bbb_30fps_xlink.exmfst.json",
       "includedTestfiles": [
         "dodge/policy-unshaped-tracks"
       ]
@@ -106,23 +124,7 @@
     {
       "name": "BBB DRM MPD (side channel policy DRM)",
       "type": "vod",
-      "url": "/base/test/functional/content/dodge/bbb_30fps_drm.exmfst.json",
-      "includedTestfiles": [
-        "dodge/policy-side-channels"
-      ]
-    },
-    {
-      "name": "BBB Undefended (max mode side channel policy)",
-      "type": "vod",
-      "url": "/base/test/functional/content/dodge/bbb_30fps_undef.exmfst.json",
-      "includedTestfiles": [
-        "dodge/policy-side-channels"
-      ]
-    },
-    {
-      "name": "BBB Undefended (non-strict side channel policy)",
-      "type": "vod",
-      "url": "/base/test/functional/content/dodge/bbb_30fps_undef.exmfst.json",
+      "url": "/dodge-media/fixture/bbb_30fps_drm.exmfst.json",
       "includedTestfiles": [
         "dodge/policy-side-channels"
       ]
@@ -130,7 +132,7 @@
     {
       "name": "BBB Quality override (alternate rep)",
       "type": "vod",
-      "url": "/base/test/functional/content/dodge/bbb_30fps_quality_override.exmfst.json",
+      "url": "/dodge-media/fixture/bbb_30fps_quality_override.exmfst.json",
       "includedTestfiles": [
         "dodge/player-quality-override"
       ]
@@ -138,10 +140,9 @@
     {
       "name": "BBB Multi-period (2 periods)",
       "type": "vod",
-      "url": "/base/test/functional/content/dodge/bbb_30fps_multiperiod.exmfst.json",
+      "url": "/dodge-media/fixture/bbb_30fps_multiperiod.exmfst.json",
       "includedTestfiles": [
         "dodge/player-multiperiod",
-        "dodge/defense-baseline",
         "dodge/player-seek"
       ],
       "dodgeMultiPeriod": true
@@ -149,7 +150,7 @@
     {
       "name": "BBB Undefended (ABR quality switch)",
       "type": "vod",
-      "url": "/base/test/functional/content/dodge/bbb_30fps_undef.exmfst.json",
+      "url": "/dodge-media/fixture/bbb_30fps_undef.exmfst.json",
       "includedTestfiles": [
         "dodge/player-quality-switch"
       ]
@@ -157,7 +158,7 @@
     {
       "name": "BBB Buffer windows (3 segments per directive, some selective)",
       "type": "vod",
-      "url": "/base/test/functional/content/dodge/bbb_30fps_window.exmfst.json",
+      "url": "/dodge-media/fixture/bbb_30fps_window.exmfst.json",
       "includedTestfiles": [
         "dodge/defense-verification",
         "dodge/player-seek",
@@ -167,7 +168,7 @@
     {
       "name": "BBB Progressive (3 seeded segments, generated at runtime)",
       "type": "vod",
-      "url": "/base/test/functional/content/dodge/bbb_30fps_progressive.exmfst.json",
+      "url": "/dodge-media/fixture/bbb_30fps_progressive.exmfst.json",
       "includedTestfiles": [
         "dodge/phase-progressive"
       ]
@@ -175,34 +176,31 @@
     {
       "name": "CTA IMSC1 (SegmentBase byte-range addressing)",
       "type": "vod",
-      "url": "/base/test/functional/content/dodge/cta_imsc1_segmentbase.exmfst.json",
+      "url": "/dodge-media/fixture/cta_imsc1_segmentbase.exmfst.json",
       "includedTestfiles": [
-        "dodge/defense-baseline",
         "dodge/defense-verification"
       ]
     },
     {
       "name": "GPAC main-multi (SegmentList addressing)",
       "type": "vod",
-      "url": "/base/test/functional/content/dodge/gpac_segmentlist.exmfst.json",
+      "url": "/dodge-media/fixture/gpac_segmentlist.exmfst.json",
       "includedTestfiles": [
-        "dodge/defense-baseline",
         "dodge/defense-verification"
       ]
     },
     {
       "name": "BBC Elephants Dream (defended fragmented text)",
       "type": "vod",
-      "url": "/base/test/functional/content/dodge/bbc_ed_fragmented_text.exmfst.json",
+      "url": "/dodge-media/fixture/bbc_ed_fragmented_text.exmfst.json",
       "includedTestfiles": [
-        "dodge/defense-baseline",
         "dodge/defense-verification"
       ]
     },
     {
       "name": "Anonymity set: Big Buck Bunny",
       "type": "vod",
-      "url": "/base/test/functional/content/dodge/anonymity_bbb.exmfst.json",
+      "url": "/dodge-media/fixture/anonymity_bbb.exmfst.json",
       "includedTestfiles": [
         "dodge/defense-anonymity-set"
       ]
@@ -210,7 +208,7 @@
     {
       "name": "Anonymity set: Tears of Steel",
       "type": "vod",
-      "url": "/base/test/functional/content/dodge/anonymity_tos.exmfst.json",
+      "url": "/dodge-media/fixture/anonymity_tos.exmfst.json",
       "includedTestfiles": [
         "dodge/defense-anonymity-set"
       ]

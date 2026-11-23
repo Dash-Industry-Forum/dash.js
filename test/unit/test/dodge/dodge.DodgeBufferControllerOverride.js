@@ -126,18 +126,34 @@ describe('DodgeBufferControllerOverride', function () {
             expect(mockParent.setMockBuffer.calledOnceWith(0)).to.be.true; // jshint ignore:line
         });
 
-        it('resets mockBuffer before accumulating when trailing was active', function () {
+        it('resets mockBuffer before accumulating when a seek has left the trailing phase', function () {
             // Enter trailing state
             dashHandler.getIsTrailing.returns(true);
             override.updateBufferLevel();
             mockParent.setMockBuffer.reset();
 
+            // A seek back into content: the handler requests content cycles again.
+            dashHandler.getIsTrailing.returns(false);
+            dashHandler.hasUnrequestedCycles.returns(true);
             // onBufferCycleLoaded should reset trailing state then accumulate
             override.onBufferCycleLoaded({ representation: { segmentDuration: 4 }, actualDuration: 3.9 });
 
             // First call resets to 0, second call sets accumulated value
             // After reset, mockBuffer = 0 + (4 - 3.9) = 0.1
             expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(0.1, 1e-9);
+        });
+
+        // The phase begins when the last content cycle is requested, before its segment's
+        // response and append: that append adds its variance to what the phase carries.
+        it('the last content segment, appended after the trailing phase began, adds to the variance the phase carries', function () {
+            override.onBufferCycleLoaded({ representation: { segmentDuration: 4 }, actualDuration: 4.2 });
+            dashHandler.getIsTrailing.returns(true);
+            override.updateBufferLevel();
+            mockParent.setMockBuffer.reset();
+
+            override.onBufferCycleLoaded({ representation: { segmentDuration: 4 }, actualDuration: 3.9 });
+
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(-0.1, 1e-9);
         });
 
         it('large negative variance is accepted', function () {
@@ -212,6 +228,56 @@ describe('DodgeBufferControllerOverride', function () {
             mockParent.getRangeAt.withArgs(34).returns({ start: 32, end: 36 });
             override.onBufferCycleLoaded(released(32, 4));
             expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(-0.2, 1e-9);
+        });
+
+        // Such a seek resumes the plan in the content, so the trailing credit, which stands for padding past the
+        // content's end, leaves the level at the seek. Kept until a content cycle loaded, it held the level within
+        // a segment of the target when the seek came with the playhead at the end of the content (a viewer going
+        // back once a shorter member, or a title padded to a length, has played its content): the scheduler does
+        // not request there, nothing loaded, and playback stood at the seek's target for good.
+        describe('in the trailing phase', function () {
+            const padding = (trailingIndex) => ({ trail: true, buffer: true, trailingIndex,
+                representation: { segmentDuration: 4 } });
+
+            beforeEach(function () {
+                dashHandler.getIsTrailing.returns(true);
+                override.updateBufferLevel();
+                [0, 1, 2, 3, 4, 5, 6].forEach((i) => override.onPaddingLoaded(padding(i)));
+                expect(mockParent.setMockBuffer.lastCall.args[0]).to.equal(28);
+            });
+
+            it('takes the trailing credit out of the level while padding is still to go out', function () {
+                override.prepareForPlaybackSeek();
+                expect(mockParent.setMockBuffer.lastCall.args[0]).to.equal(0);
+                override.updateBufferLevel();
+                expect(mockParent.setMockBuffer.lastCall.args[0]).to.equal(0);
+            });
+
+            it('takes it out once the last trailing padding has gone out', function () {
+                mockParent.getIsBufferingCompleted.returns(true);
+                dashHandler.getIsTrailing.returns(false);
+                override.onPaddingLoaded(padding(7));
+                expect(mockParent.setMockBuffer.lastCall.args[0]).to.equal(32);
+                override.prepareForPlaybackSeek();
+                expect(mockParent.setMockBuffer.lastCall.args[0]).to.equal(0);
+                override.updateBufferLevel();
+                expect(mockParent.setMockBuffer.lastCall.args[0]).to.equal(0);
+            });
+
+            it('closes the phase once its last padding had gone out, so stalls are decided from real media', function () {
+                mockParent.getIsBufferingCompleted.returns(true);
+                dashHandler.getIsTrailing.returns(false);
+                override.onPaddingLoaded(padding(7));
+                expect(override.isTrailingPhaseOpen()).to.be.true; // jshint ignore:line
+                override.prepareForPlaybackSeek();
+                expect(override.isTrailingPhaseOpen()).to.be.false; // jshint ignore:line
+            });
+
+            it('credits the trailing indices again when the plan reaches its padding again', function () {
+                override.prepareForPlaybackSeek();
+                override.onPaddingLoaded(padding(0));
+                expect(mockParent.setMockBuffer.lastCall.args[0]).to.equal(4);
+            });
         });
     });
 
@@ -403,6 +469,26 @@ describe('DodgeBufferControllerOverride', function () {
             expect(mockParent.setMockBuffer.calledOnceWith(0)).to.be.true; // jshint ignore:line
         });
 
+        // At the end of the credit, a longer member's playhead would stand at the end of its own buffer: the time
+        // the shorter member's stands on is not owed, and the next credit counts whole.
+        it('a standstill past the credit is not carried into the next credit', function () {
+            dashHandler.getIsTrailing.returns(true);
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
+            override.updateBufferLevel();
+
+            clock.tick(10000);
+            override.updateBufferLevel();
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.equal(0);
+
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 1, representation: { segmentDuration: 4 }
+            });
+            override.updateBufferLevel();
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.equal(4);
+        });
+
         it('while the playhead advances, the mock buffer holds', function () {
             // Real content is still playing when the phase begins (the last
             // content cycle has been requested but the buffer is not empty). The
@@ -491,7 +577,7 @@ describe('DodgeBufferControllerOverride', function () {
             expect(mockParent.updateBufferLevel.calledOnce).to.be.true; // jshint ignore:line
         });
 
-        it('resets mockBuffer when exiting trailing phase', function () {
+        it('resets mockBuffer when a seek leaves the trailing phase', function () {
             // Enter trailing
             dashHandler.getIsTrailing.returns(true);
             override.onPaddingLoaded({
@@ -500,11 +586,47 @@ describe('DodgeBufferControllerOverride', function () {
             override.updateBufferLevel();
             mockParent.setMockBuffer.reset();
 
-            // Exit trailing
+            // A seek back into content: the handler requests content cycles again.
             dashHandler.getIsTrailing.returns(false);
+            dashHandler.hasUnrequestedCycles.returns(true);
             override.updateBufferLevel();
 
             expect(mockParent.setMockBuffer.calledOnceWith(0)).to.be.true; // jshint ignore:line
+        });
+
+        // getIsTrailing() goes false when the last trailing cycle is requested, with nothing left to
+        // request. The credit drains on to the plan's end: the audio scheduler's target reads the
+        // video level last reported, and the audio's own trailing cycles may still be to come.
+        it('after the last trailing cycle is requested, the credit drains on', function () {
+            dashHandler.getIsTrailing.returns(true);
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
+            override.updateBufferLevel();
+            mockParent.setMockBuffer.reset();
+
+            dashHandler.getIsTrailing.returns(false);
+            override.updateBufferLevel();
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.equal(4);
+
+            clock.tick(1000);
+            override.updateBufferLevel();
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(3, 1e-9);
+        });
+
+        // A member whose media runs longer than the MPD says carries a negative variance into the
+        // phase (PACE-6): its real buffer reaches that much past the nominal end, and the level is a
+        // longer member's only with the variance in it.
+        it('a negative variance carried into the trailing phase stays in the mock buffer', function () {
+            override.onBufferCycleLoaded({ representation: { segmentDuration: 4 }, actualDuration: 4.2 });
+            dashHandler.getIsTrailing.returns(true);
+            override.updateBufferLevel();
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(-0.2, 1e-9);
+
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(3.8, 1e-9);
         });
 
         it('does not need the player to have reached the declared stream end', function () {
@@ -781,6 +903,93 @@ describe('DodgeBufferControllerOverride', function () {
             expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(8, 1e-6);
 
             // Standing at the end, the credit drains at playback rate.
+            clock.tick(2000);
+            override.updateBufferLevel();
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(6, 1e-6);
+        });
+
+        // A longer member that seeks back within its buffer has that much more media ahead and plays it again. Its
+        // playhead was as far past the end of the shorter member's content as the shorter member had stood there,
+        // so the seek gives it back that much more: the shorter member's credit gets back what it drained, does not
+        // drain while it plays the media again, nor while it waits at the target for media past it, and drains
+        // once its playhead stands at the end again. Kept drained, it left the shorter member's level lower by the
+        // time it had stood at the end, and its trailing requests went out that much sooner than a longer member's.
+        it('a seek of the viewer\'s back within the buffer in the trailing phase gives back what drained, and drains again once the playhead stands at the end', function () {
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 1, representation: { segmentDuration: 4 }
+            });
+            mockParent.getRangeAt.returns({ start: 0, end: 103 });
+            dashHandler.getIsTrailing.returns(true);
+            override.updateBufferLevel();
+            clock.tick(4000);
+            override.updateBufferLevel();
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(7, 1e-6);
+
+            playheadClock.seek(now(), 90);
+            playbackController.getTime.returns(90);
+            clock.tick(300);
+            override.updateBufferLevel();
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(8, 1e-6);
+            clock.tick(13000);
+            override.updateBufferLevel();
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(8, 1e-6);
+
+            clock.tick(2000);
+            override.updateBufferLevel();
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(6, 1e-6);
+        });
+
+        it('every seek of the viewer\'s back in the trailing phase gives back what drained since the one before', function () {
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 1, representation: { segmentDuration: 4 }
+            });
+            mockParent.getRangeAt.returns({ start: 0, end: 103 });
+            dashHandler.getIsTrailing.returns(true);
+            override.updateBufferLevel();
+            clock.tick(5000);
+            override.updateBufferLevel();
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(6, 1e-6);
+
+            playheadClock.seek(now(), 101);
+            playbackController.getTime.returns(101);
+            override.updateBufferLevel();
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(8, 1e-6);
+            clock.tick(5000);
+            override.updateBufferLevel();
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(5, 1e-6);
+
+            playheadClock.seek(now(), 95);
+            playbackController.getTime.returns(95);
+            override.updateBufferLevel();
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(8, 1e-6);
+        });
+
+        it('a seek of the viewer\'s forward within the buffer in the trailing phase drains from when the playhead stands at the end', function () {
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 1, representation: { segmentDuration: 4 }
+            });
+            mockParent.getRangeAt.returns({ start: 0, end: 110 });
+            dashHandler.getIsTrailing.returns(true);
+            override.updateBufferLevel();
+            clock.tick(1000);
+            override.updateBufferLevel();
+
+            playheadClock.seek(now(), 106);
+            playbackController.getTime.returns(106);
+            override.updateBufferLevel();
+            clock.tick(4000);
+            override.updateBufferLevel();
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(8, 1e-6);
+
             clock.tick(2000);
             override.updateBufferLevel();
             expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(6, 1e-6);
@@ -1850,6 +2059,7 @@ describe('DodgeBufferControllerOverride', function () {
             override.onPaddingLoaded({
                 trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
             });
+            dashHandler.hasUnrequestedCycles.returns(true); // the seek resumes in content
             override.onBufferCycleLoaded({ representation: { segmentDuration: 4 }, actualDuration: 4 });
             expect(override.isTrailingPhaseOpen()).to.be.false; // jshint ignore:line
         });

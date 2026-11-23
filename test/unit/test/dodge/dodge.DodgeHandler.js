@@ -495,6 +495,89 @@ describe('DodgeHandler', function () {
         });
     });
 
+    // The application owns the player's settings: strict mode max reports the ones that add requests a defense does
+    // not describe, and leaves them as they are.
+    describe('strictMode max reports the player\'s own settings that add requests', function () {
+        let eventBus, settings, logMessages, testListener, handler;
+
+        beforeEach(function () {
+            context = createDodgeContext();
+            eventBus = EventBus(context).getInstance();
+            settings = Settings(context).getInstance();
+            settings.update({ debug: { dispatchEvent: true, logLevel: Debug.LOG_LEVEL_WARNING } });
+            Debug(context).getInstance({ settings: settings });
+            testListener = {};
+            logMessages = [];
+            eventBus.on(Events.LOG, (e) => { logMessages.push(e); }, testListener);
+        });
+
+        afterEach(function () {
+            eventBus.off(Events.LOG, null, testListener);
+            if (handler) {
+                handler.reset();
+                handler = null;
+            }
+            settings.reset();
+        });
+
+        function load(strictMode) {
+            settings.update({ dodge: { strictMode } });
+            handler = DodgeHandler(context).create({
+                eventBus,
+                events: Events,
+                settings,
+                streamController: null,
+                mediaPlayer: { extend: () => {}, updateSettings: () => {} }
+            });
+            return handler.tryProcessExtendedManifest(JSON.stringify(makeValidManifest()), 'test.exmfst.json');
+        }
+
+        function warned(term) {
+            return logMessages.some(m => m.level === Debug.LOG_LEVEL_WARNING && m.message.includes(term));
+        }
+
+        it('segment retries are reported and left as set', function () {
+            expect(load('max')).to.not.be.false; // jshint ignore:line
+            expect(warned('segment retry attempts')).to.be.true; // jshint ignore:line
+            expect(settings.get().streaming.retryAttempts.MediaSegment).to.equal(3);
+            expect(settings.get().streaming.retryAttempts.InitializationSegment).to.equal(3);
+        });
+
+        it('a background UTC synchronization after a download error is reported and left on', function () {
+            expect(load('max')).to.not.be.false; // jshint ignore:line
+            expect(warned('background UTC sync')).to.be.true; // jshint ignore:line
+            expect(settings.get().streaming.utcSynchronization.enableBackgroundSyncAfterSegmentDownloadError)
+                .to.be.true; // jshint ignore:line
+        });
+
+        it('content steering is reported and left on', function () {
+            expect(load('max')).to.not.be.false; // jshint ignore:line
+            expect(warned('content steering is enabled')).to.be.true; // jshint ignore:line
+            expect(settings.get().streaming.applyContentSteering).to.be.true; // jshint ignore:line
+        });
+
+        it('none of them is reported once the application has turned them off', function () {
+            settings.update({ streaming: {
+                retryAttempts: { MediaSegment: 0, InitializationSegment: 0 },
+                utcSynchronization: { enableBackgroundSyncAfterSegmentDownloadError: false },
+                applyContentSteering: false
+            } });
+            load('max');
+            expect(warned('strictMode max:')).to.be.false; // jshint ignore:line
+        });
+
+        [false, 'representation', 'manifest'].forEach(function (mode) {
+            it(`none of them is reported, or changed, under ${JSON.stringify(mode)}`, function () {
+                load(mode);
+                expect(warned('strictMode max:')).to.be.false; // jshint ignore:line
+                expect(settings.get().streaming.retryAttempts.MediaSegment).to.equal(3);
+                expect(settings.get().streaming.utcSynchronization.enableBackgroundSyncAfterSegmentDownloadError)
+                    .to.be.true; // jshint ignore:line
+                expect(settings.get().streaming.applyContentSteering).to.be.true; // jshint ignore:line
+            });
+        });
+    });
+
     describe('tryProcessExtendedManifest without strictMode = manifest', function () {
         it('non-JSON input: returns null (no error)', function () {
             const eventBus = EventBus(context).getInstance();
@@ -1810,6 +1893,107 @@ describe('DodgeHandler', function () {
 
             eventBus.off(Events.MEDIA_FRAGMENT_LOADED, mediaLoadedSpy, {});
             eventBus.off(Events.MEDIA_FRAGMENT_PARTIAL, mediaPartialSpy, {});
+        });
+    });
+
+    // dash.js loads a multi-period presentation's next period while the one before it plays. That period's
+    // responses belong to a stream that is not the active one, and its scheduler is the one to re-arm: the playing
+    // period's has finished buffering, and re-armed in its place, it leaves the next period without a request.
+    describe('a period loading while an earlier one plays', function () {
+        let handler, eventBus, settings, playing, loading;
+
+        function streamProcessor() {
+            const spies = {
+                startScheduleTimer: sinon.spy(),
+                setShouldCheckPlaybackQuality: sinon.spy(),
+                setLastInitializedRepresentationId: sinon.spy(),
+                onPaddingLoaded: sinon.spy()
+            };
+            spies.processor = {
+                getScheduleController: () => ({
+                    startScheduleTimer: spies.startScheduleTimer,
+                    setShouldCheckPlaybackQuality: spies.setShouldCheckPlaybackQuality,
+                    setLastInitializedRepresentationId: spies.setLastInitializedRepresentationId
+                }),
+                getType: () => 'video',
+                getBufferController: () => ({ onPaddingLoaded: spies.onPaddingLoaded })
+            };
+            return spies;
+        }
+
+        beforeEach(function () {
+            eventBus = EventBus(context).getInstance();
+            settings = Settings(context).getInstance();
+            playing = streamProcessor();
+            loading = streamProcessor();
+            const streams = {
+                'stream-1': { getStreamProcessors: () => [playing.processor] },
+                'stream-2': { getStreamProcessors: () => [loading.processor] }
+            };
+            handler = DodgeHandler(context).create({
+                eventBus,
+                events: Events,
+                settings,
+                streamController: {
+                    getActiveStreamProcessors: () => [playing.processor],
+                    getStreamById: (id) => streams[id] || null
+                },
+                mediaPlayer: { extend: () => {} }
+            });
+            handler.registerEvents();
+        });
+
+        afterEach(function () {
+            handler.reset();
+        });
+
+        it('a partial response re-arms the loading period\'s scheduler', function () {
+            eventBus.trigger(Events.MEDIA_FRAGMENT_PARTIAL,
+                { index: 0, suppress: false, representation: {}, quality: 0, byteLength: 100, trail: false,
+                    buffer: false },
+                { streamId: 'stream-2', mediaType: 'video' }
+            );
+            expect(loading.startScheduleTimer.calledOnce).to.be.true; // jshint ignore:line
+            expect(playing.startScheduleTimer.called).to.be.false; // jshint ignore:line
+        });
+
+        it('a padding response re-arms the loading period\'s scheduler and goes to its buffer controller', function () {
+            eventBus.trigger(Events.PADDING_LOADED,
+                { index: 0, suppress: false, representation: { segmentDuration: 4 }, quality: 0, byteLength: 100,
+                    trail: false, buffer: false, bufferFlag: false },
+                { streamId: 'stream-2', mediaType: 'video' }
+            );
+            expect(loading.startScheduleTimer.calledOnce).to.be.true; // jshint ignore:line
+            expect(loading.onPaddingLoaded.calledOnce).to.be.true; // jshint ignore:line
+            expect(playing.startScheduleTimer.called).to.be.false; // jshint ignore:line
+            expect(playing.onPaddingLoaded.called).to.be.false; // jshint ignore:line
+        });
+
+        it('an init response re-arms the loading period\'s scheduler and records its init there', function () {
+            eventBus.trigger(Events.FRAGMENT_LOADING_COMPLETED, {
+                sender: { context: 'test' },
+                request: {
+                    full: true, buffer: true, padding: false, trail: false, index: NaN, mediaType: 'video',
+                    quality: 0, duration: 0, startTime: 12, mediaStartTime: 0, originalRange: null, range: null,
+                    bandwidth: 1000, adaptationIndex: 0, timescale: 1, availabilityStartTime: 0,
+                    availabilityEndTime: Infinity, availabilityTimeComplete: true, wallStartTime: 0,
+                    replacementNumber: 0, replacementTime: 0,
+                    representation: {
+                        id: 'rep0',
+                        bandwidth: 1000,
+                        adaptation: { index: 0, period: { index: 1, start: 12, duration: 12 } },
+                        mediaInfo: { type: 'video', streamInfo: { id: 'stream-2' } }
+                    },
+                    isInitializationRequest: () => true
+                },
+                response: new ArrayBuffer(8),
+                error: null
+            }, { streamId: 'stream-2' });
+
+            expect(loading.startScheduleTimer.calledOnceWith(0)).to.be.true; // jshint ignore:line
+            expect(loading.setLastInitializedRepresentationId.calledOnceWith('rep0')).to.be.true; // jshint ignore:line
+            expect(playing.startScheduleTimer.called).to.be.false; // jshint ignore:line
+            expect(playing.setLastInitializedRepresentationId.called).to.be.false; // jshint ignore:line
         });
     });
 
@@ -5300,7 +5484,7 @@ describe('DodgeHandler', function () {
         }
 
         // The response of the cycle before `position` on a quality (1000k unless said) has come in.
-        function cursorAt(position, label = 'video_1000k') {
+        function cursorAt(position, label = 'video_1000k', streamId = 'stream-1') {
             bus.trigger(Events.FRAGMENT_LOADING_COMPLETED, {
                 sender: { context: 'test' },
                 request: {
@@ -5312,40 +5496,50 @@ describe('DodgeHandler', function () {
                     representation: {
                         id: label, bandwidth: label === 'video_1000k' ? 1000000 : 2000000,
                         adaptation: { index: 0, period: { index: 0, start: 0, duration: 10 } },
-                        mediaInfo: { type: 'video', streamInfo: { id: 'stream-1' } }
+                        mediaInfo: { type: 'video', streamInfo: { id: streamId } }
                     },
                     isInitializationRequest: () => false
                 },
                 response: new ArrayBuffer(8),
                 error: null
-            }, { streamId: 'stream-1' });
+            }, { streamId });
         }
 
-        function holds(from, to, bufferLevel) {
-            return handler.shouldHoldSwitch('stream-1', 'video', from, to,
+        function holds(from, to, bufferLevel, streamId = 'stream-1') {
+            return handler.shouldHoldSwitch(streamId, 'video', from, to,
                 { bufferLevel, throughputInKbit: 1600, latencyInMs: 12.5 });
         }
 
         const r1000 = representation('video_1000k', 1000000);
         const r2000 = representation('video_2000k', 2000000);
 
-        // The floor the video stream's last resume was made for (DashHandler.getSwitchFloor).
+        // The floor the video stream's last resume was made for (DashHandler.getSwitchFloor), and the same for a
+        // second stream, a period loading while the first plays.
         let switchFloor = -Infinity;
+        let loadingSwitchFloor = -Infinity;
+
+        function videoProcessor(floor) {
+            return {
+                getScheduleController: () => ({
+                    startScheduleTimer: () => {}, setShouldCheckPlaybackQuality: () => {}
+                }),
+                getType: () => 'video',
+                getBufferController: () => ({ onPaddingLoaded: () => {} }),
+                getDashHandler: () => ({ getSwitchFloor: floor })
+            };
+        }
 
         function makeHandler() {
+            const playing = videoProcessor(() => switchFloor);
+            const loading = videoProcessor(() => loadingSwitchFloor);
             const created = DodgeHandler(context).create({
                 eventBus: bus,
                 events: Events,
                 settings,
                 streamController: {
-                    getActiveStreamProcessors: () => [{
-                        getScheduleController: () => ({
-                            startScheduleTimer: () => {}, setShouldCheckPlaybackQuality: () => {}
-                        }),
-                        getType: () => 'video',
-                        getBufferController: () => ({ onPaddingLoaded: () => {} }),
-                        getDashHandler: () => ({ getSwitchFloor: () => switchFloor })
-                    }]
+                    getActiveStreamProcessors: () => [playing],
+                    getStreamById: (id) => ({ 'stream-1': { getStreamProcessors: () => [playing] },
+                        'stream-2': { getStreamProcessors: () => [loading] } })[id] || null
                 },
                 mediaPlayer: { extend: () => {} }
             });
@@ -5358,6 +5552,7 @@ describe('DodgeHandler', function () {
             settings = Settings(context).getInstance();
             settings.update({ dodge: { scheduleWaitBase: 25, scheduleWaitRandom: 25 } });
             switchFloor = -Infinity;
+            loadingSwitchFloor = -Infinity;
             handler = makeHandler();
         });
 
@@ -5391,6 +5586,15 @@ describe('DodgeHandler', function () {
             // A floor the cursor has passed changes nothing.
             switchFloor = 0;
             expect(holds(r1000, r2000, 4)).to.be.false; // jshint ignore:line
+        });
+
+        // A period loading while an earlier one plays is priced from its own resume, not the playing period's.
+        it('prices a switch from the floor of the stream it is asked about, not the playing stream\'s', function () {
+            load(3);
+            bus.trigger(Events.PLAYBACK_PLAYING, { playingTime: 0 });
+            cursorAt(2, 'video_1000k', 'stream-2');
+            loadingSwitchFloor = 3;
+            expect(holds(r1000, r2000, 4, 'stream-2')).to.be.true; // jshint ignore:line
         });
 
         it('never holds a switch down: staying would drain the buffer faster', function () {

@@ -12,29 +12,39 @@
  * stream is checked by the Dodge module, which refuses an extended manifest it cannot carry out.
  */
 
-const SOURCE = {
-    // Downloaded once into the cache.
-    url: 'https://dash.akamaized.net/akamai/bbb_30fps/',
-    cachePath: 'akamai/bbb_30fps'
+// Downloaded once into the cache.
+const SOURCES = {
+    bbb: { url: 'https://dash.akamaized.net/akamai/bbb_30fps/', cachePath: 'akamai/bbb_30fps' },
+    // A second title, from another encoder (24 fps, its own GOP structure and init segment), so a set's
+    // members can differ the way two real titles do.
+    tos: { url: 'https://media.axprod.net/TestVectors/v7-Clear/', cachePath: 'axinom/v7-clear' }
 };
 
-// Video segments are 4 s (120 ticks at 30), audio segments 192512 samples at 48 kHz (4.0107 s).
+// Video segments are 4 s (120 ticks at 30, or 96 at 24), audio segments 192512 samples at 48 kHz (4.0107 s).
+// `sourceFile` names a file in a source whose names do not follow fileName().
 const REPRESENTATIONS = {
     'bbb_30fps_640x360_800k': {
         type: 'video', mimeType: 'video/mp4', codecs: 'avc1.64001e', bandwidth: 1013310,
-        width: 640, height: 360, timescale: 30, segmentTicks: 120, ext: 'm4v'
+        width: 640, height: 360, timescale: 30, segmentTicks: 120, ext: 'm4v', source: 'bbb'
     },
     'bbb_30fps_640x360_1000k': {
         type: 'video', mimeType: 'video/mp4', codecs: 'avc1.64001e', bandwidth: 1254758,
-        width: 640, height: 360, timescale: 30, segmentTicks: 120, ext: 'm4v'
+        width: 640, height: 360, timescale: 30, segmentTicks: 120, ext: 'm4v', source: 'bbb'
     },
     'bbb_30fps_1024x576_2500k': {
         type: 'video', mimeType: 'video/mp4', codecs: 'avc1.64001f', bandwidth: 3134488,
-        width: 1024, height: 576, timescale: 30, segmentTicks: 120, ext: 'm4v'
+        width: 1024, height: 576, timescale: 30, segmentTicks: 120, ext: 'm4v', source: 'bbb'
     },
     'bbb_a64k': {
         type: 'audio', mimeType: 'audio/mp4', codecs: 'mp4a.40.5', bandwidth: 67071,
-        audioSamplingRate: 48000, timescale: 48000, segmentTicks: 192512, ext: 'm4a'
+        audioSamplingRate: 48000, timescale: 48000, segmentTicks: 192512, ext: 'm4a', source: 'bbb'
+    },
+    // Declared at the 1000k representation's bandwidth (1117074 in its own MPD), as a set declares one ladder.
+    'tos_852x480': {
+        type: 'video', mimeType: 'video/mp4', codecs: 'avc1.640028', bandwidth: 1254758,
+        width: 852, height: 480, frameRate: 24, sar: '640:639', timescale: 24, segmentTicks: 96, ext: 'm4v',
+        source: 'tos',
+        sourceFile: (number) => '3/' + (number === 0 ? 'init.mp4' : String(number).padStart(4, '0') + '.m4s')
     }
 };
 
@@ -42,10 +52,16 @@ const VIDEO_LOW = 'bbb_30fps_640x360_800k';
 const VIDEO_HIGH = 'bbb_30fps_640x360_1000k';
 const VIDEO_TOP = 'bbb_30fps_1024x576_2500k';
 const AUDIO = 'bbb_a64k';
+const TOS_VIDEO = 'tos_852x480';
 
 // The reference's length in segments of each representation. Long enough for the buffer to fill and then
-// for several bursts in steady state with the test's 12 s buffer target.
+// for several bursts in steady state with the test's 12 s buffer target. It is also how many of each
+// representation's segments the cache holds: a longer set plays them in a loop.
 const SEGMENTS = 16;
+
+// The long set's length: 25 minutes, past dash.js's long-form threshold (10 minutes by default), from the cached
+// segments played 23 times over and a bit, each pass with its decode times moved on by one pass's length.
+const LONG_SEGMENTS = 375;
 
 // Where a member's segments sit later than the reference's, in seconds, by media type and segment index.
 // A segment moved later leaves a hole before it and overlaps the one after it by as much, which MSE resolves
@@ -55,11 +71,14 @@ const SEGMENTS = 16;
 const HOLE_SECONDS = 0.2;
 const HOLE_INDICES = [3, 6, 9, 12];
 
-function holes(type) {
+// The holes of a member `length` segments long: at HOLE_INDICES in every pass through the cached segments.
+function holes(type, length = SEGMENTS) {
     const shifts = {};
-    HOLE_INDICES.forEach((index) => {
-        shifts[index] = HOLE_SECONDS;
-    });
+    for (let index = 0; index < length; index++) {
+        if (HOLE_INDICES.indexOf(index % SEGMENTS) >= 0) {
+            shifts[index] = HOLE_SECONDS;
+        }
+    }
     return { [type]: shifts };
 }
 
@@ -67,7 +86,9 @@ function holes(type) {
  * Sets of members that share a plan. A set's `representations` are the ones every member's MPD declares and
  * every member's extended manifest defends. Per member, `home` is the representation it plays (the others are
  * there for quality overrides and padding), `plan` names the cycles of each segment (buildStreams), `shifts`
- * the member's own decode times, and `segments` its length.
+ * the member's own decode times, and `segments` its length. A member's own `representations`, where given, are
+ * what its MPD declares instead of the set's: members that are different titles declare only their own. A set's
+ * `planSegments` is its plan's length, SEGMENTS unless given.
  */
 const SETS = {
     // One video representation and audio, two pieces and a padding cycle per segment.
@@ -78,7 +99,11 @@ const SETS = {
             'video-holes': { home: VIDEO_HIGH, plan: 'split-decoy', shifts: holes('video') },
             'audio-holes': { home: VIDEO_HIGH, plan: 'split-decoy', shifts: holes('audio') },
             // Its content ends four segments early and its plan carries the rest as trailing padding.
-            short: { home: VIDEO_HIGH, plan: 'split-decoy', segments: SEGMENTS - 4 }
+            short: { home: VIDEO_HIGH, plan: 'split-decoy', segments: SEGMENTS - 4 },
+            // Its content ends eight segments early: 32 s of trailing padding, more than the buffer target, so
+            // with its playhead at the end of its content the trailing credit is the whole level, within a segment
+            // of the target.
+            shorter: { home: VIDEO_HIGH, plan: 'split-decoy', segments: SEGMENTS - 8 }
         }
     },
     // Two video representations whose segments differ about threefold in size, so a member can play either
@@ -123,6 +148,41 @@ const SETS = {
             reference: { home: VIDEO_LOW, plan: 'select' },
             short: { home: VIDEO_LOW, plan: 'select', segments: SEGMENTS - 4 }
         }
+    },
+    // The abr set without prefetchBursts: a switch resumes at the start of the cycle group its segment is in,
+    // the default resume, rather than a number of bursts back.
+    'abr-default': {
+        representations: [VIDEO_LOW, VIDEO_TOP, AUDIO],
+        members: {
+            reference: { home: VIDEO_LOW, plan: 'split-decoy' },
+            'video-holes': { home: VIDEO_LOW, plan: 'split-decoy', shifts: holes('video') },
+            short: { home: VIDEO_LOW, plan: 'split-decoy', segments: SEGMENTS - 4 }
+        }
+    },
+    // Two titles from two encoders, video only (their audio segments are not one length: 4.0107 s against
+    // 3.968 s), under one plan built from both titles' sizes (the pair plan). Each member's MPD declares its own
+    // title alone, so nothing but the plan is shared: frame rates (30 and 24), GOP structure, init segments, and
+    // where each segment's frames begin are the titles' own.
+    real: {
+        representations: [VIDEO_HIGH, TOS_VIDEO],
+        members: {
+            bbb: { home: VIDEO_HIGH, plan: 'pair', representations: [VIDEO_HIGH] },
+            tos: { home: TOS_VIDEO, plan: 'pair', representations: [TOS_VIDEO] }
+        }
+    },
+    // The base set at 25 minutes, past dash.js's long-form threshold, for a run outside the default one
+    // (streams/dodge-timing-long.json). Its other member has holes in its video and ends four minutes early,
+    // so it trails through the last four.
+    long: {
+        representations: [VIDEO_HIGH, AUDIO],
+        planSegments: LONG_SEGMENTS,
+        members: {
+            reference: { home: VIDEO_HIGH, plan: 'split-decoy' },
+            'short-holes': {
+                home: VIDEO_HIGH, plan: 'split-decoy', segments: LONG_SEGMENTS - 60,
+                shifts: holes('video', LONG_SEGMENTS)
+            }
+        }
     }
 };
 
@@ -134,7 +194,12 @@ const RATES = {
     // A rate that falls once a shorter member has released all its segments and the reference has not, far
     // enough for ABR to switch down (to 3 Mbit/s, the top representation declares 3.1) and not so far that
     // the refetch outlasts the buffer.
-    'late-drop': { latencyMs: 20, steps: [[0, 40e6], [40, 3e6]] }
+    'late-drop': { latencyMs: 20, steps: [[0, 40e6], [40, 3e6]] },
+    // A rate that falls below the video's while a shorter member stands at the end of its content and recovers
+    // later: 300 kbit/s carries a segment of the 1000k representation's pieces in about 22 s and of audio in about
+    // 1.2 s, and none of the pieces takes as long as dash.js's fragment request timeout. The reference's playhead
+    // runs out of video and waits while the member trails.
+    'trailing-wait': { latencyMs: 20, steps: [[0, 100e6], [10, 300e3], [60, 100e6]] }
 };
 
 // ****************************************************************************
@@ -225,7 +290,8 @@ function member(setName, memberName) {
     if (!m) {
         throw new Error('Unknown member ' + setName + '/' + memberName);
     }
-    return Object.assign({ segments: SEGMENTS, shifts: {} }, m, { set, setName, name: memberName });
+    return Object.assign({ segments: set.planSegments || SEGMENTS, shifts: {}, representations: set.representations },
+        m, { set, setName, name: memberName });
 }
 
 // Segment index (0-based, as cycles do it) to the template's $Number$ (startNumber 1); 0 is the init.
@@ -233,13 +299,25 @@ function fileName(representationId, number) {
     return representationId + '/' + representationId + '_' + number + '.' + REPRESENTATIONS[representationId].ext;
 }
 
+// Where file `number` of a representation (0 its init) lies in its source, relative to the source's URL and cache.
+function sourceFile(representationId, number) {
+    const r = REPRESENTATIONS[representationId];
+    return r.sourceFile ? r.sourceFile(number) : fileName(representationId, number);
+}
+
+// The cached file that a set's segment `number` plays: a set longer than the cache plays it in a loop.
+function sourceNumber(number) {
+    return number === 0 ? 0 : (number - 1) % SEGMENTS + 1;
+}
+
+// Every file the sets play, as { source, file }.
 function sourceFiles() {
     const files = [];
     const all = new Set();
     Object.keys(SETS).forEach((name) => SETS[name].representations.forEach((id) => all.add(id)));
     all.forEach((id) => {
         for (let number = 0; number <= SEGMENTS; number++) {
-            files.push(fileName(id, number));
+            files.push({ source: REPRESENTATIONS[id].source, file: sourceFile(id, number) });
         }
     });
     return files;
@@ -255,11 +333,14 @@ function memberBytes(m, representationId, number, sourceBytes) {
     }
     const representation = REPRESENTATIONS[representationId];
     const seconds = (m.shifts[representation.type] || {})[number - 1] || 0;
-    return shiftDecodeTime(sourceBytes, Math.round(seconds * representation.timescale));
+    const pass = Math.floor((number - 1) / SEGMENTS);
+    return shiftDecodeTime(sourceBytes,
+        pass * SEGMENTS * representation.segmentTicks + Math.round(seconds * representation.timescale));
 }
 
 function _duration(m) {
-    return m.segments * REPRESENTATIONS[VIDEO_HIGH].segmentTicks / REPRESENTATIONS[VIDEO_HIGH].timescale;
+    const video = REPRESENTATIONS[m.representations.find((id) => REPRESENTATIONS[id].type === 'video')];
+    return m.segments * video.segmentTicks / video.timescale;
 }
 
 function _adaptationSet(type, ids) {
@@ -271,7 +352,8 @@ function _adaptationSet(type, ids) {
         const r = REPRESENTATIONS[id];
         if (type === 'video') {
             return '   <Representation id="' + id + '" codecs="' + r.codecs + '" bandwidth="' + r.bandwidth +
-                '" width="' + r.width + '" height="' + r.height + '" frameRate="30" sar="1:1"/>';
+                '" width="' + r.width + '" height="' + r.height + '" frameRate="' + (r.frameRate || 30) +
+                '" sar="' + (r.sar || '1:1') + '"/>';
         }
         return '   <Representation id="' + id + '" codecs="' + r.codecs + '" bandwidth="' + r.bandwidth +
             '" audioSamplingRate="' + r.audioSamplingRate + '">\n' +
@@ -284,14 +366,13 @@ function _adaptationSet(type, ids) {
 }
 
 function buildMpd(m, baseUrl) {
-    const ids = m.set.representations;
-    const video = ids.filter((id) => REPRESENTATIONS[id].type === 'video');
-    const audio = ids.filter((id) => REPRESENTATIONS[id].type === 'audio');
+    const ids = m.representations;
+    const sets = ['video', 'audio'].map((type) => ids.filter((id) => REPRESENTATIONS[id].type === type))
+        .map((typeIds, k) => typeIds.length ? _adaptationSet(k === 0 ? 'video' : 'audio', typeIds) + '\n' : '');
     return '<?xml version="1.0" encoding="utf-8"?>\n' +
         '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT' + _duration(m) +
         'S" minBufferTime="PT2S" profiles="urn:mpeg:dash:profile:isoff-live:2011">\n' +
-        ' <BaseURL>' + baseUrl + '</BaseURL>\n <Period>\n' +
-        _adaptationSet('video', video) + '\n' + _adaptationSet('audio', audio) + '\n </Period>\n</MPD>\n';
+        ' <BaseURL>' + baseUrl + '</BaseURL>\n <Period>\n' + sets.join('') + ' </Period>\n</MPD>\n';
 }
 
 function _range(start, endExclusive) {
@@ -332,30 +413,73 @@ function _decoyIndex(sizes, segments, length) {
  *   segment (through a quality override in the top one's plan) and a padding cycle the top one's size carrying the
  *   buffer directive, as override-then-decoy and low-then-high. Past a shorter member's end, the same lengths as
  *   trailing padding, each against the home representation.
+ *
+ * - pair: for the set's two titles, per segment, the smaller of their two segments and then the difference. The
+ *   title with the larger segment fetches it in those two pieces, the other its whole segment and a padding cycle
+ *   the difference long, and the buffer directive is on the second. The two inits likewise: the difference, then
+ *   the smaller.
+ *
+ * `sizes[id]` holds the cached segments' sizes; a set longer than the cache plays them in a loop.
  */
 function buildStreams(m, sizes, initSizes) {
-    const reference = SEGMENTS;
-    return m.set.representations.map((id) => {
+    const reference = m.set.planSegments || SEGMENTS;
+    const size = (id, i) => sizes[id][i % SEGMENTS];
+    // A representation's segment sizes over the member's own length, which padding cycles are taken from.
+    const own = (id) => Array.from({ length: m.segments }, (_, i) => size(id, i));
+    return m.representations.map((id) => {
         const r = REPRESENTATIONS[id];
         const stream = { label: id, init: [], data: [] };
         if (m.set.prefetchBursts !== undefined) {
             stream.prefetchBursts = m.set.prefetchBursts;
         }
-        // Every init segment of the media type, in the set's order whichever is home, so members that play
-        // different representations fetch the same sizes in the same order; another representation's init is
-        // cached for the quality overrides and padding cycles that use it.
-        m.set.representations.filter((other) => REPRESENTATIONS[other].type === r.type).forEach((other) => {
-            const cycle = { range: _range(0, initSizes[other]), buffer: true };
-            if (other !== id) {
-                cycle.quality = other;
+        const other = m.plan === 'pair' ? m.set.representations.find((x) => x !== id) : null;
+        if (other) {
+            // The difference first, then the smaller init: whole for the title whose init is the smaller, after
+            // a padding cycle of its own init the difference long; in two pieces for the other.
+            const difference = Math.abs(initSizes[id] - initSizes[other]);
+            const smaller = Math.min(initSizes[id], initSizes[other]);
+            if (initSizes[id] <= initSizes[other]) {
+                if (difference > 0) {
+                    stream.init.push({ range: _range(0, difference), padding: true });
+                }
+                stream.init.push({ range: _range(0, smaller), buffer: true });
+            } else {
+                stream.init.push({ range: _range(0, difference) });
+                stream.init.push({ range: _range(difference, initSizes[id]), buffer: true });
             }
-            stream.init.push(cycle);
-        });
+        } else {
+            // Every init segment of the media type, in the set's order whichever is home, so members that play
+            // different representations fetch the same sizes in the same order; another representation's init is
+            // cached for the quality overrides and padding cycles that use it.
+            m.representations.filter((x) => REPRESENTATIONS[x].type === r.type).forEach((x) => {
+                const cycle = { range: _range(0, initSizes[x]), buffer: true };
+                if (x !== id) {
+                    cycle.quality = x;
+                }
+                stream.init.push(cycle);
+            });
+        }
 
         const plan = r.type === 'audio' ? 'split-decoy' : m.plan;
         for (let i = 0; i < reference; i++) {
-            if (plan === 'split-decoy') {
-                const s = sizes[id][i];
+            if (plan === 'pair') {
+                const mine = size(id, i);
+                const smaller = Math.min(mine, size(other, i));
+                const difference = Math.abs(mine - size(other, i));
+                if (difference === 0) {
+                    stream.data.push({ index: i, range: _range(0, mine), buffer: true });
+                } else if (mine === smaller) {
+                    stream.data.push({ index: i, range: _range(0, mine) });
+                    stream.data.push({
+                        index: _decoyIndex(own(id), m.segments, difference),
+                        range: _range(0, difference), padding: true, buffer: true
+                    });
+                } else {
+                    stream.data.push({ index: i, range: _range(0, smaller) });
+                    stream.data.push({ index: i, range: _range(smaller, mine), buffer: true });
+                }
+            } else if (plan === 'split-decoy') {
+                const s = size(id, i);
                 const half = Math.floor(s / 2);
                 const third = Math.floor(s / 3);
                 if (i < m.segments) {
@@ -366,7 +490,7 @@ function buildStreams(m, sizes, initSizes) {
                     const lengths = [half, third, s - half];
                     lengths.forEach((length, k) => {
                         const cycle = {
-                            index: _decoyIndex(sizes[id], m.segments, length),
+                            index: _decoyIndex(own(id), m.segments, length),
                             range: _range(0, length),
                             padding: true
                         };
@@ -377,8 +501,8 @@ function buildStreams(m, sizes, initSizes) {
                     });
                 }
             } else if (plan === 'low-then-high') {
-                const low = sizes[VIDEO_LOW][i];
-                const high = sizes[VIDEO_TOP][i];
+                const low = size(VIDEO_LOW, i);
+                const high = size(VIDEO_TOP, i);
                 if (id === VIDEO_LOW) {
                     stream.data.push({ index: i, range: _range(0, low) });
                     stream.data.push({
@@ -389,8 +513,8 @@ function buildStreams(m, sizes, initSizes) {
                     stream.data.push({ index: i, range: _range(0, high), buffer: true });
                 }
             } else if (plan === 'override-then-decoy') {
-                const low = sizes[VIDEO_LOW][i];
-                const high = sizes[VIDEO_TOP][i];
+                const low = size(VIDEO_LOW, i);
+                const high = size(VIDEO_TOP, i);
                 if (id === VIDEO_LOW) {
                     stream.data.push({ index: i, range: _range(0, low) });
                     stream.data.push({
@@ -401,16 +525,16 @@ function buildStreams(m, sizes, initSizes) {
                     stream.data.push({ index: i, range: _range(0, high), padding: true, buffer: true });
                 }
             } else if (plan === 'select') {
-                const own = sizes[id][i];
-                const half = Math.floor(own / 2);
+                const mine = size(id, i);
+                const half = Math.floor(mine / 2);
                 // [representation, start, end, padding] per piece; the last carries the buffer directive.
                 const pieces = i % 2 === 0
-                    ? [[id, 0, half, false], [id, 0, Math.floor(own / 3), true], [id, half, own, false]]
-                    : [[VIDEO_LOW, 0, sizes[VIDEO_LOW][i], false], [id, 0, own, true]];
+                    ? [[id, 0, half, false], [id, 0, Math.floor(mine / 3), true], [id, half, mine, false]]
+                    : [[VIDEO_LOW, 0, size(VIDEO_LOW, i), false], [id, 0, mine, true]];
                 pieces.forEach(([rep, start, end, isDecoy], k) => {
                     const cycle = i < m.segments
                         ? { index: i, range: _range(start, end) }
-                        : { index: _decoyIndex(sizes[rep], m.segments, end - start), range: _range(0, end - start) };
+                        : { index: _decoyIndex(own(rep), m.segments, end - start), range: _range(0, end - start) };
                     if (isDecoy || i >= m.segments) {
                         cycle.padding = true;
                     }
@@ -438,17 +562,21 @@ function buildExtendedManifest(m, baseUrl, sizes, initSizes) {
 }
 
 module.exports = {
-    SOURCE,
+    SOURCES,
     REPRESENTATIONS,
     SETS,
     RATES,
     SEGMENTS,
+    LONG_SEGMENTS,
     VIDEO_LOW,
     VIDEO_HIGH,
     VIDEO_TOP,
     AUDIO,
+    TOS_VIDEO,
     member,
     fileName,
+    sourceFile,
+    sourceNumber,
     sourceFiles,
     memberBytes,
     shiftDecodeTime,

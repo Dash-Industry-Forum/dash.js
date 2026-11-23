@@ -21,6 +21,10 @@ module.exports = async function (config) {
     const testvectors = streamsConfiguration.testvectors
     // A stream file can ask for the local, rate-controlled origin the defense-timing test plays from.
     const dodgeTimingOrigin = streamsConfiguration.dodgeTimingOrigin || null
+    // And for a local copy of the Dodge tests' media, downloaded on first use (test/functional/lib/dodge-media.cjs).
+    const dodgeMediaCache = streamsConfiguration.dodgeMediaCache || null
+    // A session that plays for longer than the default sends the browser's results only at its end.
+    const browserNoActivityTimeout = streamsConfiguration.browserNoActivityTimeout || 120000
 
     if (testConfiguration && testConfiguration.type && testConfiguration.type === 'lambdatest') {
         testConfiguration = _adjustConfigurationForLambdatest(testConfiguration)
@@ -45,11 +49,15 @@ module.exports = async function (config) {
             '@*/karma-*', // default scoped plugins
             require('./launchers/karma-webos-launcher.cjs'),
             require('./launchers/karma-tizen-launcher.cjs')
-        ].concat(dodgeTimingOrigin ? [require('../lib/dodge-timing/origin.cjs')] : []),
+        ].concat(dodgeTimingOrigin ? [require('../lib/dodge-timing/origin.cjs')] : [])
+            .concat(dodgeMediaCache ? [require('../lib/dodge-media.cjs')] : []),
 
-        beforeMiddleware: dodgeTimingOrigin ? ['dodge-timing-origin'] : [],
+        beforeMiddleware: (dodgeTimingOrigin ? ['dodge-timing-origin'] : [])
+            .concat(dodgeMediaCache ? ['dodge-media-cache'] : []),
 
         dodgeTimingOrigin,
+
+        dodgeMediaCache,
 
         // list of files / patterns to load in the browser
         // https://github.com/webpack-contrib/karma-webpack#alternative-usage
@@ -135,7 +143,7 @@ module.exports = async function (config) {
         autoWatch: false,
 
         captureTimeout: 600000,
-        browserNoActivityTimeout: 120000,
+        browserNoActivityTimeout,
         browserDisconnectTimeout: 120000,
         browserDisconnectTolerance: 2,
 

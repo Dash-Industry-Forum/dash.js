@@ -950,11 +950,30 @@ function StreamController() {
     function _startPlaybackEndedTimerInterval() {
         if (!playbackEndedTimerInterval) {
             playbackEndedTimerInterval = setInterval(function () {
-                if (!isStreamSwitchingInProgress && playbackController.getTimeToStreamEnd() <= 0 && !playbackController.isSeeking()) {
+                if (instance._isPlaybackEndReached()) {
                     eventBus.trigger(Events.PLAYBACK_ENDED, { 'isLast': getActiveStreamInfo().isLast });
                 }
             }, PLAYBACK_ENDED_TIMER_INTERVAL);
         }
+    }
+
+    /**
+     * Whether the playhead has reached the active stream's end, with no stream switching and no seek under way.
+     * Exposed in the instance object for the unit tests.
+     *
+     * Dodge: not while a defended stream is in its trailing phase. A shorter member of an anonymity set reaches its
+     * own content end while its trailing padding still goes out, and a browser can let its playhead pass the period's
+     * end there (Firefox does). Ended then, the player stops with padding left, and the traffic shows the member's
+     * own length.
+     * @return {boolean}
+     */
+    function _isPlaybackEndReached() {
+        const dodgeHandler = context._dodgeHandler;
+        if (dodgeHandler && dodgeHandler.isDodgeTrailing && dodgeHandler.isDodgeTrailing()) {
+            return false;
+        }
+        return !isStreamSwitchingInProgress && playbackController.getTimeToStreamEnd() <= 0 &&
+            !playbackController.isSeeking();
     }
 
     /**
@@ -1745,6 +1764,7 @@ function StreamController() {
     }
 
     instance = {
+        _isPlaybackEndReached,
         addDVRMetric,
         getActiveStream,
         getActiveStreamInfo,

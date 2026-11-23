@@ -92,6 +92,24 @@ describe('VideoModel', () => {
 
                 videoModel.setStallState('video', false);
             });
+
+            // Dodge turns synthetic stall events on for defended playback (PLAY-3). A stall's end waits for the
+            // element's ready state; a player destroyed meanwhile detaches the element, whose event can still come.
+            it('Dodge: a stall end still waiting for the ready state does nothing once the element is detached', () => {
+                videoElementMock.playbackRate = 1;
+                videoElementMock.readyState = Constants.VIDEO_ELEMENT_READY_STATES.HAVE_FUTURE_DATA;
+                videoModel.setStallState('video', true);
+                videoElementMock.readyState = Constants.VIDEO_ELEMENT_READY_STATES.HAVE_CURRENT_DATA;
+                videoModel.setStallState('video', false);
+
+                videoModel.setElement(null);
+                videoElementMock.readyState = Constants.VIDEO_ELEMENT_READY_STATES.HAVE_FUTURE_DATA;
+                const canplay = document.createEvent('Event');
+                canplay.initEvent('canplay', true, false);
+
+                expect(() => videoElementMock.dispatchEvent(canplay)).not.to.throw();
+                expect(videoElementMock.playbackRate).to.equal(0);
+            });
         });
     });
 });

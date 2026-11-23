@@ -70,28 +70,30 @@ describe('Dodge playhead clock', function () {
         expect(clock.getTime(103)).to.be.closeTo(4, 1e-9);
     });
 
-    // What a player whose media never ran out would have played: the trailing phase drains by it
-    // (END-8), so a shorter member's level falls as a longer member's does, and not while paused.
-    it('its run time goes on past the buffer ends, at the playback rate, and not while paused', function () {
+    // How long it has stood where the buffer ends while it ran: the trailing phase drains by it (END-8), so
+    // a shorter member's level falls as a longer member's does while its playhead plays on, and not while paused.
+    it('counts the time it stands where the buffer ends, at the playback rate, and not while paused', function () {
         clock.play(100, 0);
         clock.setEnd('video', 1);
-        expect(clock.getRunTime(102)).to.be.closeTo(2, 1e-9);
+        expect(clock.getStandstillTime(102)).to.be.closeTo(1, 1e-9);
         expect(clock.getTime(102)).to.be.closeTo(1, 1e-9);
         clock.setRate(102, 2);
-        expect(clock.getRunTime(103)).to.be.closeTo(4, 1e-9);
+        expect(clock.getStandstillTime(103)).to.be.closeTo(3, 1e-9);
         clock.pause(103);
-        expect(clock.getRunTime(110)).to.be.closeTo(4, 1e-9);
+        expect(clock.getStandstillTime(110)).to.be.closeTo(3, 1e-9);
         clock.play(110, 1);
-        expect(clock.getRunTime(111)).to.be.closeTo(6, 1e-9);
+        expect(clock.getStandstillTime(111)).to.be.closeTo(5, 1e-9);
     });
 
-    it('has run no time before playback starts, nor while forgotten', function () {
-        expect(clock.getRunTime(100)).to.equal(0);
+    it('has stood still for no time before playback starts, nor while forgotten', function () {
+        expect(clock.getStandstillTime(100)).to.equal(0);
         clock.play(100, 0);
+        clock.setEnd('video', 0);
         clock.forget();
-        expect(clock.getRunTime(105)).to.be.closeTo(0, 1e-9);
+        expect(clock.getStandstillTime(105)).to.be.closeTo(0, 1e-9);
         clock.play(105, 60);
-        expect(clock.getRunTime(106)).to.be.closeTo(1, 1e-9);
+        clock.setEnd('video', 60);
+        expect(clock.getStandstillTime(106)).to.be.closeTo(1, 1e-9);
     });
 
     it('forgets everything on a new source, and starts again where playback resumes', function () {
@@ -138,11 +140,47 @@ describe('Dodge playhead clock', function () {
         expect(clock.getTime(106)).to.be.closeTo(61, 1e-9);
     });
 
-    it('keeps counting run time through a seek of the viewer\'s', function () {
+    // Every member waits at a seek's target for the release of its segment, and a seek is a jump, not playback:
+    // neither is time standing where the buffer ends (END-8).
+    it('counts neither a seek of the viewer\'s nor the wait at its target as standing still', function () {
         clock.play(100, 0);
         clock.setEnd('video', 20);
         clock.seek(101, 60);
-        expect(clock.getRunTime(103)).to.be.closeTo(3, 1e-9);
+        expect(clock.getStandstillTime(103)).to.be.closeTo(0, 1e-9);
+        clock.setEnd('video', 62);
+        expect(clock.getStandstillTime(105)).to.be.closeTo(0, 1e-9);
+        expect(clock.getStandstillTime(106)).to.be.closeTo(1, 1e-9);
+    });
+
+    it('counts a seek of the viewer\'s back within the buffer as no standstill, and stands again where the buffer ends', function () {
+        clock.play(100, 0);
+        clock.setEnd('video', 20);
+        expect(clock.getStandstillTime(125)).to.be.closeTo(5, 1e-9);
+        clock.seek(125, 10);
+        clock.setEnd('video', 20);
+        expect(clock.getStandstillTime(135)).to.be.closeTo(5, 1e-9);
+        expect(clock.getStandstillTime(137)).to.be.closeTo(7, 1e-9);
+    });
+
+    // The trailing phase gives back what a shorter member drained before a seek of the viewer's (END-8): it reads
+    // how many seeks the clock has taken, and the standstill at the last.
+    it('counts the seeks of the viewer\'s it takes, and keeps the standstill at the last', function () {
+        expect(clock.getSeekCount()).to.equal(0);
+        clock.play(100, 0);
+        clock.setEnd('video', 20);
+        clock.seek(125, 10);
+        expect(clock.getSeekCount()).to.equal(1);
+        expect(clock.getStandstillTimeAtLastSeek()).to.be.closeTo(5, 1e-9);
+        clock.setEnd('video', 20);
+        expect(clock.getStandstillTime(137)).to.be.closeTo(7, 1e-9);
+        clock.seek(137, 15);
+        expect(clock.getSeekCount()).to.equal(2);
+        expect(clock.getStandstillTimeAtLastSeek()).to.be.closeTo(7, 1e-9);
+    });
+
+    it('does not count a seek made before playback has started', function () {
+        clock.seek(100, 30);
+        expect(clock.getSeekCount()).to.equal(0);
     });
 
     // Until the element plays again, the decoder has read nothing where the clock stands (PACE-11, SW-7).

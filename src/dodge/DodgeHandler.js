@@ -556,9 +556,10 @@ function DodgeHandler(config) {
                 }
                 const representations = _asArray(adaptations[a][DashConstants.REPRESENTATION]);
                 for (let r = 0; r < representations.length; r++) {
-                    _titleShapedFindings(manifest, periods[p], adaptations[a], representations[r]).forEach((finding) => {
-                        findings.push((representations[r].id || '(no id)') + ': ' + finding);
-                    });
+                    _titleShapedFindings(manifest, periods[p], adaptations[a], representations[r])
+                        .forEach((finding) => {
+                            findings.push((representations[r].id || '(no id)') + ': ' + finding);
+                        });
                 }
             }
         }
@@ -1151,9 +1152,9 @@ function DodgeHandler(config) {
             const adaptations = periods[p][DashConstants.ADAPTATION_SET] || [];
             for (let a = 0; a < adaptations.length; a++) {
                 const hosts = [adaptations[a]].concat(adaptations[a][DashConstants.REPRESENTATION] || []);
-                const downloads = hosts.some(host =>
-                    _asArray(host[DashConstants.SUPPLEMENTAL_PROPERTY]).concat(_asArray(host[DashConstants.ESSENTIAL_PROPERTY]))
-                        .some(prop => prop.schemeIdUri === Constants.FONT_DOWNLOAD_DVB_SCHEME));
+                const downloads = hosts.some(host => _asArray(host[DashConstants.SUPPLEMENTAL_PROPERTY])
+                    .concat(_asArray(host[DashConstants.ESSENTIAL_PROPERTY]))
+                    .some(prop => prop.schemeIdUri === Constants.FONT_DOWNLOAD_DVB_SCHEME));
                 if (downloads) {
                     found.push('period ' + p + ' adaptation ' + a);
                 }
@@ -1445,7 +1446,7 @@ function DodgeHandler(config) {
         // Price the switch from what it would resume for. In a resume's refetch, the cursor stands
         // behind the floor that resume was made for, and a switch there resumes for that floor
         // (DashHandler.getSwitchFloor), whose refetch can be longer than the cursor's.
-        const sp = _getStreamProcessor(mediaType);
+        const sp = _getStreamProcessor(mediaType, streamId);
         const dashHandler = sp && sp.getDashHandler ? sp.getDashHandler() : null;
         const switchFloor = dashHandler && dashHandler.getSwitchFloor ? dashHandler.getSwitchFloor() : -Infinity;
         const floorReleasePosition = switchFloor > getReleasedFloor(fromStream, position)
@@ -1710,14 +1711,22 @@ function DodgeHandler(config) {
     // SCHEDULING AND DODGE EVENTS
     // ************************************************************************
 
-    function _getStreamProcessor(mediaType) {
-        if (!streamController) {
+    /**
+     * A media type's stream processor in the stream `streamId`, or in the active stream when no stream is named or
+     * the stream controller does not know it. dash.js loads a multi-period presentation's next period while the one
+     * before it plays, so a response, and the switch its ABR check asks about, can belong to a stream that is not
+     * the active one.
+     * @param {string} mediaType
+     * @param {string} [streamId]
+     * @returns {Object|null}
+     */
+    function _getStreamProcessor(mediaType, streamId) {
+        if (!streamController || !mediaType) {
             return null;
         }
-        if (!mediaType) {
-            return null;
-        }
-        return streamController.getActiveStreamProcessors().find(sp => sp.getType() === mediaType) || null;
+        const stream = streamId && streamController.getStreamById ? streamController.getStreamById(streamId) : null;
+        const processors = stream ? stream.getStreamProcessors() : streamController.getActiveStreamProcessors();
+        return processors.find(sp => sp.getType() === mediaType) || null;
     }
 
     /**
@@ -1748,9 +1757,10 @@ function DodgeHandler(config) {
      *
      * @param {string} mediaType - Media type the SourceBuffer belongs to.
      * @param {string} representationId - Representation it is initialized for.
+     * @param {string} [streamId] - Stream the SourceBuffer belongs to; the active one if not given.
      */
-    function setLastInitializedRepresentation(mediaType, representationId) {
-        const sp = _getStreamProcessor(mediaType);
+    function setLastInitializedRepresentation(mediaType, representationId, streamId) {
+        const sp = _getStreamProcessor(mediaType, streamId);
         if (sp) {
             const sc = sp.getScheduleController();
             if (sc) {
@@ -1760,10 +1770,10 @@ function DodgeHandler(config) {
     }
 
     /**
-     * Re-arm the schedule timer for a media type.
+     * Re-arm the schedule timer for a media type of the stream a response belongs to.
      */
-    function _schedule(checkQuality, mediaType) {
-        const sp = _getStreamProcessor(mediaType);
+    function _schedule(checkQuality, mediaType, streamId) {
+        const sp = _getStreamProcessor(mediaType, streamId);
         if (sp) {
             const sc = sp.getScheduleController();
             if (sc) {
@@ -1856,18 +1866,18 @@ function DodgeHandler(config) {
     // a piece unless it carried a buffer flag, as for padding.
     function _onPartialSegment(e) {
         if (!e.suppress) {
-            _schedule(e.bufferFlag || false, e.mediaType);
+            _schedule(e.bufferFlag || false, e.mediaType, e.streamId);
         }
     }
 
     // Padding loaded: schedule and update mock buffers
     function _onPaddingLoaded(e) {
         if (!e.suppress) {
-            _schedule(e.bufferFlag || false, e.mediaType);
+            _schedule(e.bufferFlag || false, e.mediaType, e.streamId);
         }
 
         // Route to buffer controllers for mock buffer management
-        const sp = _getStreamProcessor(e.mediaType);
+        const sp = _getStreamProcessor(e.mediaType, e.streamId);
         if (sp) {
             const bc = sp.getBufferController();
             if (bc && bc.onPaddingLoaded) {
@@ -2199,7 +2209,7 @@ function DodgeHandler(config) {
             // be replayed on the wire (SW-6). The append records it again.
             if (event.event === events.INIT_FRAGMENT_LOADED && event.chunk && event.chunk.representation &&
                     !event.chunk.homeRepresentationId) {
-                setLastInitializedRepresentation(request.mediaType, event.chunk.representation.id);
+                setLastInitializedRepresentation(request.mediaType, event.chunk.representation.id, strInfo.id);
             }
 
             eventBus.trigger(event.event,
@@ -2220,7 +2230,7 @@ function DodgeHandler(config) {
             // re-arm it (StreamProcessor._onBytesAppended). An alternate
             // representation's init segment is cached and never appended
             // at all.
-            _schedule(enableQualityCheck, request.mediaType);
+            _schedule(enableQualityCheck, request.mediaType, strInfo.id);
         } else {
             eventBus.trigger(primaryEvent.event,
                 {

@@ -16,7 +16,7 @@ import {
 const TESTCASE = Constants.TESTCASES.DODGE.PLAYER_SOURCE_SWITCH;
 
 // A plain MPD, so the second source carries no extended manifest at all.
-const PLAIN_MPD = 'https://dash.akamaized.net/dash264/TestCases/1a/sony/SNE_DASH_SD_CASE1A_REVISED.mpd';
+const PLAIN_MPD = '/dodge-media/dash.akamaized.net/dash264/TestCases/1a/sony/SNE_DASH_SD_CASE1A_REVISED.mpd';
 
 Utils.getTestvectorsForTestcase(TESTCASE).forEach((item) => {
     const mpd = item.url;

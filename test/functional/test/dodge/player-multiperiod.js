@@ -51,9 +51,11 @@ Utils.getTestvectorsForTestcase(TESTCASE).forEach((item) => {
             await checkDodgeActive(playerAdapter);
         })
 
+        // dash.js reports a switch into the first period when playback starts, so a transition
+        // into the second is the second switch.
         it(`Period transition occurs`, async () => {
             const transitions = await periodTransitionPromise;
-            expect(transitions).to.be.at.least(1, 'Expected at least one period transition');
+            expect(transitions).to.be.at.least(2, 'Expected a period switch into the second period');
         })
 
         it(`Segments are fetched from both periods`, async () => {

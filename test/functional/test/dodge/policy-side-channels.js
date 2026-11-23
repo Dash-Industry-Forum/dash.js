@@ -9,6 +9,8 @@ import {
 
 const TESTCASE = Constants.TESTCASES.DODGE.POLICY_SIDE_CHANNELS;
 
+// What strict mode 'max' reports about the player's own settings, and leaves as they are, needs no playback; the unit
+// suite covers it (POL-9). A side channel in the MPD does: a DRM-protected source has to play under its warning.
 Utils.getTestvectorsForTestcase(TESTCASE).forEach((item) => {
     const mpd = item.url;
 
@@ -16,14 +18,10 @@ Utils.getTestvectorsForTestcase(TESTCASE).forEach((item) => {
         let playerAdapter;
 
         before(async () => {
-            const isMax = item.name.includes('max mode');
-            const isNonStrict = item.name.includes('non-strict');
-            const settings = isMax ? { dodge: { strictMode: 'max' } }
-                : (isNonStrict ? { dodge: { strictMode: false } } : {});
-            playerAdapter = initializeDashJsAdapter(item, mpd, settings);
+            playerAdapter = initializeDashJsAdapter(item, mpd, {});
 
             // Wait for player to initialize and Dodge module to run registerExtensions
-            await playForDuration(item.name.includes('DRM') ? 8000 : 5000);
+            await playForDuration(8000);
         })
 
         after(() => {
@@ -32,55 +30,9 @@ Utils.getTestvectorsForTestcase(TESTCASE).forEach((item) => {
             }
         })
 
-        if (item.name.includes('max mode')) {
-            it('background sync after segment download error should remain enabled (max mode warns only)', () => {
-                const settings = playerAdapter.getSettings();
-                expect(settings.streaming.utcSynchronization.enableBackgroundSyncAfterSegmentDownloadError).to.be.true;
-            })
-
-            it('content steering should remain enabled (max mode warns only)', () => {
-                const settings = playerAdapter.getSettings();
-                expect(settings.streaming.applyContentSteering).to.be.true;
-            })
-
-            it('media segment retry attempts should be at default (3)', () => {
-                const settings = playerAdapter.getSettings();
-                expect(settings.streaming.retryAttempts.MediaSegment).to.equal(3);
-            })
-
-            it('init segment retry attempts should be at default (3)', () => {
-                const settings = playerAdapter.getSettings();
-                expect(settings.streaming.retryAttempts.InitializationSegment).to.equal(3);
-            })
-        }
-
-        if (item.name.includes('non-strict')) {
-            it('media segment retry attempts should be at default (3)', () => {
-                const settings = playerAdapter.getSettings();
-                expect(settings.streaming.retryAttempts.MediaSegment).to.equal(3);
-            })
-
-            it('init segment retry attempts should be at default (3)', () => {
-                const settings = playerAdapter.getSettings();
-                expect(settings.streaming.retryAttempts.InitializationSegment).to.equal(3);
-            })
-
-            it('background sync should remain enabled', () => {
-                const settings = playerAdapter.getSettings();
-                expect(settings.streaming.utcSynchronization.enableBackgroundSyncAfterSegmentDownloadError).to.be.true;
-            })
-
-            it('content steering should remain enabled', () => {
-                const settings = playerAdapter.getSettings();
-                expect(settings.streaming.applyContentSteering).to.be.true;
-            })
-        }
-
-        if (item.name.includes('DRM')) {
-            it('Dodge defense should be active (DRM allowed with warning)', () => {
-                const isActive = playerAdapter.isDodgeActive();
-                expect(isActive).to.be.true;
-            })
-        }
+        it('Dodge defense should be active (DRM allowed with warning)', () => {
+            const isActive = playerAdapter.isDodgeActive();
+            expect(isActive).to.be.true;
+        })
     })
 })

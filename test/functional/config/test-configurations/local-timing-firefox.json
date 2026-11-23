@@ -1,0 +1,24 @@
+{
+  "browsers": [
+    "firefox_timing"
+  ],
+  "hostname": "localhost",
+  "port": 9876,
+  "protocol": "http",
+  "concurrency": 1,
+  "customLaunchers": {
+    "firefox_timing": {
+      "base": "FirefoxHeadless",
+      "prefs": {
+        "media.autoplay.default": 0,
+        "media.autoplay.blocking_policy": 0,
+        "privacy.reduceTimerPrecision": false,
+        "dom.timeout.enable_budget_timer_throttling": false,
+        "dom.min_background_timeout_value": 4
+      }
+    }
+  },
+  "reporters": [
+    "mocha"
+  ]
+}

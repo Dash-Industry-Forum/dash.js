@@ -215,6 +215,26 @@ describe('StreamController', function () {
             });
         });
 
+        // Dodge: a shorter member of an anonymity set reaches its own content end while its trailing padding still
+        // goes out, and a browser can let its playhead pass the period's end there (Firefox does). Ended then, the
+        // player would stop with padding left, and the traffic would show the member's own length.
+        describe('Dodge: the end of playback while a defended stream trails', function () {
+            afterEach(function () {
+                delete context._dodgeHandler;
+            });
+
+            it('the end is reached once the playhead is at the period end', function () {
+                expect(streamController._isPlaybackEndReached()).to.be.true; // jshint ignore:line
+            });
+
+            it('not while a defended stream is in its trailing phase', function () {
+                context._dodgeHandler = { isDodgeTrailing: () => true };
+                expect(streamController._isPlaybackEndReached()).to.be.false; // jshint ignore:line
+                context._dodgeHandler = { isDodgeTrailing: () => false };
+                expect(streamController._isPlaybackEndReached()).to.be.true; // jshint ignore:line
+            });
+        });
+
         describe('start time', function () {
 
             let expectedStartTime;

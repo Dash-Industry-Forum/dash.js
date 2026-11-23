@@ -2752,13 +2752,13 @@ describe('DodgeDashHandlerOverride', function () {
         // its switched group. A switch in that padding must resume both alike, overrides
         // included, whatever the prefetching.
         it('two members of a set with quality overrides send the same requests after a switch in one member\'s trailing padding', function () {
-            const LONG_SELECT = [
+            const LONG_OVERRIDES = [
                 { index: 0 }, { index: 0, buffer: true },
                 { index: 1, quality: 'rep_low' }, { index: 0, padding: true, buffer: [1] },
                 { index: 2 }, { index: 2, buffer: true },
                 { index: 3, quality: 'rep_low' }, { index: 2, padding: true, buffer: true }
             ];
-            const SHORT_SELECT = [
+            const SHORT_OVERRIDES = [
                 { index: 0 }, { index: 0, buffer: true },
                 { index: 1, quality: 'rep_low' }, { index: 0, padding: true, buffer: [1] },
                 { index: 1, padding: true }, { index: 1, padding: true, buffer: true },
@@ -2767,7 +2767,7 @@ describe('DodgeDashHandlerOverride', function () {
             for (const prefetchBursts of [undefined, 1, 2]) {
                 for (const n of [4, 5, 6, 7]) {
                     const sent = [];
-                    for (const member of [LONG_SELECT, SHORT_SELECT]) {
+                    for (const member of [LONG_OVERRIDES, SHORT_OVERRIDES]) {
                         defenseController.reset();
                         defenseController.addExtendedManifest({
                             start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },

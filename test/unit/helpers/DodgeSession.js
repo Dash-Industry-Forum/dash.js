@@ -517,7 +517,8 @@ class SimulatedPlayhead {
  * @param {Object} [spec.settings] - Merged into the player's settings.
  * @param {number} [spec.bufferTarget=8] - The scheduler's buffer target, in seconds.
  * @param {number} [spec.latencyMs=20] - Time to the first response byte.
- * @param {number} [spec.bitsPerSecond=100e6] - The rate a response arrives at.
+ * @param {number|function(number): number} [spec.bitsPerSecond=100e6] - The rate a response arrives at, or a function
+ *        of the time its request goes out (`Date.now()`) giving it.
  * @param {function(number): number} [spec.appendLatencyMs] - SourceBuffer time per append, from its bytes.
  * @param {number} [spec.seekCostMs=140] - How long the playhead stands after a seek across a hole.
  * @param {number} [spec.timeUpdateMs=250] - Interval of the element's timeupdate.
@@ -585,7 +586,8 @@ export function createSession(spec) {
         seek: () => {}
     };
     const mediaPlayerModel = {
-        getScheduleTimeout: () => 500,
+        // MediaPlayerModel's, without low-latency mode.
+        getScheduleTimeout: () => settings.get().streaming.scheduling.defaultTimeout,
         getBufferTimeDefaultUnadjusted: () => (spec.bufferTarget !== undefined ? spec.bufferTarget : 8)
     };
 
@@ -666,7 +668,8 @@ export function createSession(spec) {
             cyclePosition: request.cyclePosition
         };
         session.wire.push(record);
-        const bitsPerSecond = spec.bitsPerSecond || 100e6;
+        const bitsPerSecond = typeof spec.bitsPerSecond === 'function' ? spec.bitsPerSecond(record.at) :
+            spec.bitsPerSecond || 100e6;
         const transferMs = body ? (body.length * 8 / bitsPerSecond) * 1000 : 0;
         setTimeout(() => {
             record.done = Date.now();

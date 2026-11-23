@@ -78,13 +78,14 @@ const PLAYHEAD_STALL_THRESHOLD_IN_SECONDS = 1;
  * above takes the rest of its place.
  *
  * During the trailing phase, updateBufferLevel drains mockBuffer by the time
- * a longer member's playhead would have played (the playhead clock's run time:
- * not while the viewer pauses, and at the playback rate) less what this
- * playhead advanced, so the reported buffer level falls as a longer member's
- * does once real content is exhausted and the padding cycles go out one fake
- * segment per segment duration. It deliberately does not wait for the player
- * to reach the declared stream end: actual media routinely falls a fraction
- * short of the nominal duration, and no end comes.
+ * this playhead stood still while a longer member's would have played on (the
+ * playhead clock's standstill time: not while the viewer pauses, at the playback
+ * rate, and not for a seek of the viewer's or the wait at its target), so the
+ * reported buffer level falls as a longer member's does once real content is
+ * exhausted and the padding cycles go out one fake segment per segment duration.
+ * It does not wait for the player to reach the declared stream end: actual
+ * media routinely falls a fraction short of the nominal duration, and no
+ * end comes.
  *
  * The playhead a defended stream's level is measured against, the trailing
  * drain's included, is the one a player without holes would have (utils/PlayheadClock.js),
@@ -211,11 +212,24 @@ function DodgeBufferControllerOverride(config) {
      * so the next release sets the variance afresh. dash.js also aborts what
      * has not been appended, so a release still being appended adds nothing
      * at the target.
+     *
+     * Such a seek resumes the plan in the content, so it also leaves the
+     * trailing phase: the credit for padding past the content's end goes now,
+     * not when the first content cycle loads. With the playhead at the end of
+     * the content, that credit is the whole level, within a segment of the
+     * target, where the scheduler does not request: the first content
+     * cycle would never be requested (END-9).
      * @returns {Promise}
      */
     function prepareForPlaybackSeek() {
         isVarianceStale = true;
         releaseCredits.clear();
+        if (trailClock || completionReleased) {
+            currentMockBuffer = 0;
+            trailClock = null;
+            creditedTrailingIndices.clear();
+            completionReleased = false;
+        }
         _syncMockBuffer();
         return _parentPrepareForPlaybackSeek.call(parent);
     }
@@ -317,6 +331,14 @@ function DodgeBufferControllerOverride(config) {
         return !!(completionDeferred || completionReleased);
     }
 
+    // The stream has left the trailing phase through a seek back into content: the handler is not trailing and
+    // has cycles to request. After the last trailing cycle is requested it is not trailing either, with
+    // nothing left.
+    function _hasLeftTrailingPhase() {
+        return !!dashHandler && !(dashHandler.getIsTrailing && dashHandler.getIsTrailing()) &&
+            !!(dashHandler.hasUnrequestedCycles && dashHandler.hasUnrequestedCycles());
+    }
+
     /**
      * Hand the verdict back to the parent, once.
      *
@@ -370,13 +392,19 @@ function DodgeBufferControllerOverride(config) {
         if (e.request) {
             releaseCredits.delete(e.request);
         }
-        completionReleased = false;
-        if (trailClock) {
-            logger.debug('Trailing reset on buffer cycle loaded, ' + trailClock.drainedInSeconds + ' s had drained');
-            currentMockBuffer = 0;
-            trailClock = null;
-            creditedTrailingIndices.clear();
-            _syncMockBuffer();
+        // The trailing phase begins when the last content cycle is requested (END-1), so the last segment's
+        // append can end in it: that adds the segment's variance to what the phase carries. Only a content
+        // cycle requested after a seek out of the phase leaves it.
+        if (_hasLeftTrailingPhase()) {
+            completionReleased = false;
+            if (trailClock) {
+                logger.debug('Trailing reset on buffer cycle loaded, ' + trailClock.drainedInSeconds +
+                    ' s had drained');
+                currentMockBuffer = 0;
+                trailClock = null;
+                creditedTrailingIndices.clear();
+                _syncMockBuffer();
+            }
         }
         
         const rebasedInSeconds = isVarianceStale ? _getVarianceFromEnd(e.request) : NaN;
@@ -1070,10 +1098,10 @@ function DodgeBufferControllerOverride(config) {
 
     /**
      * Update the buffer level. During the trailing phase, drain mockBuffer by
-     * the time played since the phase began (the playhead clock's run time, or
-     * the wall clock without one) minus what the playhead advanced, so the
-     * reported level falls naturally to zero. For a defended stream, that
-     * is the playhead a player without holes would have, which stands
+     * the time the playhead stood still since the phase began (the playhead
+     * clock's standstill time, or the wall clock less what the playhead advanced
+     * without one), so the reported level falls naturally to zero. For a defended
+     * stream, that is the playhead a player without holes would have, which stands
      * still at the end of the real media as the real one does but
      * not while the decoder restarts after a gap seek.
      *
@@ -1089,34 +1117,63 @@ function DodgeBufferControllerOverride(config) {
             // getTimeSinceStreamEnd(), for the reasons in the comment above.
             const clockTimeInSeconds = _getSimulatedTime(playheadInSeconds);
             _reportBufferedEnd(playheadInSeconds);
-            if (dashHandler.getIsTrailing()) {
+            const isTrailing = dashHandler.getIsTrailing();
+            if (isTrailing) {
                 completionDeferred = true;
-
+            }
+            // getIsTrailing() goes false when the last trailing cycle is requested, and the credit drains on to
+            // the plan's end: the audio scheduler's target is the video level last reported, and audio's own last
+            // trailing cycles can come after video's. Only a seek out of the phase, with cycles left to request,
+            // ends it.
+            if (isTrailing || (trailClock && !_hasLeftTrailingPhase())) {
                 const nowInSeconds = Date.now() / 1000;
                 const playheadClock = _getPlayheadClock();
-                // How far a longer member's playhead has moved meanwhile: the clock's run
-                // time, which stands while the viewer pauses and follows the playback rate.
-                const playedInSeconds = playheadClock ? playheadClock.getRunTime(nowInSeconds) : nowInSeconds;
                 if (!trailClock) {
                     trailClock = {
-                        startPlayedInSeconds: playedInSeconds,
+                        startStandstillInSeconds: playheadClock ? playheadClock.getStandstillTime(nowInSeconds) : NaN,
+                        startWallClockInSeconds: nowInSeconds,
                         startClockTimeInSeconds: clockTimeInSeconds,
-                        drainedInSeconds: 0
+                        drainedInSeconds: 0,
+                        standstillCountedInSeconds: 0,
+                        seekCount: playheadClock ? playheadClock.getSeekCount() : 0
                     };
                 }
-                // A backward jump of the playhead counts as no advance:
-                // the phase is only ever left through a reset.
-                const advancedInSeconds = Math.max(0, clockTimeInSeconds - trailClock.startClockTimeInSeconds);
-                const standstillInSeconds =
-                    Math.max(0, (playedInSeconds - trailClock.startPlayedInSeconds) - advancedInSeconds);
-                const diffInTime = Math.max(0, standstillInSeconds - trailClock.drainedInSeconds);
+                // A seek of the viewer's gives back what has drained. Standing at the end of its content, this
+                // member drained the credit as far as a longer member's playhead played on past that point; the
+                // seek takes both playheads to its target, which gives the longer member that much more media
+                // ahead, so this member's level gets it back too. Kept drained, the level stayed lower by the
+                // time this member had stood at the end, and its trailing requests went out that much sooner.
+                if (playheadClock && playheadClock.getSeekCount() !== trailClock.seekCount) {
+                    trailClock.seekCount = playheadClock.getSeekCount();
+                    currentMockBuffer += trailClock.drainedInSeconds;
+                    trailClock.drainedInSeconds = 0;
+                    trailClock.standstillCountedInSeconds =
+                        playheadClock.getStandstillTimeAtLastSeek() - trailClock.startStandstillInSeconds;
+                }
+                // How far a longer member's playhead has moved on meanwhile: the time the clock stood still,
+                // which stands while the viewer pauses, follows the playback rate, and leaves out a seek of the
+                // viewer's and the wait at its target. Without a clock, the wall clock less what the playhead
+                // advanced, a backward jump counting as no advance: the phase is only left through a reset.
+                const standstillInSeconds = playheadClock ?
+                    playheadClock.getStandstillTime(nowInSeconds) - trailClock.startStandstillInSeconds :
+                    Math.max(0, (nowInSeconds - trailClock.startWallClockInSeconds) -
+                        Math.max(0, clockTimeInSeconds - trailClock.startClockTimeInSeconds));
+                // The drain runs while the playhead stands at the end of the real media, and takes the mock buffer
+                // to zero and no further: there, a longer member's playhead would stand at the end of its buffer
+                // too, and the next credit counts whole. Before the playhead gets there, the mock buffer may be
+                // negative, from media that runs longer than the MPD says (PACE-6), which the level counts as a
+                // longer member's real media does.
+                const standstillSinceInSeconds =
+                    Math.max(0, standstillInSeconds - trailClock.standstillCountedInSeconds);
+                const diffInTime = Math.min(standstillSinceInSeconds, Math.max(0, currentMockBuffer));
 
                 currentMockBuffer -= diffInTime;
                 trailClock.drainedInSeconds += diffInTime;
+                trailClock.standstillCountedInSeconds += standstillSinceInSeconds;
 
                 // Sync the decremented mockBuffer to parent before it
                 // computes buffer level.
-                _parentSetMockBuffer.call(parent, Math.max(currentMockBuffer, 0) + _getReleaseCreditInSeconds());
+                _syncMockBuffer();
             } else {
                 if (trailClock) {
                     logger.debug('Trailing reset on buffer level update, ' + trailClock.drainedInSeconds +

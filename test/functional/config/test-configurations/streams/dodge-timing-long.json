@@ -1,0 +1,37 @@
+{
+    "testfiles": {
+        "included": [
+            "dodge/defense-timing"
+        ]
+    },
+    "dodgeTimingOrigin": {},
+    "browserNoActivityTimeout": 3600000,
+    "testvectors": [
+        {
+            "name": "A 25-minute member against one with holes in its video that ends four minutes early, at 100 Mbit/s, past dash.js's long-form threshold",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "long",
+                "rate": "c100",
+                "durationS": 1500,
+                "reference": "reference",
+                "members": [
+                    "short-holes"
+                ],
+                "repetitions": 2,
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        }
+                    }
+                }
+            }
+        }
+    ]
+}

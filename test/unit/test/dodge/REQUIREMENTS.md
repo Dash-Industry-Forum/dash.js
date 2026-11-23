@@ -12,7 +12,7 @@ The last section tests the second criterion whole, with members of a set played 
 - Settings and logging: CFG-1 to CFG-7
 - The extended manifest: MAN-1 to MAN-12
 - Accepting a source as defended, or refusing it: SRC-1 to SRC-12
-- Traffic outside the plan, and settings to prevent it: POL-1 to POL-8
+- Traffic outside the plan, and settings to prevent it: POL-1 to POL-9
 - Which streams the plan covers: COV-1 to COV-8
 - Requests from cycles: REQ-1 to REQ-14
 - Request URLs and wire size: WIRE-1 to WIRE-8
@@ -21,7 +21,7 @@ The last section tests the second criterion whole, with members of a set played 
 - When requests go out: PACE-1 to PACE-13
 - Keeping playback whole: PLAY-1 to PLAY-4
 - ABR, switches, and seeks: SW-1 to SW-8
-- The end of the plan: END-1 to END-10
+- The end of the plan: END-1 to END-11
 - Plans generated during playback: PROG-1 to PROG-5
 - What the members of a set share: SET-1 to SET-5
 
@@ -30,7 +30,7 @@ Requirements are numbered within their section.
 In the tables, File is the test file in `test/unit/test/dodge/` (`dash.*` files are in `test/unit/test/dash/`
 and `streaming.*` files in `test/unit/test/streaming/`); Suite is the chain of `describe` blocks below the file's
 top-level one, joined with `>` (the top-level block itself where the test sits directly in it); and Test is the
-title karma reports.
+title karma reports, marked pending where the test states a requirement the runtime does not meet yet.
 
 ---
 
@@ -930,6 +930,20 @@ dash.js 5 raises the buffer target at the top quality from `streaming.buffer.buf
 
 ---
 
+### POL-9 - Under `'max'`, the player's own settings that add requests are reported and left as the application set them
+
+Three dash.js settings add requests no defense describes: segment retries (`streaming.retryAttempts`, 3 by default), which an attacker who drops a response sees as a second request; a background clock synchronization after a segment download error (`streaming.utcSynchronization.enableBackgroundSyncAfterSegmentDownloadError`), on by default and set off the same way; and content steering (`streaming.applyContentSteering`, on by default), whose requests the MPD's own steering element would start (SRC-11 refuses such an MPD while the setting is on). Under strict mode `'max'`, `tryProcessExtendedManifest` warns about each one that is on when a defended source loads and changes none of them, since the application owns the player's settings. No other strict mode reports them.
+
+| File | Suite | Test |
+|---|---|---|
+| `dodge.DodgeHandler.js` | strictMode max reports the player's own settings that add requests | segment retries are reported and left as set |
+| `dodge.DodgeHandler.js` | strictMode max reports the player's own settings that add requests | a background UTC synchronization after a download error is reported and left on |
+| `dodge.DodgeHandler.js` | strictMode max reports the player's own settings that add requests | content steering is reported and left on |
+| `dodge.DodgeHandler.js` | strictMode max reports the player's own settings that add requests | none of them is reported once the application has turned them off |
+| `dodge.DodgeHandler.js` | strictMode max reports the player's own settings that add requests | none of them is reported, or changed, under false |
+| `dodge.DodgeHandler.js` | strictMode max reports the player's own settings that add requests | none of them is reported, or changed, under "representation" |
+| `dodge.DodgeHandler.js` | strictMode max reports the player's own settings that add requests | none of them is reported, or changed, under "manifest" |
+
 ## Which streams the plan covers
 
 ### COV-1 - A representation is defended when the registry holds its label
@@ -1739,7 +1753,7 @@ The correction fires once per *buffered segment*, not once per cycle. A buffer d
 
 The duration is measured in `BufferController._onAppended`, for a media segment released with a buffer directive and not trailing: the first positive step of `SourceBufferSink`'s measurement trace (`getTotalBufferedTime()`, PACE-7) that is shorter than twice the nominal duration. The trace is stamped when a chunk is *enqueued*, not when it is appended. Segments enqueued before any of their appends complete therefore share one window, and `_onAppended` reads the same first positive delta for each of them, crediting every segment in the flush with the first one's increment. REL-9 is what keeps that from happening: releases are appended one at a time, so each segment gets a window of its own. The tests drive `_onAppended` through the real `BufferController` and `SourceBufferSink` over a simulated SourceBuffer, so the trace they read is the one the sink writes.
 
-Until a released segment's append ends, the level counts it at its nominal duration instead (PACE-13), so the level does not move when the variance is added. The variance is signed. A segment longer than its nominal duration makes it negative, and it accumulates as it is; only what is reported is clamped (PACE-8). A segment that arrives after the trailing phase sets the mock buffer to 0 before its variance is added (END-9).
+Until a released segment's append ends, the level counts it at its nominal duration instead (PACE-13), so the level does not move when the variance is added. The variance is signed. A segment longer than its nominal duration makes it negative, and it accumulates as it is; only what is reported is clamped (PACE-8). A segment that arrives after a seek out of the trailing phase sets the mock buffer to 0 before its variance is added (END-9); the last content segment, whose append can end in the phase, adds its variance to what the phase carries (END-8).
 
 What the variance adds up to is where the buffered media ends against where the released segments end nominally, since a gap the gap controller jumps counts as buffered (PACE-7). A seek to where nothing is buffered breaks that: dash.js clears the buffer around the target, and the media appended from there on starts wherever its first segment does, so the variance of the media cleared would stay in the level for the rest of playback, by each member's own amount. `StreamProcessor` calls `prepareForPlaybackSeek()` only for such a seek, and the override then has the next release set the mock buffer to its segment's nominal end less the end of the buffered range it ends, holes counted as buffered as above. A release that does not end its range went in behind media kept through the seek, which the variance banked still describes, and adds its variance as before. Until that first release, the playhead clock is told where the buffer ends without the variance banked, and the seek drops the credit of a release still being appended (PACE-13), whose append dash.js aborts: a player without holes stands at the target (PACE-11).
 
@@ -1749,7 +1763,7 @@ What the variance adds up to is where the buffered media ends against where the 
 | `dodge.DodgeBufferControllerOverride.js` | onBufferCycleLoaded | can produce a negative mockBuffer when actualDuration exceeds segmentDuration |
 | `dodge.DodgeBufferControllerOverride.js` | onBufferCycleLoaded | accumulates across multiple calls |
 | `dodge.DodgeBufferControllerOverride.js` | onBufferCycleLoaded | zero variance when actualDuration equals segmentDuration |
-| `dodge.DodgeBufferControllerOverride.js` | onBufferCycleLoaded | resets mockBuffer before accumulating when trailing was active |
+| `dodge.DodgeBufferControllerOverride.js` | onBufferCycleLoaded | resets mockBuffer before accumulating when a seek has left the trailing phase |
 | `dodge.DodgeBufferControllerOverride.js` | onBufferCycleLoaded | large negative variance is accepted |
 | `dodge.DodgeBufferControllerOverride.js` | onBufferCycleLoaded | large positive variance accumulates correctly |
 | `dodge.DodgeBufferControllerOverride.js` | prepareForPlaybackSeek, a seek to where nothing is buffered | is passed on to the parent |
@@ -1859,7 +1873,6 @@ The scheduler sends the next burst once the level, the buffered end less the pla
 | `dodge.PlayheadClock.js` | Dodge playhead clock | goes to the target of a seek of the viewer's at once, and waits there for media past it |
 | `dodge.PlayheadClock.js` | Dodge playhead clock | goes back to the target of a seek of the viewer's behind it |
 | `dodge.PlayheadClock.js` | Dodge playhead clock | stays paused through a seek of the viewer's made while paused |
-| `dodge.PlayheadClock.js` | Dodge playhead clock | keeps counting run time through a seek of the viewer's |
 | `dodge.PlayheadClock.js` | Dodge playhead clock | is under way once playback starts, and after a seek of the viewer's again only once it resumes |
 | `dodge.PlayheadClock.js` | Dodge playhead clock | has no time after a seek before playback starts, and starts where playback is asked for |
 | `dodge.DodgeHandler.js` | the playhead clock | starts where playback starts |
@@ -1885,7 +1898,7 @@ The scheduler sends the next burst once the level, the buffered end less the pla
 
 ### PACE-12 - `reset()` or leaving the trailing phase zeroes the mock buffer, and without a playback controller or DashHandler, the level is dash.js's own
 
-`reset()` sets the mock buffer to zero, forgets the trailing phase's clock, and delegates to the parent. `updateBufferLevel` manages the mock buffer only when it has both a playback controller and a DashHandler, and calls the parent's `updateBufferLevel` either way, so without them the level is the one dash.js reports. Leaving the trailing phase sets the mock buffer to zero as well (END-9).
+`reset()` sets the mock buffer to zero, forgets the trailing phase's clock, and delegates to the parent. `updateBufferLevel` manages the mock buffer only when it has both a playback controller and a DashHandler, and calls the parent's `updateBufferLevel` either way, so without them the level is the one dash.js reports. Leaving the trailing phase through a seek back into content sets the mock buffer to zero as well (END-9).
 
 | File | Suite | Test |
 |---|---|---|
@@ -1893,13 +1906,13 @@ The scheduler sends the next burst once the level, the buffered end less the pla
 | `dodge.DodgeBufferControllerOverride.js` | reset | resets mockBuffer to zero after accumulation |
 | `dodge.DodgeBufferControllerOverride.js` | updateBufferLevel | skips mock buffer logic when dashHandler is undefined, still calls parent |
 | `dodge.DodgeBufferControllerOverride.js` | updateBufferLevel | skips mock buffer logic when playbackController is undefined, still calls parent |
-| `dodge.DodgeBufferControllerOverride.js` | updateBufferLevel | resets mockBuffer when exiting trailing phase |
+| `dodge.DodgeBufferControllerOverride.js` | updateBufferLevel | resets mockBuffer when a seek leaves the trailing phase |
 
 ### PACE-13 - The tick after a response, and the level it reads, do not depend on the appends that follow it
 
 `DodgeHandler` records, for each stream and media type, when the last response of a cycle arrived (`getResponseTimeInMs`), and the schedule override clears it at the next schedule tick (`clearResponseTime`). While it is set, every `startScheduleTimer` on a defended stream aims at one moment, the response's time plus one draw of the wait (PACE-1), drawn at the first restart after the response: a restart as the response arrives waits the whole draw, one after an append waits the rest of it, one as long after the response as the draw goes at once, and a longer delay asked for still wins. With no response pending, a restart waits a whole draw of its own. A request dash.js makes on its own, not a cycle, records nothing.
 
-The timer is re-armed at every cycle's response, one that releases its own segment included (`DodgeHandler._schedule`), and never when a defended stream's append ends (`StreamProcessor._onBytesAppended`): an append ends when the member's own segment has gone in, which differs between the members of a set. So one tick follows each response, and no request goes out while the one before it is in flight, however long an append takes. An init segment released at a response is recorded as the one the SourceBuffer is initialized for (`setLastInitializedRepresentation`) before that tick can come, so the tick does not take its representation for one still needing its init segment and replay the init cycles (SW-6); one appended from dash.js's own cache, with no response behind it, is recorded and the timer armed where it is appended.
+The timer is re-armed at every cycle's response, one that releases its own segment included (`DodgeHandler._schedule`), and never when a defended stream's append ends (`StreamProcessor._onBytesAppended`): an append ends when the member's own segment has gone in, which differs between the members of a set. So one tick follows each response, and no request goes out while the one before it is in flight, however long an append takes. An init segment released at a response is recorded as the one the SourceBuffer is initialized for (`setLastInitializedRepresentation`) before that tick can come, so the tick does not take its representation for one still needing its init segment and replay the init cycles (SW-6); one appended from dash.js's own cache, with no response behind it, is recorded and the timer armed where it is appended. Both go to the stream the response belongs to: dash.js loads a multi-period presentation's next period while the one before it plays, and that period's responses re-arm its own scheduler and reach its own buffer controller, never the playing period's, which has finished buffering and, re-armed in its place, left the next period without a request.
 
 The level that tick reads counts a released segment from its release. The buffer controller override credits each segment a buffer directive releases its nominal duration until its append ends, the credit giving way by what the append adds to the buffered end as it goes in, since a browser may report the segment buffered before the append ends; once it ends, the duration variance takes the rest of its place (PACE-6), and the level does not move. Whether a member's append has ended by the tick does not decide whether the tick fetches or what ABR reads. A release that never goes in gives its credit back.
 
@@ -1911,6 +1924,9 @@ Nothing else holds a defended stream's request back. BOLA asks the schedule cont
 |---|---|---|
 | `dodge.DodgeHandler.js` | Partial segment combination, _onFragmentLoadingCompleted | records when each media type's last response arrived, until it is cleared |
 | `dodge.DodgeHandler.js` | Partial segment combination, _onFragmentLoadingCompleted | records nothing for a request dash.js handles on its own |
+| `dodge.DodgeHandler.js` | a period loading while an earlier one plays | a partial response re-arms the loading period's scheduler |
+| `dodge.DodgeHandler.js` | a period loading while an earlier one plays | a padding response re-arms the loading period's scheduler and goes to its buffer controller |
+| `dodge.DodgeHandler.js` | a period loading while an earlier one plays | an init response re-arms the loading period's scheduler and records its init there |
 | `dodge.DodgeScheduleControllerOverride.js` | the wait after a response | a restart as the response arrives waits the whole draw |
 | `dodge.DodgeScheduleControllerOverride.js` | the wait after a response | a restart after an append waits what is left of the draw |
 | `dodge.DodgeScheduleControllerOverride.js` | the wait after a response | a restart as long after the response as the draw goes at once |
@@ -2014,6 +2030,8 @@ A stream dash.js has finished buffering is never empty, and the two states read 
 
 A defended stream's playhead stalls with a second of real media left (`_getPlayheadStallThreshold`, dash.js's `stallThreshold` where that is higher). Chrome's decoder holds back the last frames of a segment with B-frames until the next segment comes, so the picture runs out before the buffer does (0.6 s before it on the corpus at 12 fps), and the level is read only every 250 to 500 ms: at dash.js's 0.3 s, the stall can come with as little as 0.05 s left, after the renderer has run dry, and at an open-GOP segment's end such an underflow can stop the decoder until the next seek. Stopping earlier costs nothing the plan reads (the clock and ABR's state do not follow the stall) and no wait, since a stall lasts until the next segment comes either way.
 
+Turning synthetic stall events on exposes a fault in dash.js's own `VideoModel`, which Dodge fixes. A stall's end that waits for the element's ready state left its listener on the element, and a player destroyed in the meantime threw from the old element's event (`TypeError: Cannot read properties of null (reading 'paused')`), an uncaught error in the page. `setElement` removes that listener from the element it waits on.
+
 | File | Suite | Test |
 |---|---|---|
 | `dodge.DodgeHandler.js` | synthetic stalls for defended playback in tryProcessExtendedManifest | turns them on for a defended manifest, with a warning |
@@ -2044,6 +2062,7 @@ A defended stream's playhead stalls with a second of real media left (`_getPlayh
 | `dodge.DodgeBufferControllerOverride.js` | the playhead's stall threshold | a stream that is not defended keeps dash.js's |
 | `dodge.MockBufferLevel.js` | Dodge mock buffer reporting | decides ABR's buffer state with the completion the instance reports, the playhead's with dash.js's |
 | `dodge.MockBufferLevel.js` | Dodge mock buffer reporting | a stream dash.js has finished buffering is not empty for ABR or the playhead unless overridden |
+| `streaming.models.VideoModel.js` | setStallState() > syntheticStallEvents enabled | Dodge: a stall end still waiting for the ready state does nothing once the element is detached |
 
 ### PLAY-4 - A segment a rung change brings in overlapping the buffer near the playhead is moved to the buffer's end
 
@@ -2333,7 +2352,7 @@ A stream that declares `prefetchBursts` resumes that many bursts back on a switc
 
 `utils/SwitchCost.js` (`getSwitchDryTimeInSeconds`) prices a switch from the plan: the cycles from the new representation's resume point (`getResumeCycleIndex`, for the segment `getReleasedFloor` gives at the cursor) to the buffer directive that releases that segment (`getReleaseCycleIndex`), each costing the mean of the runtime's wait (`scheduleWaitBase` and half of `scheduleWaitRandom`), ABR's latency and its bytes (`getCycleBytes`) at ABR's safe throughput. `DodgeHandler.shouldHoldSwitch` holds a switch up while ABR's buffer level does not cover that time and a segment more, once playback has begun. `AbrController.checkPlaybackQuality` then switches to the highest representation between those whose switch the buffer covers, or stays. A switch down does not wait, since staying drains the buffer faster; nor does one before playback has begun while a start level (`streaming.buffer.initialBufferLevel`) holds playback through the refetch, which then only lengthens the startup; nor one of a stream without `prefetchBursts`, which resumes at the burst of the segment it needs. Without a start level, playback begins with the first segment, so a switch just before it stalls it as one just after does. Without an end to a range, or without a throughput, nothing is held on that account.
 
-A switch restarts the new representation's init sequence (SW-3), and its init cycles go out before any data cycle, so the price counts them too. A switch made while a resume's refetch is under way resumes for the floor that refetch is for, not for the floor at its own cursor (SW-3), and ABR is consulted at the refetch's buffer directives too (SW-2). The guard prices such a switch from that floor (`DashHandler.getSwitchFloor()`, the floor the last resume was made for, read off buffer directives, so the same in every member): from the cursor, the refetch of a stream with deep prefetch that resumes at the plan's start would be priced shorter than it is. `src/dash/DashHandler.js` carries a stub for it, as for every method the override answers: FactoryMaker merges an override method only where DashHandler has one of that name, and a test checks that each has, since a unit test that calls the override directly cannot see a missing stub.
+A switch restarts the new representation's init sequence (SW-3), and its init cycles go out before any data cycle, so the price counts them too. A switch made while a resume's refetch is under way resumes for the floor that refetch is for, not for the floor at its own cursor (SW-3), and ABR is consulted at the refetch's buffer directives too (SW-2). The guard prices such a switch from that floor (`DashHandler.getSwitchFloor()` of the stream ABR asks about, a period loading while another plays included, the floor the last resume was made for, read off buffer directives, so the same in every member): from the cursor, the refetch of a stream with deep prefetch that resumes at the plan's start would be priced shorter than it is. `src/dash/DashHandler.js` carries a stub for it, as for every method the override answers: FactoryMaker merges an override method only where DashHandler has one of that name, and a test checks that each has, since a unit test that calls the override directly cannot see a missing stub.
 
 Once the last buffer directive has gone out, nothing being left to release, a segment or a trailing index (SW-3), every switch waits, of any defended stream and either way. Nothing new can come of it, and the new representation's init, which the runtime does not fetch again once its plan is done (SW-6), would never come: the stream would not end. Every member of a set reaches that point at the same request.
 
@@ -2352,6 +2371,7 @@ A real cycle without a range, which fetches its segment whole, is not priced: `g
 | `dodge.SwitchCost.js` | Dodge switch cost | does not guess without a throughput |
 | `dodge.DodgeHandler.js` | shouldHoldSwitch, a switch up whose refetch the buffer cannot absorb | holds a switch up, once playback has begun, while the buffer does not cover the refetch and a segment |
 | `dodge.DodgeHandler.js` | shouldHoldSwitch, a switch up whose refetch the buffer cannot absorb | prices a switch made during a refetch from the floor that refetch resumes for, not from the cursor |
+| `dodge.DodgeHandler.js` | shouldHoldSwitch, a switch up whose refetch the buffer cannot absorb | prices a switch from the floor of the stream it is asked about, not the playing stream's |
 | `dodge.DodgeDashHandlerOverride.js` | ABR home representation switch | getSwitchFloor is the floor the last resume was made for, until a seek |
 | `dodge.DodgeDashHandlerOverride.js` | DodgeDashHandlerOverride | every method it answers is one DashHandler has, so FactoryMaker merges each |
 | `dodge.SwitchCost.js` | Dodge switch cost | counts the new representation's init cycles, which a switch fetches first |
@@ -2485,7 +2505,11 @@ Each trailing buffer directive names the trailing index it releases (`request.tr
 
 ### END-8 - The mock buffer drains during trailing at playback rate, paced by the playhead standing still
 
-`updateBufferLevel()` decrements `mockBuffer`, while trailing is active, by the time played since the phase began less what the playhead advanced, clamping to zero. The time played is the playhead clock's run time (PACE-11): what a player whose media never ran out would have played, which stands while the viewer pauses and follows the playback rate, as a longer member's playhead does; without a clock it is the wall clock. While real content still plays, the real buffer drains through playback and the mock credit holds; once the playhead stands still at the end of real content, the credit drains as a longer member's level falls, so the scheduler's gate opens one fake segment per segment duration of playback and the padding cycles go out on the schedule the manifest describes. A pause or a playback rate other than 1 in a shorter member's trailing padding then changes its traffic as it changes a longer member's.
+`updateBufferLevel()` decrements `mockBuffer`, from the phase's start until the stream leaves it (END-9), by the time the playhead stood still since the phase began, to zero and no further. That is the playhead clock's standstill time (PACE-11): how long the clock stood where the buffer ends while it ran, which a longer member's playhead would have played on. It stands while the viewer pauses and follows the playback rate, as a longer member's playhead does, and neither a seek of the viewer's, a jump, nor the wait at its target for the release of its segment, which every member waits, counts as playing or standing; without a clock it is the wall clock less what the playhead advanced. While real content still plays, the real buffer drains through playback and the mock credit holds; once the playhead stands still at the end of real content, the credit drains as a longer member's level falls, so the scheduler's gate opens one fake segment per segment duration of playback and the padding cycles go out on the schedule the manifest describes. Where the credit runs out, a longer member's playhead would stand at the end of its own buffer too, so the standstill past it is not owed, and the next credit counts whole. A pause or a playback rate other than 1 in a shorter member's trailing padding then changes its traffic as it changes a longer member's. A seek of the viewer's within the buffer gives back what has drained: standing at the end of its content, the shorter member drained the credit as far as a longer member's playhead played on past that point, and the seek takes both playheads to its target, which gives the longer member that much more media ahead. Back, the shorter member then plays the media again, as a longer member does, and the credit drains once its playhead stands at the end of the real media again; forward, it drains from when the playhead gets there. The playhead clock counts the viewer's seeks and keeps its standstill at the last (`getSeekCount()`, `getStandstillTimeAtLastSeek()`).
+
+The phase goes on after the last trailing cycle is requested, where `getIsTrailing()` goes false with nothing left to request, and the credit drains on to the plan's end. The audio scheduler's target is the video level last reported plus a second (SET-4), and audio's last trailing cycles can come after video's: with the mock buffer zeroed at video's last request, audio's last cycles waited until the audio's own credit had drained, about a buffer target after a longer member's went out.
+
+The mock buffer carries the duration variance the content banked (PACE-6) through the phase, and the drain leaves it. A member whose media runs longer than the MPD says reaches the phase with a negative variance, and its real buffer reaches that much past the nominal end, so its level is a longer member's only with the variance in it; until the playhead reaches the end of the real media, the mock buffer can be negative. Floored at zero from the phase's start, the level read that much higher, and the member's trailing requests went out that much later than a longer member's.
 
 The drain deliberately does not use `PlaybackController.getTimeSinceStreamEnd()`. That counts from the native end, which never comes when actual media falls a fraction short of the declared duration (the player waits instead), and it excludes stalled time, which the standstill at the end of real content is by definition.
 
@@ -2494,6 +2518,9 @@ The drain deliberately does not use `PlaybackController.getTimeSinceStreamEnd()`
 | `dodge.DodgeBufferControllerOverride.js` | updateBufferLevel | when not trailing, delegates to parent.updateBufferLevel() |
 | `dodge.DodgeBufferControllerOverride.js` | updateBufferLevel | when trailing, drains mockBuffer by the wall-clock time the playhead stood still |
 | `dodge.DodgeBufferControllerOverride.js` | updateBufferLevel | when trailing, clamps mockBuffer to 0 when the standstill exceeds the accumulated value |
+| `dodge.DodgeBufferControllerOverride.js` | updateBufferLevel | a standstill past the credit is not carried into the next credit |
+| `dodge.DodgeBufferControllerOverride.js` | updateBufferLevel | after the last trailing cycle is requested, the credit drains on |
+| `dodge.DodgeBufferControllerOverride.js` | updateBufferLevel | a negative variance carried into the trailing phase stays in the mock buffer |
 | `dodge.DodgeBufferControllerOverride.js` | updateBufferLevel | while the playhead advances, the mock buffer holds |
 | `dodge.DodgeBufferControllerOverride.js` | updateBufferLevel | only the time the playhead did not advance drains |
 | `dodge.DodgeBufferControllerOverride.js` | updateBufferLevel | a playhead that jumps backward does not credit the mock buffer |
@@ -2508,19 +2535,31 @@ The drain deliberately does not use `PlaybackController.getTimeSinceStreamEnd()`
 | `dodge.DodgeHandler.js` | isDodgeActive and isDodgeTrailing | isDodgeTrailing is false once the active stream has finished buffering |
 | `dodge.DodgeBufferControllerOverride.js` | the simulated playhead | the trailing drain stops while the viewer pauses, and goes on when playback does |
 | `dodge.DodgeBufferControllerOverride.js` | the simulated playhead | the trailing drain runs at the playback rate |
-| `dodge.PlayheadClock.js` | Dodge playhead clock | its run time goes on past the buffer ends, at the playback rate, and not while paused |
-| `dodge.PlayheadClock.js` | Dodge playhead clock | has run no time before playback starts, nor while forgotten |
+| `dodge.PlayheadClock.js` | Dodge playhead clock | counts the time it stands where the buffer ends, at the playback rate, and not while paused |
+| `dodge.PlayheadClock.js` | Dodge playhead clock | has stood still for no time before playback starts, nor while forgotten |
+| `dodge.PlayheadClock.js` | Dodge playhead clock | counts neither a seek of the viewer's nor the wait at its target as standing still |
+| `dodge.PlayheadClock.js` | Dodge playhead clock | counts a seek of the viewer's back within the buffer as no standstill, and stands again where the buffer ends |
+| `dodge.PlayheadClock.js` | Dodge playhead clock | counts the seeks of the viewer's it takes, and keeps the standstill at the last |
+| `dodge.PlayheadClock.js` | Dodge playhead clock | does not count a seek made before playback has started |
+| `dodge.DodgeBufferControllerOverride.js` | the simulated playhead | a seek of the viewer's back within the buffer in the trailing phase gives back what drained, and drains again once the playhead stands at the end |
+| `dodge.DodgeBufferControllerOverride.js` | the simulated playhead | every seek of the viewer's back in the trailing phase gives back what drained since the one before |
+| `dodge.DodgeBufferControllerOverride.js` | the simulated playhead | a seek of the viewer's forward within the buffer in the trailing phase drains from when the playhead stands at the end |
 
 ### END-9 - The mock buffer resets when the stream leaves the trailing phase
 
-Cycles that are not trailing padding, arriving after the trailing phase was entered, reset `mockBuffer` to zero and forget the phase's clock, clearing stale trailing state, and the trailing indices credited with it, so that a seek back into content credits them anew when the plan reaches its trailing padding again. The content cycles a switch in the trailing padding refetches are trailing (END-1), and reset nothing.
+Cycles that are not trailing padding, arriving after a seek out of the trailing phase, reset `mockBuffer` to zero and forget the phase's clock, clearing stale trailing state, and the trailing indices credited with it, so that a seek back into content credits them anew when the plan reaches its trailing padding again. A seek out of the phase leaves the handler not trailing with cycles still to request (`hasUnrequestedCycles()`). After the last trailing cycle is requested the handler is not trailing either, with nothing left, and the phase goes on (END-8). A seek to where nothing is buffered (`prepareForPlaybackSeek`, which StreamProcessor calls only then) resumes the plan in the content, so it resets the mock buffer at once, with the phase's clock and the credited trailing indices, and the phase is closed: with the playhead at the end of the content, the trailing credit is the whole level, within a segment of the target, where the scheduler does not request, and kept until a content cycle loaded it would keep that cycle from ever being requested. The phase begins when the last content cycle is requested (END-1), so that segment's append can end in it: the append adds the segment's variance to what the phase carries, and leaves nothing. The content cycles a switch in the trailing padding refetches are trailing (END-1), and reset nothing.
 
 | File | Suite | Test |
 |---|---|---|
 | `dodge.DodgeBufferControllerOverride.js` | onPaddingLoaded | e.trail = false after the trailing phase was entered, resets mockBuffer to 0 |
+| `dodge.DodgeBufferControllerOverride.js` | onBufferCycleLoaded | the last content segment, appended after the trailing phase began, adds to the variance the phase carries |
 | `dodge.DodgeBufferControllerOverride.js` | onPaddingLoaded | a trailing-phase padding response that releases no trailing index neither credits nor resets |
 | `dodge.DodgeBufferControllerOverride.js` | onPaddingLoaded | leaving the trailing phase clears the credited indices, so the next phase credits them again |
 | `dodge.DodgeDashHandlerOverride.js` | ABR home representation switch | a seek back into content ends the trailing phase, and the trailing buffer directives come again |
+| `dodge.DodgeBufferControllerOverride.js` | prepareForPlaybackSeek, a seek to where nothing is buffered > in the trailing phase | takes the trailing credit out of the level while padding is still to go out |
+| `dodge.DodgeBufferControllerOverride.js` | prepareForPlaybackSeek, a seek to where nothing is buffered > in the trailing phase | takes it out once the last trailing padding has gone out |
+| `dodge.DodgeBufferControllerOverride.js` | prepareForPlaybackSeek, a seek to where nothing is buffered > in the trailing phase | closes the phase once its last padding had gone out, so stalls are decided from real media |
+| `dodge.DodgeBufferControllerOverride.js` | prepareForPlaybackSeek, a seek to where nothing is buffered > in the trailing phase | credits the trailing indices again when the plan reaches its padding again |
 
 ### END-10 - No spurious seeks during trailing
 
@@ -2551,6 +2590,15 @@ to `getNextSegmentRequest()` instead. This is a defense-in-depth fallback.
 | `dodge.DodgeDashHandlerOverride.js` | getSegmentRequestForTime during trailing phase | a seek to the stream end after every cycle was requested returns null, not a replay |
 | `dodge.DodgeBufferControllerOverride.js` | merged into the real BufferController through FactoryMaker | every method the override returns is installed on the merged instance |
 | `dodge.DodgeBufferControllerOverride.js` | merged into the real BufferController through FactoryMaker | the merged instance answers isTrailingPhaseOpen from the override |
+
+### END-11 - Playback does not end during trailing
+
+dash.js checks every 200 ms whether the playhead has reached the active stream's end and, if it has, signals the end of playback itself (`StreamController`'s playback ended timer, `PLAYBACK_ENDED`), for browsers whose element does not fire `ended`. A shorter member of an anonymity set reaches its own content end while its trailing padding still goes out, and a browser can let its playhead pass the period's end there: Firefox's, by a few milliseconds, where a member's media ends a little past it. Ended then, the player stopped with padding left (the last trailing requests rushed out, then none), and the traffic showed the member's own length, whether or not the page acted on the end. `StreamController._isPlaybackEndReached()` therefore answers no while `DodgeHandler.isDodgeTrailing()` holds, the whole phase, final response included (END-10); once the phase is over the stream ends as dash.js ends any other.
+
+| File | Suite | Test |
+|---|---|---|
+| `streaming.controllers.StreamController.js` | Well initialized > Dodge: the end of playback while a defended stream trails | the end is reached once the playhead is at the period end |
+| `streaming.controllers.StreamController.js` | Well initialized > Dodge: the end of playback while a defended stream trails | not while a defended stream is in its trailing phase |
 
 ---
 
@@ -2705,10 +2753,15 @@ A member with fewer segments sends the rest of the plan as trailing padding (END
 
 **With audio, the trailing member's audio requests go out with the longer member's.** A trailing padding response adds a segment of mock buffer (END-7), and the new level is reported at once, as an appended segment's is (PACE-6). The audio scheduler's buffer target is the video level last reported plus a second (`ScheduleController._getBufferTargetForAudio`). Were the credit reported only at the next level update, an audio tick between the trailing member's video buffer directive and that report would read the level before the credit, find audio full, and poll again; and that audio burst would go out 500 ms after the longer member's, at a point that shows where the member's content ends.
 
+**A member's duration variance goes with it into the trailing phase.** A member whose last segments run longer or shorter than the MPD says has banked the difference in its mock buffer (PACE-6), which its level counts to the end of its content. The trailing phase carries it on (END-8), and the last content segment's append, which ends in the phase, does not end it (END-9). Zeroed there, the member's trailing requests went out the variance later or earlier than a longer member's. These tests poll every 20 ms, so a shift of any size shows; at dash.js's 500 ms, one shows only where it crosses a poll.
+
 | File | Suite | Test |
 |---|---|---|
 | `dodge.AnonymitySet.js` | two members of different length | the shorter trails while the longer plays, and their traffic is the same to its end |
 | `dodge.AnonymitySet.js` | two members with audio as well | the shorter trails in both media types while the longer plays |
+| `dodge.AnonymitySet.js` | two members with audio as well | the shorter trails in both media types through a wait of the longer's for video (pending) |
+| `dodge.AnonymitySet.js` | two members of different length | the shorter trails while the longer plays, its last segments longer than the MPD says |
+| `dodge.AnonymitySet.js` | two members of different length | the shorter trails while the longer plays, its last segments shorter than the MPD says |
 
 ### SET-5 - ABR is shown the same buffer level at the same moments in every member
 
@@ -2769,6 +2822,7 @@ ABR decides at buffer directives (SW-2), from a level measured against the playh
 | POL-6 CMCD during defended playback is reported | 3 |
 | POL-7 `cacheInitSegments` changes nothing a defended stream sends | 7 |
 | POL-8 A defended stream's long-form buffer target follows the length of its plan, not its declared duration | 16 |
+| POL-9 Under `'max'`, the player's own settings that add requests are reported and left as the application set them | 7 |
 | COV-1 A representation is defended when the registry holds its label | 6 |
 | COV-2 The lookup is scoped to the representation's period | 3 |
 | COV-3 With no defense in force, every request method delegates to dash.js | 6 |
@@ -2824,12 +2878,12 @@ ABR decides at buffer directives (SW-2), from a level measured against the playh
 | PACE-8 The reported buffer level is never negative | 5 |
 | PACE-9 The reported buffer level is refreshed on every schedule tick of a defended stream | 12 |
 | PACE-10 A playhead standstill leaves the level alone | 4 |
-| PACE-11 A defended stream's level is measured against the playhead a player without holes would have | 35 |
+| PACE-11 A defended stream's level is measured against the playhead a player without holes would have | 34 |
 | PACE-12 `reset()` or leaving the trailing phase zeroes the mock buffer, and without a playback controller or DashHandler, the level is dash.js's own | 5 |
-| PACE-13 The tick after a response, and the level it reads, do not depend on the appends that follow it | 21 |
+| PACE-13 The tick after a response, and the level it reads, do not depend on the appends that follow it | 24 |
 | PLAY-1 A defended stream crosses a gap in the time the skipped media takes to play, then seeks across it | 21 |
 | PLAY-2 A hole before a defended video segment is closed before the segment is appended | 28 |
-| PLAY-3 A defended stream's playhead stalls with its media, not ahead of it | 28 |
+| PLAY-3 A defended stream's playhead stalls with its media, not ahead of it | 29 |
 | PLAY-4 A segment a rung change brings in overlapping the buffer near the playhead is moved to the buffer's end | 13 |
 | SW-1 Unsupported ABR rules are disabled at module load time, and kept off | 7 |
 | SW-2 The ABR quality check is enabled only at buffer events; it is disabled during all other downloads | 9 |
@@ -2838,7 +2892,7 @@ ABR decides at buffer directives (SW-2), from a level measured against the playh
 | SW-5 A home representation switch releases what the outgoing representation queued | 12 |
 | SW-6 A re-requested init segment replays the defense's init cycles | 27 |
 | SW-7 A segment fetched again after a resume replaces the buffered copy when it is a better one | 26 |
-| SW-8 A prefetching stream switches up only once its buffer covers the refetch | 26 |
+| SW-8 A prefetching stream switches up only once its buffer covers the refetch | 27 |
 | END-1 `getIsTrailing()` correctly reflects the trailing phase | 3 |
 | END-2 Segment downloading is not marked complete during trailing | 3 |
 | END-3 The schedule timer continues during trailing; the player appears to be buffering | 5 |
@@ -2846,9 +2900,10 @@ ABR decides at buffer directives (SW-2), from a level measured against the playh
 | END-5 The final trailing padding response hands buffering completion back | 7 |
 | END-6 Buffering completion is held while cycles remain unrequested | 14 |
 | END-7 The mock buffer is incremented only when a trailing padding cycle itself contributes simulated time, and the level is reported at once | 12 |
-| END-8 The mock buffer drains during trailing at playback rate, paced by the playhead standing still | 19 |
-| END-9 The mock buffer resets when the stream leaves the trailing phase | 4 |
+| END-8 The mock buffer drains during trailing at playback rate, paced by the playhead standing still | 29 |
+| END-9 The mock buffer resets when the stream leaves the trailing phase | 9 |
 | END-10 No spurious seeks during trailing | 11 |
+| END-11 Playback does not end during trailing | 2 |
 | PROG-1 Progressive flag validation and self-contained seed requirement | 10 |
 | PROG-2 Runtime append and finalize of progressive manifests | 24 |
 | PROG-3 `DodgeHandler` exposes progressive append and finalize by delegation | 6 |
@@ -2857,11 +2912,11 @@ ABR decides at buffer directives (SW-2), from a level measured against the playh
 | SET-1 A plan played through the runtime goes out as written and buffers in order | 2 |
 | SET-2 Members send the same requests: the same sizes, in the same order | 6 |
 | SET-3 Members send each request at the same moment, whatever their media's timing | 15 |
-| SET-4 A shorter member trails while a longer one plays, and their traffic is the same to its end | 2 |
+| SET-4 A shorter member trails while a longer one plays, and their traffic is the same to its end | 5 |
 | SET-5 ABR is shown the same buffer level at the same moments in every member | 3 |
-| **Total** | **1370** |
+| **Total** | **1401** |
 
-The tables list 1,365 tests: 1,318 in the 14 files of
-`test/unit/test/dodge/`, and 47 in dash.js's own test files that pin a hook the Dodge overrides
-use or a change Dodge makes to dash.js's own code. The column above sums to 1,370 because five tests each pin two requirements and are listed
+The tables list 1,396 tests (one of them pending): 1,346 in the 14 files of
+`test/unit/test/dodge/`, and 50 in dash.js's own test files that pin a hook the Dodge overrides
+use or a change Dodge makes to dash.js's own code. The column above sums to 1,401 because five tests each pin two requirements and are listed
 under both: `rejects an override group fetched after its index was flushed` under MAN-4 and MAN-6; `a complete manifest is held to the same rule as a progressive batch` under MAN-6 and PROG-1; `an index past the end of the timeline stalls without advancing` under REQ-8 and STALL-2; `release: real segments released by a trailing-position padding flush are not trailing` under REL-5 and END-7; `two segments released together are each measured by their own append` under REL-9 and PACE-6.

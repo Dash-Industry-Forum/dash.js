@@ -4,6 +4,7 @@ import { expect } from 'chai';
 
 import {
     bufferDirectiveDifference,
+    coinTossDirectives,
     longestStillMs,
     plateauParity,
     playSession,
@@ -18,7 +19,9 @@ import {
  * Members of an anonymity set must be indistinguishable by when their requests go out, not only by their
  * sizes. This test plays members that differ outside their extended manifests' defended streams (holes in
  * the video or the audio, a presentation that ends early, how big a segment is and the path it takes into
- * the SourceBuffer) under identical, controlled network conditions, and compares them request by request.
+ * the SourceBuffer, and two different titles) under identical, controlled network conditions, and compares
+ * them request-by-request, through what a viewer and a page do: seeks, quality switches, and a plan
+ * delivered in batches while it plays.
  *
  * Run it on its own, not with the other functional tests, one browser at a time: it compares
  * sessions to the millisecond, and anything else running on the machine adds noise to them.
@@ -26,10 +29,20 @@ import {
  *   npx karma start test/functional/config/karma.functional.conf.cjs \
  *       --configfile=local-timing --streamsfile=dodge-timing
  *
+ * --configfile=local-timing-firefox runs it in Firefox. --streamsfile=dodge-timing-long runs a set of two
+ * 25-minute members instead (about two hours), past dash.js's long-form threshold, which the default run's
+ * one-minute members do not reach.
+ *
  * The stream file turns on a local origin (test/functional/lib/dodge-timing/origin.cjs) that serves
- * Akamai's Big Buck Bunny from a cache (DODGE_TIMING_CACHE, downloaded on first use) at a paced rate,
- * rewritten per member. DODGE_TIMING_OUT, if set, is where the origin writes each session's full record.
- * The whole file takes about 40 minutes to run.
+ * Akamai's Big Buck Bunny and Axinom's Tears of Steel from a cache (DODGE_TIMING_CACHE, downloaded on first use)
+ * at a paced rate, rewritten per member. DODGE_TIMING_OUT, if set, is where the origin writes each session's full
+ * record. The default run takes about 70 minutes.
+ *
+ * A vector names its set and members, the rate, and how long the reference plays (`durationS`, and `playS` where
+ * seeks make a session longer), and may add a viewer's seeks (`seeks`), a plan delivered as a seed and batches
+ * (`progressive`), settings for every member or one (`settings`, `memberSettings`), and, for members that are
+ * different titles, `representationsByRole` (compare which representation each request goes to as the
+ * member's own or another, since they share none).
  *
  * With the schedule's random wait off, the defended schedule is deterministic, so a leak shows as a
  * difference rather than as a shifted distribution. Three comparisons, each against what two sessions of
@@ -84,11 +97,12 @@ const LEVEL_TOLERANCE_MS = 10;
 const BUFFER_DIRECTIVE_TOLERANCE_MS = 0.5;
 const BUFFER_DIRECTIVE_T = 4;
 
-// Flips, buffer directives after which a member's next burst left a poll before or after the reference's: a
-// member fails with more than FLIP_FACTOR times the calibration pair's, and more than MIN_FLIP_ALLOWANCE, since
-// two sessions of one member see a few when a level crossing falls near a poll.
-const FLIP_FACTOR = 2;
-const MIN_FLIP_ALLOWANCE = 2;
+// Flips, buffer directives after which a member's next burst left a poll before or after the reference's. Where
+// the level reaches the target within a millisecond or so of a poll, the side a session falls on is chance: there
+// the reference's repetitions, or the member's, disagree among themselves, and those buffer directives are set
+// aside. A member fails with more than FLIP_ALLOWANCE flips at the rest, which one buffer directive a poll
+// from the reference's in each of three repetitions exceeds.
+const FLIP_ALLOWANCE = 2;
 
 // A still longer than this is a frozen picture.
 const FROZEN_MS = 3000;
@@ -156,7 +170,7 @@ Utils.getTestvectorsForTestcase(TESTCASE).filter((item) => item.timing).forEach(
     const pollMs = _pollMs(timing);
 
     describe(`${TESTCASE} - ${item.name}`, function () {
-        this.timeout((timing.durationS + 90) * 1000);
+        this.timeout(((timing.playS || timing.durationS) + 90) * 1000);
 
         const plan = [];
         for (let r = 0; r < timing.repetitions; r++) {
@@ -211,7 +225,10 @@ Utils.getTestvectorsForTestcase(TESTCASE).filter((item) => item.timing).forEach(
             rate: timing.rate,
             settings: _settings(timing, member),
             durationS: timing.durationS,
-            seek: timing.seek
+            playS: timing.playS,
+            seek: timing.seek,
+            seeks: timing.seeks,
+            progressive: timing.progressive
         });
 
         if (!warmUpScheduled) {
@@ -252,8 +269,8 @@ Utils.getTestvectorsForTestcase(TESTCASE).filter((item) => item.timing).forEach(
         it('The members fetch the same representations at the same requests', () => {
             pairs().forEach((pair) => {
                 MEDIA_TYPES.forEach((type) => {
-                    const a = representationSequence(pair.a, type);
-                    const b = representationSequence(pair.b, type);
+                    const a = representationSequence(pair.a, type, !!timing.representationsByRole);
+                    const b = representationSequence(pair.b, type, !!timing.representationsByRole);
                     const at = a.findIndex((id, i) => id !== b[i]);
                     expect(at, `${pair.label}'s ${type} representations part at request ${at}: ` +
                         `${a.slice(Math.max(0, at - 2), at + 3)} against ${b.slice(Math.max(0, at - 2), at + 3)}`)
@@ -307,13 +324,25 @@ Utils.getTestvectorsForTestcase(TESTCASE).filter((item) => item.timing).forEach(
             pairs().forEach((pair) => {
                 byLabel.set(pair.label, (byLabel.get(pair.label) || []).concat([[pair.a, pair.b]]));
             });
+            const sessionsOf = (member) => {
+                const sessions = [];
+                for (let r = 0; r < timing.repetitions; r++) {
+                    sessions.push(find(member, 'defended', r));
+                }
+                return sessions.filter(Boolean);
+            };
             const flips = new Map();
             byLabel.forEach((sessionPairs, label) => {
                 MEDIA_TYPES.forEach((type) => {
-                    const d = bufferDirectiveDifference(sessionPairs, type, pollMs);
+                    const setAside = coinTossDirectives(sessionsOf(timing.reference), type, pollMs);
+                    if (label !== 'calibration') {
+                        coinTossDirectives(sessionsOf(label), type, pollMs).forEach((cycle) => setAside.add(cycle));
+                    }
+                    const d = bufferDirectiveDifference(sessionPairs, type, pollMs, setAside);
                     flips.set(label + ' ' + type, d.flips);
                     _report('buffer-directive', { vector: item.name, pair: label, type, n: d.n, flips: d.flips,
-                        meanMs: _round(d.meanMs), seMs: _round(d.seMs), sdMs: _round(d.sdMs) });
+                        setAside: [...setAside].sort((x, y) => x - y), meanMs: _round(d.meanMs), seMs: _round(d.seMs),
+                        sdMs: _round(d.sdMs) });
                     if (asserted && d.n > 1 && Math.abs(d.meanMs) > BUFFER_DIRECTIVE_TOLERANCE_MS &&
                             Math.abs(d.meanMs) > BUFFER_DIRECTIVE_T * d.seMs) {
                         failures.push({ label, text: `${label} ${type}: ${d.meanMs.toFixed(2)} ms ` +
@@ -321,18 +350,17 @@ Utils.getTestvectorsForTestcase(TESTCASE).filter((item) => item.timing).forEach(
                     }
                 });
             });
-            // Flips are set aside from the mean above; a member with many more of them than the calibration pair
-            // puts its bursts a poll from the reference's.
+            // Flips are left out of the mean above; a member with more of them than FLIP_ALLOWANCE, where neither
+            // its repetitions nor the reference's disagree, puts its bursts a poll from the reference's.
             byLabel.forEach((sessionPairs, label) => {
                 if (label === 'calibration' || !asserted) {
                     return;
                 }
                 MEDIA_TYPES.forEach((type) => {
                     const memberFlips = flips.get(label + ' ' + type) || 0;
-                    const calibrationFlips = flips.get('calibration ' + type) || 0;
-                    if (memberFlips > Math.max(MIN_FLIP_ALLOWANCE, FLIP_FACTOR * calibrationFlips)) {
+                    if (memberFlips > FLIP_ALLOWANCE) {
                         failures.push({ label, text: `${label} ${type}: ${memberFlips} buffer directives a poll ` +
-                            `from the reference's, the calibration pair ${calibrationFlips}` });
+                            `from the reference's` });
                     }
                 });
             });
@@ -388,12 +416,15 @@ Utils.getTestvectorsForTestcase(TESTCASE).filter((item) => item.timing).forEach(
             });
         }
 
+        // A vector that sets `stalls` makes the rate fall below the media's on purpose: there, a still counts only
+        // while the playhead moves on.
         it('No defended session froze the picture', () => {
             records.forEach((record, k) => {
                 if (plan[k].kind !== 'defended') {
                     return;
                 }
-                expect(longestStillMs(record), `${plan[k].member} stood still`).to.be.below(FROZEN_MS);
+                expect(longestStillMs(record, { whilePlaying: !!timing.stalls }), `${plan[k].member} stood still`)
+                    .to.be.below(FROZEN_MS);
             });
         });
     });

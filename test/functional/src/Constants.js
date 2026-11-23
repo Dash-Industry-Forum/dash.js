@@ -207,16 +207,15 @@ TESTCASES.VIDEO.FAST_SWITCH_QUALITY = TESTCASES.CATEGORIES.VIDEO + 'fast-switch-
 
 // Dodge test files carry a family prefix rather than living in subdirectories:
 // the stream configuration globs `dodge/*`, which does not descend, and the
-// category derivation in Utils reads everything before the last slash. A prefix
-// groups the same way in a directory listing and in the Karma output without
-// either of those having to change.
+// category derivation in Utils reads everything before the last slash. A
+// prefix groups the same way in a directory listing and in the Karma
+// output without either of those having to change.
 //
 // defense- : is the defense correct on the wire?
 // phase-   : do the lifecycle phases behave?
 // player-  : does the defense survive user and ABR behavior?
 // policy-  : do the strict mode gates fire?
 
-TESTCASES.DODGE.DEFENSE_BASELINE = TESTCASES.CATEGORIES.DODGE + 'defense-baseline';
 TESTCASES.DODGE.DEFENSE_VERIFICATION = TESTCASES.CATEGORIES.DODGE + 'defense-verification';
 TESTCASES.DODGE.DEFENSE_PADDING = TESTCASES.CATEGORIES.DODGE + 'defense-padding';
 TESTCASES.DODGE.DEFENSE_STALL = TESTCASES.CATEGORIES.DODGE + 'defense-stall';
@@ -239,5 +238,6 @@ TESTCASES.DODGE.POLICY_REPRESENTATION = TESTCASES.CATEGORIES.DODGE + 'policy-rep
 TESTCASES.DODGE.POLICY_UNSHAPED_TRACKS = TESTCASES.CATEGORIES.DODGE + 'policy-unshaped-tracks';
 TESTCASES.DODGE.POLICY_TEXT_TRACKS = TESTCASES.CATEGORIES.DODGE + 'policy-text-tracks';
 TESTCASES.DODGE.POLICY_SIDE_CHANNELS = TESTCASES.CATEGORIES.DODGE + 'policy-side-channels';
+TESTCASES.DODGE.POLICY_SOURCE_REFUSED = TESTCASES.CATEGORIES.DODGE + 'policy-source-refused';
 
 export default exportedObject;

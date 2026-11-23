@@ -379,6 +379,30 @@ describe('Dodge anonymity set', function () {
             expect(b.wire.filter((r) => r.trail && r.mediaType === 'audio').length).to.be.above(0);
             expectSameTraffic(a, b);
         });
+        
+        it.skip('the shorter trails in both media types through a wait of the longer\'s for video', async function () {
+            // The longer member plays 60 s, the shorter 16; the network slows from 20 s to 40 s, well into the
+            // shorter's trailing padding.
+            const longer = A_SIZES.concat(A_SIZES, A_SIZES.slice(0, 6));
+            const longerAudio = longer.map((z, i) => (i % 3 ? 1200 : 1600));
+            const slowFrom = T0 + 20000;
+            const slowTo = T0 + 40000;
+            // 10 kbit/s: a segment's video (3,000 or 9,000 bytes) takes 2.4 or 7.2 s, its audio (1,200 or 1,600) 1.0
+            // or 1.3 s.
+            const slow = { bitsPerSecond: (at) => (at >= slowFrom && at < slowTo ? 10000 : 100e6) };
+            let waitedMs = null;
+            setTimeout(() => {
+                waitedMs = sessions[0].playhead.starvedMs;
+            }, slowTo - T0);
+            const [a, b] = await play([
+                { name: 'a', media: title(longer), audio: title(longerAudio), session: slow },
+                { name: 'b', media: title(B_SIZES.slice(0, 8)), audio: title(B_AUDIO.slice(0, 8)), session: slow }
+            ], 150000);
+
+            expect(waitedMs, 'the longer member never waited for media').to.be.above(1000);
+            expect(b.wire.filter((r) => r.trail && r.mediaType === 'audio' && r.at >= slowFrom).length).to.be.above(0);
+            expectSameTraffic(a, b);
+        });
     });
 
     describe('two members of different length', function () {
@@ -397,6 +421,25 @@ describe('Dodge anonymity set', function () {
             expectSameTraffic(a, b);
             expect(appendedSegments(a).length).to.equal(12);
             expect(appendedSegments(b).length).to.equal(8);
+        });
+
+        // A member banks what its segments run longer or shorter than the MPD says (PACE-6), and
+        // carries it into its trailing phase, so its level is the longer member's at every moment
+        // (END-8). The phase begins when the last content cycle is requested, before that segment
+        // is appended, and that append is not a seek out of the phase (END-9). A 20 ms poll shows
+        // a shift of any size, where dash.js's 500 ms shows one only when it crosses a poll.
+        [{ 6: 2.1, 7: 2.1 }, { 6: 1.9, 7: 1.9 }].forEach((seconds) => {
+            const how = seconds[7] > SEGMENT ? 'longer' : 'shorter';
+            it(`the shorter trails while the longer plays, its last segments ${how} than the MPD says`, async function () {
+                const poll = { settings: { streaming: { scheduling: { defaultTimeout: 20 } } } };
+                const [a, b] = await play([
+                    { name: 'a', media: title(A_SIZES), session: poll },
+                    { name: 'b', media: title(B_SIZES.slice(0, 8), { seconds }), session: poll }
+                ]);
+
+                expect(b.wire.filter((r) => r.trail).length).to.be.above(0);
+                expectSameTraffic(a, b);
+            });
         });
 
         // Every data buffer directive turns ABR's quality check on, whether or

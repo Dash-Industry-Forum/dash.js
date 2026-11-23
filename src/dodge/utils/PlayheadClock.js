@@ -60,13 +60,19 @@ export function createPlayheadClock() {
     let timeInSeconds = 0;
     let wallClockInSeconds = 0;
     let playbackRate = 1;
-    // Media time played while running, at the playback rate, never capped by the buffer ends:
-    // how far a player whose media never ran out would have played.
-    let runInSeconds = 0;
+    // Media time the clock stood where the buffer ends while it ran, at the playback rate: how far a player
+    // whose media never ran out would have played on meanwhile.
+    let standstillInSeconds = 0;
     // Per media type ('video', 'audio'), where its buffered media ends; the clock never passes the lowest.
     const bufferEndsInSeconds = new Map();
     // A seek of the viewer's moved the clock, and the element has not played since.
     let isAwaitingPlay = false;
+    // A seek of the viewer's moved the clock, and no media type has reported media past its target since.
+    let isAwaitingMedia = false;
+    // How many seeks of the viewer's the clock has taken during playback, and its standstill at the last:
+    // the trailing phase gives back what a shorter member drained before such a seek.
+    let seekCount = 0;
+    let standstillAtLastSeekInSeconds = 0;
 
     // The earliest buffered end over all media types: playback cannot go past it without stalling.
     function _getEarliestBufferEnd() {
@@ -78,14 +84,21 @@ export function createPlayheadClock() {
     }
 
     // Move the clock forward by the wall time elapsed since the last call, times the playback rate,
-    // capped at the earliest buffer end.
+    // capped at the earliest buffer end; what the cap holds back is standstill. The wait at a seek's
+    // target is not: every member waits there for the release of the target's segment.
     function _advance(nowInSeconds) {
         if (isRunning) {
             const stepInSeconds = playbackRate * (nowInSeconds - wallClockInSeconds);
-            runInSeconds += stepInSeconds;
-            // Never back: an end reported below the clock leaves it where it is.
-            timeInSeconds = Math.max(timeInSeconds,
-                Math.min(timeInSeconds + stepInSeconds, _getEarliestBufferEnd()));
+            const endInSeconds = _getEarliestBufferEnd();
+            if (isAwaitingMedia && endInSeconds > timeInSeconds) {
+                isAwaitingMedia = false;
+            }
+            if (!isAwaitingMedia) {
+                // Never back: an end reported below the clock leaves it where it is.
+                const advancedInSeconds = Math.max(0, Math.min(stepInSeconds, endInSeconds - timeInSeconds));
+                timeInSeconds += advancedInSeconds;
+                standstillInSeconds += stepInSeconds - advancedInSeconds;
+            }
         }
         wallClockInSeconds = nowInSeconds;
     }
@@ -137,6 +150,7 @@ export function createPlayheadClock() {
         isAnchored = false;
         isRunning = false;
         isAwaitingPlay = false;
+        isAwaitingMedia = false;
         bufferEndsInSeconds.clear();
     }
 
@@ -163,6 +177,9 @@ export function createPlayheadClock() {
             bufferEndsInSeconds.set(type, targetInSeconds);
         });
         isAwaitingPlay = true;
+        isAwaitingMedia = true;
+        seekCount += 1;
+        standstillAtLastSeekInSeconds = standstillInSeconds;
     }
 
     /**
@@ -217,17 +234,37 @@ export function createPlayheadClock() {
     }
 
     /**
-     * Media time played since the clock was created, while it ran, and at the
-     * playback rate, past the buffer ends: what a player whose media never ran
-     * out would have played. Only differences mean anything. The trailing phase
-     * drains a shorter member's level by it, as a longer member's falls.
+     * Media time the clock has stood where the buffer ends while it ran, at the
+     * playback rate: how far a player whose media never ran out would have played
+     * on meanwhile. A seek of the viewer's is a jump, not playback, and the wait
+     * at its target is every member's, so neither counts. Only differences mean
+     * anything. The trailing phase drains a shorter member's level by it, as a
+     * longer member's falls while its playhead plays on.
      *
      * @param {number} nowInSeconds - Wall clock.
      * @returns {number}
      */
-    function getRunTime(nowInSeconds) {
+    function getStandstillTime(nowInSeconds) {
         _advance(nowInSeconds);
-        return runInSeconds;
+        return standstillInSeconds;
+    }
+
+    /**
+     * How many seeks of the viewer's the clock has taken during playback.
+     *
+     * @returns {number}
+     */
+    function getSeekCount() {
+        return seekCount;
+    }
+
+    /**
+     * The standstill time (getStandstillTime) when the clock took the last seek of the viewer's.
+     *
+     * @returns {number}
+     */
+    function getStandstillTimeAtLastSeek() {
+        return standstillAtLastSeekInSeconds;
     }
 
     return {
@@ -238,7 +275,9 @@ export function createPlayheadClock() {
         setRate,
         setEnd,
         getTime,
-        getRunTime,
+        getStandstillTime,
+        getSeekCount,
+        getStandstillTimeAtLastSeek,
         isUnderWay,
     };
 }
