@@ -107,6 +107,8 @@ function DodgeHandler(config) {
         getStrictMode,
         playheadClock,
         isTurningAbrRulesOff = false,
+        // Classes whose Dodge override registerExtensions could not register: an application extended them first.
+        displacedOverrides = [],
         // Per period, each representation's siblings in MPD order, as the post-parse gate read them.
         parsedSiblingsByPeriod = null,
         instance;
@@ -119,7 +121,7 @@ function DodgeHandler(config) {
         logger = debug.getLogger(instance);
         defenseRegistry = DefenseRegistry(context).getInstance();
         dashManifestModel = DashManifestModel(context).getInstance();
-        getStrictMode = createStrictModeReader(settings, logger);
+        getStrictMode = createStrictModeReader(settings, logger, () => defenseRegistry.getStrictModeAtLoad());
         streamState = new Map();
         // One clock per player instance, shared by the video and audio buffer controllers.
         playheadClock = createPlayheadClock();
@@ -138,12 +140,23 @@ function DodgeHandler(config) {
         // Set override to true: we only want to replace specific functions
         // (the ones defined in the Dodge controllers). Others should remain
         // unchanged, as in default dash.js
-        mediaPlayer.extend('DashHandler', DodgeDashHandlerOverride, true);
-        mediaPlayer.extend('BufferController', DodgeBufferControllerOverride, true);
-        mediaPlayer.extend('ScheduleController', DodgeScheduleControllerOverride, true);
-        mediaPlayer.extend('GapController', DodgeGapControllerOverride, true);
-        mediaPlayer.extend('FetchLoader', DodgeFetchLoaderOverride, true);
-        mediaPlayer.extend('XHRLoader', DodgeXHRLoaderOverride, true);
+        const overrides = {
+            DashHandler: DodgeDashHandlerOverride,
+            BufferController: DodgeBufferControllerOverride,
+            ScheduleController: DodgeScheduleControllerOverride,
+            GapController: DodgeGapControllerOverride,
+            FetchLoader: DodgeFetchLoaderOverride,
+            XHRLoader: DodgeXHRLoaderOverride
+        };
+        Object.keys(overrides).forEach(name => mediaPlayer.extend(name, overrides[name], true));
+        // FactoryMaker keeps the first extension of a name: one an application
+        // registered before the module leaves that part of the defense out.
+        displacedOverrides = Object.keys(overrides)
+            .filter(name => !context[name] || context[name].instance !== overrides[name]);
+        if (displacedOverrides.length > 0) {
+            logger.error('The application extended ' + displacedOverrides.join(', ') +
+                ' before Dodge registered, so Dodge does not run there');
+        }
         _applyAbrRules();
     }
 
@@ -229,6 +242,16 @@ function DodgeHandler(config) {
         // sidecar text, XLink, DRM, content steering, DVB reporting - is checked
         // after DashParser has run, by rejectIfUnshapedTracks(), rejectIfTitleShapesTraffic(),
         // and _warnAboutSideChannels(). The checks below need only the settings.
+        if (displacedOverrides.length > 0) {
+            if (strictMode !== DodgeConstants.STRICT_MODE.NONE) {
+                logger.error('Dodge does not run in ' + displacedOverrides.join(', ') +
+                    ', which the application extended first; blocking playback');
+                _triggerStrictModeError(url);
+                return false;
+            }
+            logger.warn('Dodge does not run in ' + displacedOverrides.join(', ') + ', which the application extended first');
+        }
+
         if (strictMode === DodgeConstants.STRICT_MODE.NONE) {
             logger.warn('Dodge strictMode is disabled, undefended representations will fall back to vanilla dash.js without any defense!');
         }
@@ -284,6 +307,8 @@ function DodgeHandler(config) {
                 logger.warn('strictMode max: content steering is enabled, consider disabling to reduce extra traffic');
             }
         }
+
+        defenseRegistry.setStrictModeAtLoad(strictMode);
 
         return {
             mpd: extended['start']['mpd'],
@@ -910,6 +935,83 @@ function DodgeHandler(config) {
             DodgeErrors.DODGE_STRICT_MODE_ERROR_MESSAGE + 'representations removed by the capability check'
         );
         eventBus.trigger(events.ERROR, { error: error });
+        return true;
+    }
+
+    /**
+     * Under 'max', a request the padding cannot bring to a length every draw
+     * reaches is not sent (WIRE-2): its own URL and Range header would be on the
+     * wire. A media or init request stalls its stream, as a failed download does
+     * (STALL-3); a request of no stream, the manifest's, refuses the source.
+     *
+     * @param {Object} [request] - The FragmentRequest, absent for a manifest request.
+     * @param {string} url - The request URL, for the error message.
+     * @returns {boolean} True when the request must not be sent.
+     */
+    function refuseUnpaddedRequest(request, url) {
+        if (getStrictMode() !== DodgeConstants.STRICT_MODE.MAX) {
+            return false;
+        }
+        const streamInfo = request && request.representation && request.representation.mediaInfo
+            ? request.representation.mediaInfo.streamInfo : null;
+        if (streamInfo && request.mediaType) {
+            _getStreamState(streamInfo.id).stalled.add(request.mediaType);
+            logger.error(request.mediaType + ' request is longer than dodge.paddingLengthBase, so its own length ' +
+                'would be on the wire; not sent, stalling to preserve defense pattern. URL: ' + url);
+        } else {
+            logger.error('Request is longer than dodge.paddingLengthBase, so its own length would be on the wire; ' +
+                'not sent. URL: ' + url);
+            _triggerStrictModeError(url);
+        }
+        return true;
+    }
+
+    /**
+     * An application's retrieveManifest() or refreshManifest() while a defended
+     * source is in force. dash.js hands a retrieved manifest to the playing
+     * source's ManifestUpdater as an update of that source, and an extended
+     * manifest, retrieved or refreshed, is a new source here, which drops the
+     * plan, the partial segments, and the playhead clock of the one playing.
+     * Refused under every strict mode before anything is requested; under
+     * `strictMode: false`, warned and loaded. Playback goes on either way, so
+     * no ERROR event is raised: the refusal goes to the application's callback.
+     *
+     * @param {string} [url] - The manifest asked for, for the message.
+     * @returns {DashJSError|null} The refusal, or null to go ahead.
+     */
+    function refuseManifestReload(url) {
+        if (!defenseRegistry.hasContent()) {
+            return null;
+        }
+        const what = url ? 'the manifest at ' + url : 'the source\'s manifest again';
+        if (getStrictMode() === DodgeConstants.STRICT_MODE.NONE) {
+            logger.warn('Loading ' + what + ' while a defended source plays: dash.js updates the playing ' +
+                'source with it, and an extended manifest replaces its defense');
+            return null;
+        }
+        logger.error('Not loading ' + what + ' while a defended source plays: dash.js would update the playing ' +
+            'source with it, and an extended manifest would replace its defense');
+        return new DashJSError(
+            DodgeErrors.DODGE_STRICT_MODE_ERROR_CODE,
+            'DODGE_STRICT_MODE_ERROR: a manifest was asked for while a defended source plays: ' +
+                (url || '(the source)')
+        );
+    }
+
+    /**
+     * A source handed to the player as a parsed manifest object, not a URL,
+     * reaches neither tryProcessExtendedManifest nor the gates that run on the
+     * parsed manifest, so to Dodge it is a plain MPD. Under 'manifest' and
+     * 'max', which play nothing but extended manifests (SRC-2), it is refused.
+     *
+     * @returns {boolean} True when refused and the source must not be loaded.
+     */
+    function rejectManifestObject() {
+        const strictMode = getStrictMode();
+        if (strictMode !== DodgeConstants.STRICT_MODE.MANIFEST && strictMode !== DodgeConstants.STRICT_MODE.MAX) {
+            return false;
+        }
+        _triggerStrictModeError('(a manifest object)');
         return true;
     }
 
@@ -2343,6 +2445,9 @@ function DodgeHandler(config) {
         rejectParsedManifest,
         getBufferController,
         rejectIfFilteredRepresentations,
+        rejectManifestObject,
+        refuseManifestReload,
+        refuseUnpaddedRequest,
         rejectIfDynamic,
         rejectIfTitleShapesTraffic,
         rejectIfRangeDiscovery,

@@ -602,6 +602,8 @@ function MediaPlayer() {
             return;
         }
         if (source) {
+            // Dodge registers its overrides before any stream processor exists, as attachView() does.
+            _detectDodge();
             _initializePlayback(providedStartTime);
         } else {
             throw SOURCE_NOT_ATTACHED_ERROR;
@@ -2264,13 +2266,25 @@ function MediaPlayer() {
     /**
      * Allows application to retrieve a manifest.  Manifest loading is asynchronous and requires the app-provided callback function
      *
+     * With the Dodge module loaded, an extended manifest retrieved this way is not processed as one, and while a
+     * defended source plays the request is refused under every `dodge.strictMode` but `false`: the callback receives
+     * a `DODGE_STRICT_MODE_ERROR_CODE` error and nothing is loaded.
+     *
      * @param {string} url - url the manifest url
      * @param {function} callback - A Callback function provided when retrieving manifests
      * @memberof module:MediaPlayer
      * @instance
      */
     function retrieveManifest(url, callback) {
-        let manifestLoader = _createManifestLoader();
+        // Dodge: a defended source in force is not to be updated or replaced from here (SRC-6).
+        const refusal = dodgeHandler && dodgeHandler.refuseManifestReload ?
+            dodgeHandler.refuseManifestReload(url) : null;
+        if (refusal) {
+            callback(null, refusal);
+            return;
+        }
+        // Dodge takes any extended manifest a loader hands it as a new source, so this loader goes without it.
+        let manifestLoader = _createManifestLoader(false);
         let self = this;
 
         const handler = function (e) {
@@ -2363,6 +2377,9 @@ function MediaPlayer() {
     /**
      *  Reload the manifest that the player is currently using.
      *
+     *  With the Dodge module loaded and a defended source playing, refused under every `dodge.strictMode` but
+     *  `false`: the callback receives a `DODGE_STRICT_MODE_ERROR_CODE` error and nothing is loaded.
+     *
      *  @memberof module:MediaPlayer
      *  @param {function} callback - A Callback function provided when retrieving manifests
      *  @instance
@@ -2374,6 +2391,16 @@ function MediaPlayer() {
 
         if (!isReady()) {
             return callback(null, SOURCE_NOT_ATTACHED_ERROR);
+        }
+
+        // Dodge: a refreshed extended manifest is a new source to the module (SRC-6).
+        const refusal = dodgeHandler && dodgeHandler.refuseManifestReload ?
+            dodgeHandler.refuseManifestReload() : null;
+        if (refusal) {
+            if (typeof callback === 'function') {
+                callback(null, refusal);
+            }
+            return;
         }
 
         let self = this;
@@ -2763,14 +2790,14 @@ function MediaPlayer() {
         segmentBaseController.initialize();
     }
 
-    function _createManifestLoader() {
+    function _createManifestLoader(withDodge = true) {
         return ManifestLoader(context).create({
             debug: debug,
             errHandler: errHandler,
             dashMetrics: dashMetrics,
             mediaPlayerModel: mediaPlayerModel,
             mssHandler: mssHandler,
-            dodgeHandler: dodgeHandler,
+            dodgeHandler: withDodge ? dodgeHandler : null,
             settings: settings
         });
     }
@@ -3031,7 +3058,8 @@ function MediaPlayer() {
 
             if (typeof source === 'string') {
                 streamController.load(source, startTime);
-            } else {
+            } else if (!(dodgeHandler && dodgeHandler.rejectManifestObject && dodgeHandler.rejectManifestObject())) {
+                // Dodge: a manifest object never reaches the extended manifest's checks.
                 streamController.loadWithManifest(source, startTime);
             }
         }

@@ -1522,6 +1522,30 @@ describe('DodgeDashHandlerOverride', function () {
         });
     });
 
+    // CFG-7: the mode the defense set was accepted under holds until the set is dropped.
+    describe('strictMode lowered after the defense set was accepted', function () {
+        let settings;
+
+        beforeEach(function () {
+            settings = Settings(context).getInstance();
+            settings.update({ dodge: { strictMode: false } });
+        });
+
+        afterEach(function () {
+            settings.update({ dodge: { strictMode: false } });
+        });
+
+        it('a representation without an entry is still not requested', function () {
+            defenseController.addExtendedManifest(makeManifest());
+            defenseController.setStrictModeAtLoad('representation');
+            const unknownRep = Object.assign({}, rep, { id: 'unknown_label' });
+            override.updateDefendedStreamInfo(unknownRep);
+            const result = override.getInitRequest({}, unknownRep);
+            expect(mockParent.getInitRequest.called).to.be.false; // jshint ignore:line
+            expect(result).to.be.null; // jshint ignore:line
+        });
+    });
+
     describe('strictMode = representation', function () {
         let settings;
 

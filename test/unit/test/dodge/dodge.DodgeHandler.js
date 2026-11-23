@@ -13,6 +13,7 @@ import Debug from '../../../../src/core/Debug.js';
 import DodgeScheduleControllerOverride from '../../../../src/dodge/overrides/DodgeScheduleControllerOverride.js';
 import { createDodgeContext, releaseDodgeContexts } from '../../helpers/DodgeContexts.js';
 import { HTTPRequest } from '../../../../src/streaming/vo/metrics/HTTPRequest.js';
+import FactoryMaker from '../../../../src/core/FactoryMaker.js';
 
 import sinon from 'sinon';
 import { expect } from 'chai';
@@ -1158,6 +1159,250 @@ describe('DodgeHandler', function () {
         });
     });
 
+    // FactoryMaker keeps the first extension of a name, so an application that extends a loader or a handler before
+    // the module registers would leave that part of the defense out without a word.
+    describe('overrides an application registered first', function () {
+        const MPD = '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet mimeType="video/mp4">'
+            + '<Representation id="video_1000k" bandwidth="1000000"/></AdaptationSet></Period></MPD>';
+        const MANIFEST = JSON.stringify({
+            start: { mpd: MPD, base_uri: 'https://example.com/' },
+            streams: [{ label: 'video_1000k', init: [{ range: '0-855' }], data: [{ index: 0, buffer: true }] }]
+        });
+        let ownContext, handler, settings, errorSpy, listener, loggerSpy;
+
+        function create() {
+            handler = DodgeHandler(ownContext).create({
+                eventBus: EventBus(ownContext).getInstance(),
+                events: Events,
+                settings,
+                streamController: null,
+                mediaPlayer: {
+                    extend: (name, child, override) => FactoryMaker.extend(name, child, override, ownContext),
+                    updateSettings: (s) => settings.update(s)
+                }
+            });
+        }
+
+        beforeEach(function () {
+            ownContext = createDodgeContext();
+            settings = Settings(ownContext).getInstance();
+            loggerSpy = {
+                fatal: sinon.spy(), error: sinon.spy(), warn: sinon.spy(), info: sinon.spy(), debug: sinon.spy()
+            };
+            sinon.stub(Debug(ownContext).getInstance(), 'getLogger').returns(loggerSpy);
+            listener = {};
+            errorSpy = sinon.spy();
+            EventBus(ownContext).getInstance().on(Events.ERROR, errorSpy, listener);
+        });
+
+        afterEach(function () {
+            EventBus(ownContext).getInstance().off(Events.ERROR, errorSpy, listener);
+            handler.reset();
+        });
+
+        it('a source is accepted when every override is the module\'s', function () {
+            create();
+            handler.registerExtensions();
+            expect(handler.tryProcessExtendedManifest(MANIFEST, 'v.json')).to.not.equal(false);
+            expect(errorSpy.called).to.be.false; // jshint ignore:line
+        });
+
+        it('an extended manifest is refused when an application extended the XHR loader first', function () {
+            FactoryMaker.extend('XHRLoader', function () {
+                return {};
+            }, true, ownContext);
+            create();
+            handler.registerExtensions();
+            settings.update({ dodge: { strictMode: 'representation' } });
+            expect(handler.tryProcessExtendedManifest(MANIFEST, 'v.json')).to.equal(false);
+            expect(errorSpy.calledOnce).to.be.true; // jshint ignore:line
+            expect(loggerSpy.error.getCalls().map(c => c.args.join(' ')).join(' ')).to.include('XHRLoader');
+        });
+
+        it('strictMode false warns and plays on', function () {
+            FactoryMaker.extend('DashHandler', function () {
+                return {};
+            }, true, ownContext);
+            create();
+            handler.registerExtensions();
+            settings.update({ dodge: { strictMode: false } });
+            expect(handler.tryProcessExtendedManifest(MANIFEST, 'v.json')).to.not.equal(false);
+            expect(loggerSpy.warn.getCalls().map(c => c.args.join(' ')).join(' ')).to.include('DashHandler');
+        });
+    });
+
+    // WIRE-2: under 'max', a request whose own length the padding cannot hide is not sent.
+    describe('refuseUnpaddedRequest', function () {
+        let ownContext, handler, settings, internalSpy, listener;
+        const request = {
+            mediaType: 'video',
+            representation: { mediaInfo: { streamInfo: { id: 'stream-1' } } }
+        };
+
+        beforeEach(function () {
+            ownContext = createDodgeContext();
+            settings = Settings(ownContext).getInstance();
+            handler = DodgeHandler(ownContext).create({
+                eventBus: EventBus(ownContext).getInstance(),
+                events: Events,
+                settings,
+                streamController: null,
+                mediaPlayer: { extend: () => {}, updateSettings: () => {} }
+            });
+            listener = {};
+            internalSpy = sinon.spy();
+            EventBus(ownContext).getInstance().on(Events.INTERNAL_MANIFEST_LOADED, internalSpy, listener);
+        });
+
+        afterEach(function () {
+            EventBus(ownContext).getInstance().off(Events.INTERNAL_MANIFEST_LOADED, internalSpy, listener);
+            handler.reset();
+        });
+
+        it('under max, a media request is refused and its stream stalled', function () {
+            settings.update({ dodge: { strictMode: 'max' } });
+            expect(handler.refuseUnpaddedRequest(request, 'https://example.com/s.m4s')).to.be.true; // jshint ignore:line
+            expect(handler.isStalled('stream-1', 'video')).to.be.true; // jshint ignore:line
+            expect(handler.isStalled('stream-1', 'audio')).to.be.false; // jshint ignore:line
+        });
+
+        it('under max, a manifest request is refused and the source with it', function () {
+            settings.update({ dodge: { strictMode: 'max' } });
+            expect(handler.refuseUnpaddedRequest(undefined, 'https://example.com/v.json')).to.be.true; // jshint ignore:line
+            expect(internalSpy.calledOnce).to.be.true; // jshint ignore:line
+        });
+
+        ['representation', 'manifest'].forEach(function (mode) {
+            it('under ' + mode + ', the request goes out', function () {
+                settings.update({ dodge: { strictMode: mode } });
+                expect(handler.refuseUnpaddedRequest(request, 'https://example.com/s.m4s')).to.be.false; // jshint ignore:line
+                expect(handler.isStalled('stream-1', 'video')).to.be.false; // jshint ignore:line
+            });
+        });
+
+        // CFG-7: the mode a defended source was accepted under holds until the source is torn down.
+        describe('strictMode changed after a source was accepted', function () {
+            it('lowered, the source keeps the mode it was accepted under', function () {
+                settings.update({ dodge: { strictMode: 'max' } });
+                handler.tryProcessExtendedManifest(JSON.stringify(makeValidManifest()));
+                settings.update({ dodge: { strictMode: false } });
+                expect(handler.refuseUnpaddedRequest(request, 'https://example.com/s.m4s')).to.be.true; // jshint ignore:line
+            });
+
+            it('raised, the new mode applies at once', function () {
+                settings.update({ dodge: { strictMode: 'representation' } });
+                handler.tryProcessExtendedManifest(JSON.stringify(makeValidManifest()));
+                settings.update({ dodge: { strictMode: 'max' } });
+                expect(handler.refuseUnpaddedRequest(request, 'https://example.com/s.m4s')).to.be.true; // jshint ignore:line
+            });
+
+            it('once the source is torn down, the setting alone applies', function () {
+                handler.registerEvents();
+                settings.update({ dodge: { strictMode: 'max' } });
+                handler.tryProcessExtendedManifest(JSON.stringify(makeValidManifest()));
+                EventBus(ownContext).getInstance().trigger(Events.STREAM_TEARDOWN_COMPLETE);
+                settings.update({ dodge: { strictMode: 'representation' } });
+                expect(handler.refuseUnpaddedRequest(request, 'https://example.com/s.m4s')).to.be.false; // jshint ignore:line
+            });
+        });
+    });
+
+    // SRC-6: a manifest an application retrieves or refreshes while a defended source is in force.
+    describe('refuseManifestReload', function () {
+        let ownContext, handler, settings, errorSpy, listener;
+
+        beforeEach(function () {
+            ownContext = createDodgeContext();
+            settings = Settings(ownContext).getInstance();
+            handler = DodgeHandler(ownContext).create({
+                eventBus: EventBus(ownContext).getInstance(),
+                events: Events,
+                settings,
+                streamController: null,
+                mediaPlayer: { extend: () => {}, updateSettings: () => {} }
+            });
+            listener = {};
+            errorSpy = sinon.spy();
+            EventBus(ownContext).getInstance().on(Events.ERROR, errorSpy, listener);
+        });
+
+        afterEach(function () {
+            EventBus(ownContext).getInstance().off(Events.ERROR, errorSpy, listener);
+            handler.reset();
+        });
+
+        it('with no defended source, goes ahead', function () {
+            expect(handler.refuseManifestReload('https://example.com/other.json')).to.be.null; // jshint ignore:line
+        });
+
+        ['representation', 'manifest', 'max'].forEach(function (mode) {
+            it('under ' + mode + ', a defended source in force refuses it, naming the manifest', function () {
+                settings.update({ dodge: { strictMode: mode } });
+                handler.tryProcessExtendedManifest(JSON.stringify(makeValidManifest()));
+                const refusal = handler.refuseManifestReload('https://example.com/other.json');
+                expect(refusal.code).to.equal(DodgeErrors.DODGE_STRICT_MODE_ERROR_CODE);
+                expect(refusal.message).to.include('https://example.com/other.json');
+                // The source that plays is not the one refused, so playback is not told to stop.
+                expect(errorSpy.called).to.be.false; // jshint ignore:line
+            });
+        });
+
+        it('under strictMode false, goes ahead', function () {
+            settings.update({ dodge: { strictMode: false } });
+            handler.tryProcessExtendedManifest(JSON.stringify(makeValidManifest()));
+            expect(handler.refuseManifestReload('https://example.com/other.json')).to.be.null; // jshint ignore:line
+        });
+
+        it('once the source is torn down, goes ahead', function () {
+            handler.registerEvents();
+            handler.tryProcessExtendedManifest(JSON.stringify(makeValidManifest()));
+            EventBus(ownContext).getInstance().trigger(Events.STREAM_TEARDOWN_COMPLETE);
+            expect(handler.refuseManifestReload('https://example.com/other.json')).to.be.null; // jshint ignore:line
+        });
+    });
+
+    // SRC-2: a source handed over as a parsed manifest object never reaches tryProcessExtendedManifest.
+    describe('rejectManifestObject', function () {
+        let ownContext, handler, settings, errorSpy, listener;
+
+        beforeEach(function () {
+            ownContext = createDodgeContext();
+            settings = Settings(ownContext).getInstance();
+            handler = DodgeHandler(ownContext).create({
+                eventBus: EventBus(ownContext).getInstance(),
+                events: Events,
+                settings,
+                streamController: null,
+                mediaPlayer: { extend: () => {}, updateSettings: () => {} }
+            });
+            listener = {};
+            errorSpy = sinon.spy();
+            EventBus(ownContext).getInstance().on(Events.ERROR, errorSpy, listener);
+        });
+
+        afterEach(function () {
+            EventBus(ownContext).getInstance().off(Events.ERROR, errorSpy, listener);
+            handler.reset();
+        });
+
+        ['manifest', 'max'].forEach(function (mode) {
+            it('is refused under strictMode ' + mode + ', and the application told', function () {
+                settings.update({ dodge: { strictMode: mode } });
+                expect(handler.rejectManifestObject()).to.be.true; // jshint ignore:line
+                expect(errorSpy.calledOnce).to.be.true; // jshint ignore:line
+                expect(errorSpy.firstCall.args[0].error.code).to.equal(DodgeErrors.DODGE_STRICT_MODE_ERROR_CODE);
+            });
+        });
+
+        [false, 'representation'].forEach(function (mode) {
+            it('plays as a plain MPD under strictMode ' + JSON.stringify(mode), function () {
+                settings.update({ dodge: { strictMode: mode } });
+                expect(handler.rejectManifestObject()).to.be.false; // jshint ignore:line
+                expect(errorSpy.called).to.be.false; // jshint ignore:line
+            });
+        });
+    });
+
     // An application can turn a rule back on at any time: updateSettings, or resetSettings and a new source.
     describe('ABR rules turned back on', function () {
         let handler, settings, abrRules;
@@ -1174,7 +1419,10 @@ describe('DodgeHandler', function () {
                 events: Events,
                 settings,
                 streamController: null,
-                mediaPlayer: { extend: () => {}, updateSettings: (s) => settings.update(s) }
+                mediaPlayer: {
+                    extend: (name, child, override) => FactoryMaker.extend(name, child, override, context),
+                    updateSettings: (s) => settings.update(s)
+                }
             });
             handler.registerExtensions();
             handler.registerEvents();
@@ -3402,12 +3650,21 @@ describe('DodgeHandler', function () {
         }
 
         // rejectParsedManifest also cross-checks the MPD against the registered
-        // extended manifest, so register one that covers the fixtures' v0.
+        // extended manifest, so register one that covers the fixtures' v0. A source
+        // keeps the strict mode it was accepted under (CFG-7): strictMode false is
+        // set before it is registered, and the warning that strict mode is off
+        // (SRC-4) is not what these tests ask about.
         function gateAll(strictMode, xml) {
+            if (strictMode === false) {
+                settings.update({ dodge: { strictMode } });
+            }
             handler.tryProcessExtendedManifest(JSON.stringify({
                 start: { mpd: xml, base_uri: 'https://example.com/' },
                 streams: [{ label: 'v0', init: [{}], data: [{ index: 0, buffer: true }] }]
             }), 'u');
+            if (strictMode === false) {
+                loggerSpy.warn.resetHistory();
+            }
             settings.update({ dodge: { strictMode } });
             return handler.rejectParsedManifest(dashParser.parse(xml), 'u');
         }
@@ -3716,6 +3973,11 @@ describe('DodgeHandler', function () {
         function gate(strictMode, xml, streams) {
             // Register under the default mode, then switch: the gate reads the
             // mode when it runs, and 'max' would reject unrelated things here.
+            // A source keeps the mode it was accepted under (CFG-7), so a lower
+            // one, strictMode false, is set before it is registered.
+            if (strictMode === false) {
+                settings.update({ dodge: { strictMode } });
+            }
             handler.tryProcessExtendedManifest(JSON.stringify({
                 start: { mpd: xml, base_uri: 'https://example.com/' },
                 streams: streams
@@ -4201,6 +4463,10 @@ describe('DodgeHandler', function () {
             + '<Representation id="v2" bandwidth="4000"/></AdaptationSet></Period></MPD>';
 
         function load(streams, strictMode = 'representation') {
+            // A source keeps the strict mode it was accepted under (CFG-7).
+            if (strictMode === false) {
+                settings.update({ dodge: { strictMode } });
+            }
             handler.tryProcessExtendedManifest(JSON.stringify({
                 start: { mpd: XML, base_uri: 'https://example.com/' }, streams
             }), 'http://example.com/v.json');

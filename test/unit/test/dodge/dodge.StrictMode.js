@@ -117,6 +117,33 @@ describe('Dodge StrictMode', function () {
             expect(second.logger.warn.calledOnce).to.be.true; // jshint ignore:line
         });
     });
+
+    // CFG-7: the checks a defended source passed when it was accepted are not run again.
+    describe('the mode a defended source was accepted under', function () {
+        function readerWith(setting, atLoad) {
+            const settings = { get: () => ({ dodge: { strictMode: setting } }) };
+            return createStrictModeReader(settings, { warn: sinon.spy() }, () => atLoad);
+        }
+
+        it('is not lowered by the setting', function () {
+            expect(readerWith(false, STRICT_MODE.MAX)()).to.equal(STRICT_MODE.MAX);
+            expect(readerWith(STRICT_MODE.REPRESENTATION, STRICT_MODE.MANIFEST)()).to.equal(STRICT_MODE.MANIFEST);
+        });
+
+        it('is raised by the setting', function () {
+            expect(readerWith(STRICT_MODE.MAX, false)()).to.equal(STRICT_MODE.MAX);
+            expect(readerWith(STRICT_MODE.MANIFEST, STRICT_MODE.REPRESENTATION)()).to.equal(STRICT_MODE.MANIFEST);
+        });
+
+        it('is the setting when no source was accepted', function () {
+            expect(readerWith(false, undefined)()).to.equal(false);
+            expect(readerWith(STRICT_MODE.REPRESENTATION, undefined)()).to.equal(STRICT_MODE.REPRESENTATION);
+        });
+
+        it('an unrecognized setting is still max', function () {
+            expect(readerWith('strict', false)()).to.equal(STRICT_MODE.MAX);
+        });
+    });
 });
 
 function resolve(value) {

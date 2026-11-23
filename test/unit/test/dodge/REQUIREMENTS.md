@@ -9,7 +9,7 @@ nothing else; nothing about the content reaches the traffic, its order or its ti
 and where it cannot do both, it refuses the source or stalls the stream rather than fetch undefended.
 The last section tests the second criterion whole, with members of a set played side by side.
 
-- Settings and logging: CFG-1 to CFG-5
+- Settings and logging: CFG-1 to CFG-7
 - The extended manifest: MAN-1 to MAN-12
 - Accepting a source as defended, or refusing it: SRC-1 to SRC-12
 - Traffic outside the plan, and settings to prevent it: POL-1 to POL-8
@@ -171,6 +171,35 @@ The warn-once flag belongs to the caller so that one consumer's warning cannot m
 | `dodge.StrictMode.js` | diagnostic message | quotes a string value so it is distinguishable from the number |
 | `dodge.StrictMode.js` | diagnostic message | shows NaN as NaN rather than as null |
 | `dodge.StrictMode.js` | diagnostic message | reads the setting named in the call, not a fixed one |
+
+### CFG-6 - The module runs wherever the player loads a source
+
+`MediaPlayer` finds the module on the global `dashjs` object and registers its overrides through `FactoryMaker.extend` before any stream processor exists. `attachView()` does it for a player given its element first; `preload()`, which loads a source before there is an element, does it too, so a preloaded source is defended, or refused, as any other.
+
+`FactoryMaker.extend` keeps the first extension of a name, so an application that extends `DashHandler`, `BufferController`, `ScheduleController`, `GapController`, `XHRLoader` or `FetchLoader` before the module registers leaves that part of the defense out without a word: no plan, no padding, no pacing. `registerExtensions()` checks that each of the six is the module's own and reports the ones that are not; `tryProcessExtendedManifest` then refuses an extended manifest under every strict mode, and warns under `strictMode: false`.
+
+| File | Suite | Test |
+|---|---|---|
+| `streaming.MediaPlayer.js` | MediaPlayer: the Dodge module | preload() detects the module before it loads the source |
+| `dodge.DodgeHandler.js` | overrides an application registered first | a source is accepted when every override is the module's |
+| `dodge.DodgeHandler.js` | overrides an application registered first | an extended manifest is refused when an application extended the XHR loader first |
+| `dodge.DodgeHandler.js` | overrides an application registered first | strictMode false warns and plays on |
+
+### CFG-7 - The strict mode a defended source was accepted under holds until the source is dropped
+
+The checks a defended source passes when it is accepted, on the extended manifest, the settings, and the parsed MPD, run once. Afterwards, only the per-request checks read `dodge.strictMode` again: whether a representation without an entry is requested (COV-1), whether a request the padding cannot completely cover goes out (WIRE-2), and whether a manifest request is padded (WIRE-7). A mode lowered during playback would lift those and keep the others. `tryProcessExtendedManifest` therefore records in the registry the mode it accepted the source under, and both readers, the handler's and the DashHandler override's, return the stricter of the setting and that mode until the registry is reset, by a teardown or by the next source. Raising the setting takes effect at once; lowering it, at the next source.
+
+| File | Suite | Test |
+|---|---|---|
+| `dodge.StrictMode.js` | the mode a defended source was accepted under | is not lowered by the setting |
+| `dodge.StrictMode.js` | the mode a defended source was accepted under | is raised by the setting |
+| `dodge.StrictMode.js` | the mode a defended source was accepted under | is the setting when no source was accepted |
+| `dodge.StrictMode.js` | the mode a defended source was accepted under | an unrecognized setting is still max |
+| `dodge.DefenseRegistry.js` | instance | keeps the strict mode its defense set was accepted under until reset |
+| `dodge.DodgeHandler.js` | refuseUnpaddedRequest > strictMode changed after a source was accepted | lowered, the source keeps the mode it was accepted under |
+| `dodge.DodgeHandler.js` | refuseUnpaddedRequest > strictMode changed after a source was accepted | raised, the new mode applies at once |
+| `dodge.DodgeHandler.js` | refuseUnpaddedRequest > strictMode changed after a source was accepted | once the source is torn down, the setting alone applies |
+| `dodge.DodgeDashHandlerOverride.js` | strictMode lowered after the defense set was accepted | a representation without an entry is still not requested |
 
 ---
 
@@ -515,7 +544,7 @@ Without strict mode, invalid JSON or invalid extended manifests return `null` (g
 
 ### SRC-2 - `strictMode` `'manifest'` or `'max'` refuses a source that is not an extended manifest
 
-When `strictMode` is `'manifest'` or `'max'`, non-JSON or invalid extended manifest input causes `tryProcessExtendedManifest` to return `false` and fire `INTERNAL_MANIFEST_LOADED` with `DODGE_STRICT_MODE_ERROR_CODE`. The error message includes the source URL. Valid extended manifests still succeed normally. `'max'` inherits `'manifest'`'s abort behavior: it must not silently degrade to vanilla DASH on an undefendable source.
+When `strictMode` is `'manifest'` or `'max'`, non-JSON or invalid extended manifest input causes `tryProcessExtendedManifest` to return `false` and fire `INTERNAL_MANIFEST_LOADED` with `DODGE_STRICT_MODE_ERROR_CODE`. The error message includes the source URL. Valid extended manifests still succeed normally. `'max'` inherits `'manifest'`'s abort behavior: it must not silently degrade to vanilla DASH on an undefendable source. A source handed to the player as a parsed manifest object, not a URL, reaches neither `tryProcessExtendedManifest` nor the post-parse gates, so to Dodge it is a plain MPD: `MediaPlayer` asks `rejectManifestObject()`, which refuses it under `'manifest'` and `'max'` with the same error, and loads it otherwise.
 
 | File | Suite | Test |
 |---|---|---|
@@ -525,6 +554,12 @@ When `strictMode` is `'manifest'` or `'max'`, non-JSON or invalid extended manif
 | `dodge.DodgeHandler.js` | tryProcessExtendedManifest with strictMode = manifest | valid extended manifest: returns { mpd, baseUri } and does not fire error |
 | `dodge.DodgeHandler.js` | tryProcessExtendedManifest with strictMode = max | non-JSON input: returns false and fires INTERNAL_MANIFEST_LOADED with error |
 | `dodge.DodgeHandler.js` | tryProcessExtendedManifest with strictMode = max | invalid extended manifest JSON: returns false and fires INTERNAL_MANIFEST_LOADED with error |
+| `dodge.DodgeHandler.js` | rejectManifestObject | is refused under strictMode manifest, and the application told |
+| `dodge.DodgeHandler.js` | rejectManifestObject | is refused under strictMode max, and the application told |
+| `dodge.DodgeHandler.js` | rejectManifestObject | plays as a plain MPD under strictMode false |
+| `dodge.DodgeHandler.js` | rejectManifestObject | plays as a plain MPD under strictMode "representation" |
+| `streaming.MediaPlayer.js` | MediaPlayer: the Dodge module | a manifest object the module refuses is not loaded |
+| `streaming.MediaPlayer.js` | MediaPlayer: the Dodge module | a manifest object the module accepts is loaded |
 
 ### SRC-3 - Below `'manifest'`, a source that is not an extended manifest raises no error
 
@@ -574,6 +609,21 @@ A source whose manifest is a plain MPD never parses as JSON, so it never reaches
 | `dodge.DodgeHandler.js` | tryProcessExtendedManifest > a new source replaces the defense set | tearing down the source drops the defense set |
 | `dodge.DodgeHandler.js` | tryProcessExtendedManifest > a new source replaces the defense set | tearing down the source drops what the partial segment queues hold |
 | `dodge.DodgeHandler.js` | tryProcessExtendedManifest > a new source replaces the defense set | a refresh-shaped reload without a teardown keeps the defense |
+
+An application can ask for a manifest without attaching it. `MediaPlayer.retrieveManifest()` loads one for the application's callback, and dash.js also hands it, on the same internal event, to the attached source's `ManifestUpdater`, which takes it as an update of the source that plays; `refreshManifest()` loads the attached source's manifest again. An extended manifest reaching `tryProcessExtendedManifest` either way is a new source here, so the plan, the partial segments and the playhead clock of the source that plays would be dropped in the middle of playback. While a defended source is in force, `MediaPlayer` asks `refuseManifestReload()` first: under every strict mode it refuses, before anything is requested, with `DODGE_STRICT_MODE_ERROR_CODE` passed to the application's callback, and raises no `ERROR` event, since the source that plays is not the one refused; under `strictMode: false` it warns and the manifest is loaded. The loader `retrieveManifest()` makes is made without the module in any case, so an extended manifest retrieved with no defended source in force reaches dash.js's parser as text and never the registry, where a plain source attached next would have found its plan.
+
+| File | Suite | Test |
+|---|---|---|
+| `dodge.DodgeHandler.js` | refuseManifestReload | with no defended source, goes ahead |
+| `dodge.DodgeHandler.js` | refuseManifestReload | under representation, a defended source in force refuses it, naming the manifest |
+| `dodge.DodgeHandler.js` | refuseManifestReload | under manifest, a defended source in force refuses it, naming the manifest |
+| `dodge.DodgeHandler.js` | refuseManifestReload | under max, a defended source in force refuses it, naming the manifest |
+| `dodge.DodgeHandler.js` | refuseManifestReload | under strictMode false, goes ahead |
+| `dodge.DodgeHandler.js` | refuseManifestReload | once the source is torn down, goes ahead |
+| `streaming.MediaPlayer.js` | MediaPlayer: the Dodge module | retrieveManifest() the module refuses requests nothing and reports the refusal |
+| `streaming.MediaPlayer.js` | MediaPlayer: the Dodge module | refreshManifest() the module refuses requests nothing and reports the refusal |
+| `streaming.MediaPlayer.js` | MediaPlayer: the Dodge module | refreshManifest() the module lets through is requested |
+| `streaming.MediaPlayer.js` | MediaPlayer: the Dodge module | retrieveManifest() loads without the module |
 
 ### SRC-7 - One post-parse gate is exposed to the dash.js core
 
@@ -1218,6 +1268,8 @@ No URL length equalization is performed. Wire size is normalized in full by WIRE
 
 The tests compute the expected size from a written-out HTTP/1.1 request (request line, `Host`, the headers, the blank line), not from the measure the implementation uses.
 
+The target is drawn from `[paddingLengthBase, paddingLengthBase + paddingLengthRandom]`, so only a request no longer than `paddingLengthBase`, its padding parameter included, reaches every draw; a longer one goes out at its own length on some draws or on all, and that length is the member's own URL and `Range` header. `applyRequestPadding()` reports whether the request reaches every draw (a URL it cannot resolve does not), and the loader overrides ask `DodgeHandler.refuseUnpaddedRequest()` about one that does not. Under `'max'` it is not sent: a media or init request stalls its stream, as a failed download does (STALL-3), and a manifest request refuses the source. Below `'max'` it goes out with a warning, as before.
+
 | File | Suite | Test |
 |---|---|---|
 | `dodge.RequestPadding.js` | applyRequestPadding | paddingLengthBase = 0: URL is not modified |
@@ -1239,6 +1291,18 @@ The tests compute the expected size from a written-out HTTP/1.1 request (request
 | `dodge.RequestPadding.js` | applyRequestPadding | an unusable paddingLengthBase is warned about once per page, not once per request |
 | `dodge.RequestPadding.js` | applyRequestPadding | requests of different lengths padded to one target are the same size on the wire |
 | `dodge.RequestPadding.js` | applyRequestPadding | an unusable paddingLengthRandom is warned about once per page, not once per request |
+| `dodge.RequestPadding.js` | whether every draw is reached | a request well under paddingLengthBase: yes |
+| `dodge.RequestPadding.js` | whether every draw is reached | a request between paddingLengthBase and the largest draw: no, though this draw pads it |
+| `dodge.RequestPadding.js` | whether every draw is reached | a request longer than every draw: no |
+| `dodge.RequestPadding.js` | whether every draw is reached | padding turned off: nothing to refuse here (WIRE-8 decides) |
+| `dodge.RequestPadding.js` | a request the XHR loader cannot pad to every draw | is not sent when the handler refuses it |
+| `dodge.RequestPadding.js` | a request the XHR loader cannot pad to every draw | is sent when the handler lets it through |
+| `dodge.RequestPadding.js` | a request the Fetch loader cannot pad to every draw | is not sent when the handler refuses it |
+| `dodge.RequestPadding.js` | a request the Fetch loader cannot pad to every draw | is sent when the handler lets it through |
+| `dodge.DodgeHandler.js` | refuseUnpaddedRequest | under max, a media request is refused and its stream stalled |
+| `dodge.DodgeHandler.js` | refuseUnpaddedRequest | under max, a manifest request is refused and the source with it |
+| `dodge.DodgeHandler.js` | refuseUnpaddedRequest | under representation, the request goes out |
+| `dodge.DodgeHandler.js` | refuseUnpaddedRequest | under manifest, the request goes out |
 
 ### WIRE-3 - Both loaders pad a request before dispatching it
 
@@ -2671,6 +2735,8 @@ ABR decides at buffer directives (SW-2), from a level measured against the playh
 | CFG-3 `dodge.strictMode` is validated and fails closed | 16 |
 | CFG-4 An invalid `strictMode` enforces as `'max'` at both levels | 11 |
 | CFG-5 The numeric `dodge` settings are validated and fail closed | 23 |
+| CFG-6 The module runs wherever the player loads a source | 4 |
+| CFG-7 The strict mode a defended source was accepted under holds until the source is dropped | 9 |
 | MAN-1 Structural validation rejects malformed manifests | 70 |
 | MAN-2 Init cycle validation enforces range, padding, and buffer flag rules | 34 |
 | MAN-3 Init cycle quality validation and explicit buffer requirement | 17 |
@@ -2684,11 +2750,11 @@ ABR decides at buffer directives (SW-2), from a level measured against the playh
 | MAN-11 Cycle index lookup | 4 |
 | MAN-12 A real data cycle at another representation needs that representation's init segment among its stream's init cycles | 12 |
 | SRC-1 `tryProcessExtendedManifest` parses JSON and returns MPD data or gracefully degrades | 4 |
-| SRC-2 `strictMode` `'manifest'` or `'max'` refuses a source that is not an extended manifest | 6 |
+| SRC-2 `strictMode` `'manifest'` or `'max'` refuses a source that is not an extended manifest | 12 |
 | SRC-3 Below `'manifest'`, a source that is not an extended manifest raises no error | 1 |
 | SRC-4 Turning strict mode off is reported | 1 |
 | SRC-5 A refusal is reported to the application, not only to the log | 4 |
-| SRC-6 A new source replaces the defense set | 8 |
+| SRC-6 A new source replaces the defense set | 18 |
 | SRC-7 One post-parse gate is exposed to the dash.js core | 6 |
 | SRC-8 A dynamic (live) MPD is rejected after parsing, in every strict mode | 19 |
 | SRC-9 The extended manifest's references into the MPD are verified at load | 15 |
@@ -2726,7 +2792,7 @@ ABR decides at buffer directives (SW-2), from a level measured against the playh
 | REQ-13 `getLastSegment()` returns the override's segment during defended playback | 3 |
 | REQ-14 `getNextSegmentRequestIdempotent` suppresses CMCD `nor`/`nrr` during defended playback | 4 |
 | WIRE-1 Every request URL carries a cache-busting query value | 6 |
-| WIRE-2 Request padding normalizes HTTP wire size to `[paddingLengthBase, paddingLengthBase + paddingLengthRandom]` | 19 |
+| WIRE-2 Request padding normalizes HTTP wire size to `[paddingLengthBase, paddingLengthBase + paddingLengthRandom]` | 31 |
 | WIRE-3 Both loaders pad a request before dispatching it | 8 |
 | WIRE-4 A relative request URL is resolved before it is measured and padded | 4 |
 | WIRE-5 A retried request is measured after its duplicate query parameters are collapsed | 4 |
@@ -2793,9 +2859,9 @@ ABR decides at buffer directives (SW-2), from a level measured against the playh
 | SET-3 Members send each request at the same moment, whatever their media's timing | 15 |
 | SET-4 A shorter member trails while a longer one plays, and their traffic is the same to its end | 2 |
 | SET-5 ABR is shown the same buffer level at the same moments in every member | 3 |
-| **Total** | **1329** |
+| **Total** | **1370** |
 
-The tables list 1,324 tests: 1,284 in the 14 files of
-`test/unit/test/dodge/`, and 40 in dash.js's own test files that pin a hook the Dodge overrides
-use or a change Dodge makes to dash.js's own code. The column above sums to 1,329 because five tests each pin two requirements and are listed
+The tables list 1,365 tests: 1,318 in the 14 files of
+`test/unit/test/dodge/`, and 47 in dash.js's own test files that pin a hook the Dodge overrides
+use or a change Dodge makes to dash.js's own code. The column above sums to 1,370 because five tests each pin two requirements and are listed
 under both: `rejects an override group fetched after its index was flushed` under MAN-4 and MAN-6; `a complete manifest is held to the same rule as a progressive batch` under MAN-6 and PROG-1; `an index past the end of the timeline stalls without advancing` under REQ-8 and STALL-2; `release: real segments released by a trailing-position padding flush are not trailing` under REL-5 and END-7; `two segments released together are each measured by their own append` under REL-9 and PACE-6.

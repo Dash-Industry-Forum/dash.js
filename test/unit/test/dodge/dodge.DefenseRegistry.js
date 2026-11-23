@@ -2126,6 +2126,16 @@ describe('DefenseRegistry', function () {
             expect(registry.addExtendedManifest(null)).to.be.false; // jshint ignore:line
         });
 
+        // CFG-7
+        it('keeps the strict mode its defense set was accepted under until reset', function () {
+            expect(registry.getStrictModeAtLoad()).to.be.undefined; // jshint ignore:line
+            registry.addExtendedManifest(makeValidManifest());
+            registry.setStrictModeAtLoad('max');
+            expect(registry.getStrictModeAtLoad()).to.equal('max');
+            registry.reset();
+            expect(registry.getStrictModeAtLoad()).to.be.undefined; // jshint ignore:line
+        });
+
         it('getDefendedStreamInfo finds a registered stream by label', function () {
             registry.addExtendedManifest(makeValidManifest());
             const info = registry.getDefendedStreamInfo('video_1000k');

@@ -1246,7 +1246,9 @@ function DefenseRegistry() {
 
     let instance,
         logger,
-        manifestData;
+        manifestData,
+        // dodge.strictMode as it was when the extended manifest was accepted (CFG-7).
+        strictModeAtLoad;
 
     function setup() {
         logger = getDodgeDebug(context).getLogger(instance);
@@ -1256,6 +1258,22 @@ function DefenseRegistry() {
     // Discard all manifest data currently stored.
     function reset() {
         manifestData = [];
+        strictModeAtLoad = undefined;
+    }
+
+    /**
+     * Record the strict mode the defense set was accepted under; reset() drops it with the set.
+     * @param {false|string} mode - An accepted dodge.strictMode value.
+     */
+    function setStrictModeAtLoad(mode) {
+        strictModeAtLoad = mode;
+    }
+
+    /**
+     * @returns {false|string|undefined} The strict mode the defense set was accepted under, undefined before one is.
+     */
+    function getStrictModeAtLoad() {
+        return strictModeAtLoad;
     }
 
     /**
@@ -1495,8 +1513,10 @@ function DefenseRegistry() {
         finalizeStream,
         getAllStreams,
         getDefendedStreamInfo,
+        getStrictModeAtLoad,
         hasContent,
         reset,
+        setStrictModeAtLoad,
         setup
     };
 

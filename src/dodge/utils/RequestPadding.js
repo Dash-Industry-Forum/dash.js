@@ -54,9 +54,15 @@ let warnedRandom = false;
  * The loader overrides call it for the requests DodgeHandler.shouldPadRequest()
  * selects; every request of a defended source.
  *
+ * A target is drawn from [paddingLengthBase, paddingLengthBase + paddingLengthRandom],
+ * so only a request no longer than paddingLengthBase, its padding parameter included,
+ * reaches every draw; a longer one goes out at its own length on some draws or all.
+ *
  * @param {Object} commonMediaRequest - The CommonMediaRequest about to be sent.
  * @param {Object} settings - dash.js Settings instance.
  * @param {Object} logger - Logger instance for warnings.
+ * @returns {boolean} False when the request's own length could reach the wire: it is
+ *          longer than paddingLengthBase, or its URL could not be resolved.
  */
 export function applyRequestPadding(commonMediaRequest, settings, logger) {
     const dodgeSettings = settings.get().dodge || {};
@@ -79,7 +85,7 @@ export function applyRequestPadding(commonMediaRequest, settings, logger) {
     const queryParam = dodgeSettings.queryParam || 'padding';
 
     if (paddingLengthBase <= 0) {
-        return;
+        return true;
     }
 
     // Approximate the HTTP/1.1 wire size: URL length (request line) plus all
@@ -94,14 +100,14 @@ export function applyRequestPadding(commonMediaRequest, settings, logger) {
     } catch (err) {
         logger.error('Add request padding: cannot resolve ' + commonMediaRequest.url +
             ', request goes out unpadded, ' + (err && err.message ? err.message : err));
-        return;
+        return false;
     }
 
     // A blob: or data: source never leaves the browser, so there is no wire
     // size to normalize - and browsers refuse a blob: URL that carries a query
     // string, so padding it would turn the manifest load into a network error.
     if (resolved.protocol === 'blob:' || resolved.protocol === 'data:') {
-        return;
+        return true;
     }
 
     // HTTPLoader._addPathwayCloningParameters() re-appends request.queryParams
@@ -128,10 +134,10 @@ export function applyRequestPadding(commonMediaRequest, settings, logger) {
     const pad = paddingLength - size;
     if (pad < 0) {
         logger.warn('Add request padding: original request size ' + size + ' exceeds paddingLength ' + paddingLength);
-        return;
+        return false;
     }
     if (pad == 0) {
-        return;
+        return size <= paddingLengthBase;
     }
 
     // Extend the padding query param in the URL by appending zeros.
@@ -148,8 +154,10 @@ export function applyRequestPadding(commonMediaRequest, settings, logger) {
     const zeros = pad - overhead;
     if (zeros <= 0) {
         logger.warn('Add request padding: updated request size ' + size + ' with padding header exceeds paddingLength ' + paddingLength);
-        return;
+        return false;
     }
     resolved.searchParams.set(queryParam, current + '0'.repeat(zeros));
     commonMediaRequest.url = resolved.toString();
+    // Padded to this draw; one longer than paddingLengthBase would miss a smaller draw.
+    return size + overhead <= paddingLengthBase;
 }

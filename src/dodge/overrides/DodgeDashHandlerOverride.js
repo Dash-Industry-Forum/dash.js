@@ -92,7 +92,7 @@ function DodgeDashHandlerOverride(config) {
 
     function setup() {
         logger = debug.getLogger({ __dashjs_factory_name: 'DodgeDashHandlerOverride' });
-        getStrictMode = createStrictModeReader(settings, logger);
+        getStrictMode = createStrictModeReader(settings, logger, () => defenseRegistry.getStrictModeAtLoad());
         _resetState();
         eventBus.on(MediaPlayerEvents.PLAYBACK_SEEKING, _onPlaybackSeeking);
     }

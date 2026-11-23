@@ -66,6 +66,32 @@ function measured(req) {
 
 describe('applyRequestPadding', function () {
 
+    // A target is drawn from [paddingLengthBase, paddingLengthBase + paddingLengthRandom], so only a request no
+    // longer than paddingLengthBase, its padding parameter included, reaches every draw: a longer one goes out at
+    // its own length on some draws or all, and that length is the member's own URL and Range header (WIRE-2).
+    describe('whether every draw is reached', function () {
+        it('a request well under paddingLengthBase: yes', function () {
+            const req = makeRequest('https://example.com/seg.m4s?padding=abc', { Range: 'bytes=0-999' });
+            expect(applyRequestPadding(req, makeSettings(1000, 'padding', 32), makeLogger())).to.be.true; // jshint ignore:line
+        });
+
+        it('a request between paddingLengthBase and the largest draw: no, though this draw pads it', function () {
+            const url = 'https://example.com/seg.m4s?padding=' + 'a'.repeat(60);
+            const req = makeRequest(url, {});
+            expect(applyRequestPadding(req, makeSettings(url.length - 5, 'padding', 1000), makeLogger())).to.be.false; // jshint ignore:line
+        });
+
+        it('a request longer than every draw: no', function () {
+            const req = makeRequest('https://example.com/seg.m4s?padding=' + 'a'.repeat(200), {});
+            expect(applyRequestPadding(req, makeSettings(50), makeLogger())).to.be.false; // jshint ignore:line
+        });
+
+        it('padding turned off: nothing to refuse here (WIRE-8 decides)', function () {
+            const req = makeRequest('https://example.com/seg.m4s?padding=abc', {});
+            expect(applyRequestPadding(req, makeSettings(0), makeLogger())).to.be.true; // jshint ignore:line
+        });
+    });
+
     // paddingLengthBase disabled
 
     it('paddingLengthBase = 0: URL is not modified', function () {
@@ -428,6 +454,32 @@ describe('applyRequestPadding', function () {
 describe('DodgeFetchLoaderOverride', function () {
     let context, settings;
 
+    // Under 'max', a request whose own length the padding cannot hide is not sent; the handler decides (WIRE-2).
+    describe('a request the Fetch loader cannot pad to every draw', function () {
+        let parentLoad, override;
+
+        beforeEach(function () {
+            settings.update({ dodge: { paddingLengthBase: 50, paddingLengthRandom: 0, queryParam: 'padding' } });
+            parentLoad = sinon.stub();
+            override = DodgeFetchLoaderOverride.call({ context, parent: { load: parentLoad }, factory: {} });
+        });
+
+        it('is not sent when the handler refuses it', function () {
+            context._dodgeHandler = { shouldPadRequest: () => true, refuseUnpaddedRequest: sinon.stub().returns(true) };
+            const req = { url: 'https://example.com/a-long-segment-name.m4s?padding=' + 'a'.repeat(100), headers: {} };
+            override.load(req, {});
+            expect(parentLoad.called).to.be.false; // jshint ignore:line
+            expect(context._dodgeHandler.refuseUnpaddedRequest.calledOnce).to.be.true; // jshint ignore:line
+        });
+
+        it('is sent when the handler lets it through', function () {
+            context._dodgeHandler = { shouldPadRequest: () => true, refuseUnpaddedRequest: sinon.stub().returns(false) };
+            const req = { url: 'https://example.com/a-long-segment-name.m4s?padding=' + 'a'.repeat(100), headers: {} };
+            override.load(req, {});
+            expect(parentLoad.calledOnce).to.be.true; // jshint ignore:line
+        });
+    });
+
     beforeEach(function () {
         context = createDodgeContext();
         Debug(context).getInstance();
@@ -571,6 +623,32 @@ describe('Loader overrides pad only the requests the DodgeHandler selects', func
 
 describe('DodgeXHRLoaderOverride', function () {
     let context, settings;
+
+    // Under 'max', a request whose own length the padding cannot hide is not sent; the handler decides (WIRE-2).
+    describe('a request the XHR loader cannot pad to every draw', function () {
+        let parentLoad, override;
+
+        beforeEach(function () {
+            settings.update({ dodge: { paddingLengthBase: 50, paddingLengthRandom: 0, queryParam: 'padding' } });
+            parentLoad = sinon.stub();
+            override = DodgeXHRLoaderOverride.call({ context, parent: { load: parentLoad }, factory: {} });
+        });
+
+        it('is not sent when the handler refuses it', function () {
+            context._dodgeHandler = { shouldPadRequest: () => true, refuseUnpaddedRequest: sinon.stub().returns(true) };
+            const req = { url: 'https://example.com/a-long-segment-name.m4s?padding=' + 'a'.repeat(100), headers: {} };
+            override.load(req, {});
+            expect(parentLoad.called).to.be.false; // jshint ignore:line
+            expect(context._dodgeHandler.refuseUnpaddedRequest.calledOnce).to.be.true; // jshint ignore:line
+        });
+
+        it('is sent when the handler lets it through', function () {
+            context._dodgeHandler = { shouldPadRequest: () => true, refuseUnpaddedRequest: sinon.stub().returns(false) };
+            const req = { url: 'https://example.com/a-long-segment-name.m4s?padding=' + 'a'.repeat(100), headers: {} };
+            override.load(req, {});
+            expect(parentLoad.calledOnce).to.be.true; // jshint ignore:line
+        });
+    });
 
     beforeEach(function () {
         context = createDodgeContext();

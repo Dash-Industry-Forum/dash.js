@@ -20,6 +20,7 @@ import {expect} from 'chai';
 import EventBus from '../../../../src/core/EventBus.js';
 import Events from '../../../../src/core/events/Events.js';
 import DashMetricsMock from '../../mocks/DashMetricsMock.js';
+import FactoryMaker from '../../../../src/core/FactoryMaker.js';
 
 const ELEMENT_NOT_ATTACHED_ERROR = 'You must first call attachView() to set the video element before calling this method';
 const PLAYBACK_NOT_INITIALIZED_ERROR = 'You must first call initialize() and set a valid source and view before calling this method';
@@ -1391,3 +1392,134 @@ describe('MediaPlayer with context injected', () => {
         })
     })
 })
+
+// Dodge: the module is found on the global dashjs object and registers its overrides before any stream processor
+// exists, which attachView() does for a player given its element first.
+describe('MediaPlayer: the Dodge module', function () {
+    const context = {};
+    const settings = Settings(context).getInstance();
+    const customParametersModel = CustomParametersModel(context).getInstance();
+    let player, streamControllerMock, dodgeHandler, hadDashjs, previousDashjs;
+
+    beforeEach(function () {
+        hadDashjs = Object.prototype.hasOwnProperty.call(window, 'dashjs');
+        previousDashjs = window.dashjs;
+        dodgeHandler = {
+            registerExtensions: sinon.spy(),
+            registerEvents: sinon.spy(),
+            rejectManifestObject: sinon.stub().returns(false),
+            reset: () => {}
+        };
+        window.dashjs = { DodgeHandler: () => ({ create: () => dodgeHandler }) };
+
+        player = MediaPlayer().create();
+        player.getDebug();
+        streamControllerMock = new StreamControllerMock();
+        player.setConfig({
+            streamController: streamControllerMock,
+            capabilities: new CapabilitiesMock(),
+            playbackController: new PlaybackControllerMock(),
+            throughputController: new ThroughputControllerMock(),
+            mediaPlayerModel: new MediaPlayerModelMock(),
+            abrController: new AbrControllerMock(),
+            mediaController: new MediaControllerMock(),
+            settings: settings,
+            customParametersModel
+        });
+    });
+
+    afterEach(function () {
+        if (hadDashjs) {
+            window.dashjs = previousDashjs;
+        } else {
+            delete window.dashjs;
+        }
+        player = null;
+        settings.reset();
+    });
+
+    it('preload() detects the module before it loads the source', function () {
+        const load = sinon.spy(streamControllerMock, 'load');
+        player.initialize(undefined, 'http://example.com/v.json', false);
+        expect(dodgeHandler.registerExtensions.called).to.be.false; // jshint ignore:line
+        player.preload();
+        expect(dodgeHandler.registerExtensions.calledOnce).to.be.true; // jshint ignore:line
+        expect(dodgeHandler.registerExtensions.calledBefore(load)).to.be.true; // jshint ignore:line
+    });
+
+    // A source handed over as a parsed manifest object never reaches the extended manifest's parse or the gates
+    // that run after it.
+    it('a manifest object the module refuses is not loaded', function () {
+        dodgeHandler.rejectManifestObject.returns(true);
+        const loadWithManifest = sinon.spy(streamControllerMock, 'loadWithManifest');
+        player.initialize(new VideoElementMock(), { type: 'static' }, false);
+        expect(dodgeHandler.rejectManifestObject.calledOnce).to.be.true; // jshint ignore:line
+        expect(loadWithManifest.called).to.be.false; // jshint ignore:line
+    });
+
+    it('a manifest object the module accepts is loaded', function () {
+        const loadWithManifest = sinon.spy(streamControllerMock, 'loadWithManifest');
+        player.initialize(new VideoElementMock(), { type: 'static' }, false);
+        expect(loadWithManifest.calledOnce).to.be.true; // jshint ignore:line
+    });
+
+    // A manifest asked for while a defended source plays: dash.js hands a retrieved one to the playing source's
+    // ManifestUpdater as an update, and an extended one, retrieved or refreshed, is a new source to the module.
+    it('retrieveManifest() the module refuses requests nothing and reports the refusal', function () {
+        const refusal = new Error('refused');
+        dodgeHandler.refuseManifestReload = sinon.stub().returns(refusal);
+        player.initialize(new VideoElementMock(), undefined, false);
+        const callback = sinon.spy();
+        player.retrieveManifest('http://example.com/other.json', callback);
+        expect(dodgeHandler.refuseManifestReload.calledOnceWith('http://example.com/other.json')).to.be.true; // jshint ignore:line
+        expect(callback.calledOnceWith(null, refusal)).to.be.true; // jshint ignore:line
+    });
+
+    it('refreshManifest() the module refuses requests nothing and reports the refusal', function () {
+        const refusal = new Error('refused');
+        dodgeHandler.refuseManifestReload = sinon.stub().returns(refusal);
+        const refresh = sinon.spy(streamControllerMock, 'refreshManifest');
+        player.initialize(new VideoElementMock(), 'http://example.com/v.json', false);
+        const callback = sinon.spy();
+        player.refreshManifest(callback);
+        expect(refresh.called).to.be.false; // jshint ignore:line
+        expect(callback.calledOnceWith(null, refusal)).to.be.true; // jshint ignore:line
+    });
+
+    it('refreshManifest() the module lets through is requested', function () {
+        dodgeHandler.refuseManifestReload = sinon.stub().returns(null);
+        const refresh = sinon.spy(streamControllerMock, 'refreshManifest');
+        player.initialize(new VideoElementMock(), 'http://example.com/v.json', false);
+        player.refreshManifest(() => {});
+        expect(refresh.calledOnce).to.be.true; // jshint ignore:line
+    });
+
+    // The module takes any extended manifest a loader hands it as a new source, so the loader that only retrieves
+    // one for the application is made without it.
+    it('retrieveManifest() loads without the module', function () {
+        const ownContext = {};
+        const load = sinon.spy();
+        let loaderConfig = null;
+        FactoryMaker.extend('ManifestLoader', function (config) {
+            loaderConfig = config;
+            return { load, reset: () => {} };
+        }, false, ownContext);
+        dodgeHandler.refuseManifestReload = sinon.stub().returns(null);
+        const own = MediaPlayer(ownContext).create();
+        own.setConfig({
+            streamController: new StreamControllerMock(),
+            capabilities: new CapabilitiesMock(),
+            playbackController: new PlaybackControllerMock(),
+            throughputController: new ThroughputControllerMock(),
+            mediaPlayerModel: new MediaPlayerModelMock(),
+            abrController: new AbrControllerMock(),
+            mediaController: new MediaControllerMock(),
+            settings: settings,
+            customParametersModel
+        });
+        own.initialize(new VideoElementMock(), undefined, false);
+        own.retrieveManifest('http://example.com/other.json', () => {});
+        expect(load.calledOnceWith('http://example.com/other.json')).to.be.true; // jshint ignore:line
+        expect(loaderConfig.dodgeHandler).to.equal(null);
+    });
+});

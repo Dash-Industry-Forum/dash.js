@@ -39,6 +39,7 @@
 
 import DodgeConstants from '../constants/DodgeConstants.js';
 
+// In order from the least to the most strict.
 const ACCEPTED = [
     DodgeConstants.STRICT_MODE.NONE,
     DodgeConstants.STRICT_MODE.REPRESENTATION,
@@ -60,14 +61,23 @@ const ACCEPTED = [
  * each consumer gets its own, and so that tests do not have to reason about
  * which file ran first.
  *
+ * The checks a defended source passed when it was accepted are not run again,
+ * and only the per-request ones read the setting afterwards, so a mode lowered
+ * since then would lift those and keep none of the others. While a source is
+ * in force, the stricter of the setting and the mode it was accepted under
+ * applies: raising the setting takes effect at once, lowering it at the
+ * next source.
+ *
  * @param {object} settings - Settings instance to read from.
  * @param {object} logger - Logger used to report an unrecognized value.
+ * @param {function(): (false|string|undefined)} [getModeAtLoad] - The mode the
+ *   source in force was accepted under, undefined when there is none.
  * @returns {function(): (false|string)} Reader returning an accepted value.
  */
-export function createStrictModeReader(settings, logger) {
+export function createStrictModeReader(settings, logger, getModeAtLoad) {
     let warned = false;
 
-    return function getStrictMode() {
+    function readSetting() {
         const raw = (settings.get().dodge || {}).strictMode;
 
         if (ACCEPTED.indexOf(raw) !== -1) {
@@ -80,6 +90,12 @@ export function createStrictModeReader(settings, logger) {
         }
 
         return DodgeConstants.STRICT_MODE.MAX;
+    }
+
+    return function getStrictMode() {
+        const mode = readSetting();
+        const atLoad = getModeAtLoad ? getModeAtLoad() : undefined;
+        return ACCEPTED.indexOf(atLoad) > ACCEPTED.indexOf(mode) ? atLoad : mode;
     };
 }
 

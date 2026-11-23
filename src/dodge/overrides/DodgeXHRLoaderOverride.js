@@ -61,7 +61,12 @@ function DodgeXHRLoaderOverride() {
         const dodgeHandler = context._dodgeHandler;
         const request = commonMediaRequest.customData ? commonMediaRequest.customData.request : undefined;
         if (dodgeHandler && dodgeHandler.shouldPadRequest(request)) {
-            applyRequestPadding(commonMediaRequest, settings, logger);
+            const isPadded = applyRequestPadding(commonMediaRequest, settings, logger);
+            // A request whose own length would reach the wire is not sent where the handler refuses it.
+            if (!isPadded && dodgeHandler.refuseUnpaddedRequest &&
+                    dodgeHandler.refuseUnpaddedRequest(request, commonMediaRequest.url)) {
+                return false;
+            }
         }
         return _parentLoad.call(parent, commonMediaRequest, commonMediaResponse);
     }
