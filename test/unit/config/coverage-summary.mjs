@@ -47,6 +47,7 @@ import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { getChangedLineHits } from './changed-lines.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const USAGE = 'Usage: node test/unit/config/coverage-summary.mjs [--min-changed=<percent>] [coverageDir]';
@@ -101,80 +102,17 @@ function formatPct(covered, total) {
 }
 
 /**
- * Statement spans from the istanbul JSON report (coverage-final.json). lcov.info is not enough: it
- * lists a statement only on its first line, so a change to a later line of a multiline statement
- * would look like a change without executable code.
+ * Per-file coverage objects from the istanbul JSON report (coverage-final.json), by repo relative path.
+ * lcov.info is not enough: it lists a statement only on its first line (see changed-lines.mjs).
  *
- * @return {Map<string, {start: number, end: number, hits: number}[]>} repo relative file -> statements
+ * @return {Map<string, object>}
  */
-function parseStatements(file) {
+function readFileCoverages(file) {
     const result = new Map();
     Object.entries(JSON.parse(readFileSync(file, 'utf8'))).forEach(([key, fileCoverage]) => {
-        const statements = Object.entries(fileCoverage.statementMap).map(([id, { start, end }]) => ({
-            start: start.line,
-            end: end.line,
-            hits: fileCoverage.s[id]
-        }));
-        result.set(toRepoPath(fileCoverage.path || key), statements);
+        result.set(toRepoPath(fileCoverage.path || key), fileCoverage);
     });
     return result;
-}
-
-/**
- * Line numbers (1-based) that carry no code of their own: blank lines, comments, and lines with only
- * closing brackets. A simple scan: it does not look into strings, which is good enough for src/.
- */
-function getNoCodeLines(source) {
-    const result = new Set();
-    let inBlockComment = false;
-    source.forEach((text, index) => {
-        let code = '';
-        let rest = text;
-        while (rest.length > 0) {
-            if (inBlockComment) {
-                const end = rest.indexOf('*/');
-                if (end === -1) {
-                    rest = '';
-                } else {
-                    inBlockComment = false;
-                    rest = rest.slice(end + 2);
-                }
-            } else {
-                const start = rest.search(/\/\*|\/\//);
-                if (start === -1) {
-                    code += rest;
-                    rest = '';
-                } else {
-                    code += rest.slice(0, start);
-                    inBlockComment = rest.startsWith('/*', start);
-                    rest = inBlockComment ? rest.slice(start + 2) : '';
-                }
-            }
-        }
-        if (/^[\s)\]};,]*$/.test(code)) {
-            result.add(index + 1);
-        }
-    });
-    return result;
-}
-
-/**
- * Hit count of a source line, or undefined when the line has no executable code. A line on which a
- * statement starts gets the highest count of these statements, like lcov. Any other line with code
- * gets the count of the innermost statement it is part of.
- */
-function getLineHits(statements, line, noCodeLines) {
-    const starting = statements.filter((statement) => statement.start === line);
-    if (starting.length > 0) {
-        return Math.max(...starting.map((statement) => statement.hits));
-    }
-    if (noCodeLines.has(line)) {
-        return undefined;
-    }
-    const innermost = statements
-        .filter((statement) => statement.start < line && statement.end >= line)
-        .sort((a, b) => (a.end - a.start) - (b.end - b.start))[0];
-    return innermost ? innermost.hits : undefined;
 }
 
 function getBaseRef() {
@@ -263,7 +201,7 @@ function renderTotals(total) {
     return ['| Metric | Coverage | Covered / Total |', '| --- | ---: | ---: |', ...rows];
 }
 
-function renderPatch(baseRef, statementsByFile) {
+function renderPatch(baseRef, fileCoverages) {
     const out = ['', '### Changed lines'];
     const changed = getChangedLines(baseRef);
     const rows = [];
@@ -271,20 +209,14 @@ function renderPatch(baseRef, statementsByFile) {
     let coveredTotal = 0;
 
     [...changed.keys()].sort().forEach((file) => {
-        const statements = statementsByFile.get(file);
-        if (!statements) {
+        const fileCoverage = fileCoverages.get(file);
+        if (!fileCoverage) {
             // The report includes every source file, also the ones no test loads. A file that is
             // missing has no executable code (only declarations, constants or JSDoc).
             return;
         }
-        const noCodeLines = getNoCodeLines(readFileSync(path.join(REPO_ROOT, file), 'utf8').split('\n'));
-        const hits = new Map();
-        changed.get(file).lines.forEach((line) => {
-            const count = getLineHits(statements, line, noCodeLines);
-            if (count !== undefined) {
-                hits.set(line, count);
-            }
-        });
+        const source = readFileSync(path.join(REPO_ROOT, file), 'utf8');
+        const hits = getChangedLineHits(fileCoverage, source, changed.get(file).lines);
         const executable = [...hits.keys()];
         if (executable.length === 0) {
             // Only comments, whitespace or declarations changed
@@ -358,7 +290,7 @@ function render() {
     const baseRef = getBaseRef();
     if (baseRef) {
         try {
-            out.push(...renderPatch(baseRef, parseStatements(statementsFile)));
+            out.push(...renderPatch(baseRef, readFileCoverages(statementsFile)));
         } catch (e) {
             gate.failure = `coverage of changed lines is unavailable: ${String(e.message).split('\n')[0]}`;
             out.push('', `Coverage of changed lines is unavailable: ${String(e.message).split('\n')[0]}`);

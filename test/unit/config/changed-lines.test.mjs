@@ -1,0 +1,128 @@
+/**
+ * The copyright in this software is being made available under the BSD License,
+ * included below. This software may be subject to other third party and contributor
+ * rights, including patent rights, and no such rights are granted under this license.
+ *
+ * Copyright (c) 2013, Dash Industry Forum.
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without modification,
+ * are permitted provided that the following conditions are met:
+ *  * Redistributions of source code must retain the above copyright notice, this
+ *  list of conditions and the following disclaimer.
+ *  * Redistributions in binary form must reproduce the above copyright notice,
+ *  this list of conditions and the following disclaimer in the documentation and/or
+ *  other materials provided with the distribution.
+ *  * Neither the name of Dash Industry Forum nor the names of its
+ *  contributors may be used to endorse or promote products derived from this software
+ *  without specific prior written permission.
+ *
+ *  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS AS IS AND ANY
+ *  EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+ *  WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+ *  IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT,
+ *  INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+ *  NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+ *  PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+ *  WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ *  ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ *  POSSIBILITY OF SUCH DAMAGE.
+ */
+
+
+/**
+ * Tests for changed-lines.mjs. Run with: npm run test:scripts
+ *
+ * The coverage objects come from the same instrumenter and options that @vitest/coverage-istanbul
+ * uses, so the tests see the statement spans that CI sees. Only the hit counts are set by hand.
+ */
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { createInstrumenter } from '@vitest/istanbul-lib-instrument';
+import { getChangedLineHits } from './changed-lines.mjs';
+
+/**
+ * @param {string[]} lines - the source, one entry per line
+ * @param {(startLine: number) => number} hitsByStartLine - hit count of a statement, by the line it starts on
+ */
+function coverageFor(lines, hitsByStartLine = () => 1) {
+    const instrumenter = createInstrumenter({ esModules: true, produceSourceMap: false, compact: false });
+    instrumenter.instrumentSync(lines.join('\n'), '/src/Example.js');
+    const fileCoverage = instrumenter.lastFileCoverage();
+    Object.entries(fileCoverage.statementMap).forEach(([id, { start }]) => {
+        fileCoverage.s[id] = hitsByStartLine(start.line);
+    });
+    return fileCoverage;
+}
+
+function hitsFor(lines, changedLines, hitsByStartLine) {
+    return getChangedLineHits(coverageFor(lines, hitsByStartLine), lines.join('\n'), changedLines);
+}
+
+describe('getChangedLineHits', () => {
+    describe('lines on which a statement starts', () => {
+        const lines = [
+            'function run(a) {',
+            '    const b = a + 1;',
+            '    return b;',
+            '}'
+        ];
+
+        it('returns the hit count of the statement', () => {
+            assert.deepEqual(hitsFor(lines, [2, 3], (line) => (line === 2 ? 4 : 0)), new Map([[2, 4], [3, 0]]));
+        });
+    });
+
+    describe('later lines of a multiline statement', () => {
+        const lines = [
+            'function run(type, settings) {',
+            '    if (!type ||',
+            '        !settings.enabled) {',
+            '        return;',
+            '    }',
+            '    notify(type,',
+            '        {',
+            '            mediaType: type',
+            '        });',
+            '}'
+        ];
+
+        it('returns 0 for a line of a statement that never ran', () => {
+            assert.deepEqual(hitsFor(lines, [3], () => 0), new Map([[3, 0]]));
+        });
+
+        it('returns the hit count of the statement for a line of a statement that ran', () => {
+            assert.deepEqual(hitsFor(lines, [8], () => 7), new Map([[8, 7]]));
+        });
+
+        it('returns the hit count of the innermost statement', () => {
+            assert.deepEqual(hitsFor(lines, [3], (line) => (line === 2 ? 5 : 0)), new Map([[3, 5]]));
+        });
+    });
+
+    describe('lines without executable code', () => {
+        const lines = [
+            'function run(a) {',
+            '    notify(a,',
+            '',
+            '        // a line comment',
+            '        /* a block comment',
+            '           without a leading star */',
+            '        a',
+            '    );',
+            '}'
+        ];
+
+        it('leaves out blank lines, comments and lines with only closing brackets', () => {
+            assert.deepEqual(hitsFor(lines, [3, 4, 5, 6, 8, 9]), new Map());
+        });
+
+        it('leaves out a function declaration line, which has no statement', () => {
+            assert.deepEqual(hitsFor(lines, [1]), new Map());
+        });
+
+        it('keeps the code line between them', () => {
+            assert.deepEqual(hitsFor(lines, [7], () => 2), new Map([[7, 2]]));
+        });
+    });
+});
