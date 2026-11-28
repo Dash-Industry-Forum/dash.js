@@ -125,4 +125,24 @@ describe('getChangedLineHits', () => {
             assert.deepEqual(hitsFor(lines, [7], () => 2), new Map([[7, 2]]));
         });
     });
+
+    describe('comment markers inside literals', () => {
+        [
+            { name: 'a string', literal: '\'*/*\'' },
+            { name: 'a regular expression', literal: '/[/*]/' },
+            { name: 'a template literal', literal: '`/*`' }
+        ].forEach(({ name, literal }) => {
+            it(`does not treat /* in ${name} as the start of a comment`, () => {
+                const lines = [
+                    'function run(request) {',
+                    `    request.accept = ${literal};`,
+                    '    notify(request,',
+                    '        request.url);',
+                    '}'
+                ];
+
+                assert.deepEqual(hitsFor(lines, [4], () => 0), new Map([[4, 0]]));
+            });
+        });
+    });
 });

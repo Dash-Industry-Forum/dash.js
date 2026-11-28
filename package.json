@@ -76,6 +76,7 @@
     "@vitest/coverage-istanbul": "5.0.5",
     "@vitest/eslint-plugin": "1.6.27",
     "@vitest/istanbul-lib-instrument": "1.0.2",
+    "acorn": "^8.18.0",
     "babel-loader": "^10.0.0",
     "buffer": "^6.0.3",
     "chai": "^4.4.1",

@@ -38,6 +38,7 @@
  * statement would look like a change without executable code. This module works on the statement
  * spans of coverage-final.json instead.
  */
+import * as acorn from 'acorn';
 
 /**
  * @return {{start: number, end: number, hits: number}[]}
@@ -50,39 +51,27 @@ function toStatements(fileCoverage) {
     }));
 }
 
+// Tokens that do not make a line executable on their own
+const CLOSING_TOKENS = new Set(['}', ')', ']', ';', ',']);
+
 /**
- * Line numbers (1-based) that carry no code of their own: blank lines, comments, and lines with only
- * closing brackets. A simple scan: it does not look into strings, which is good enough for src/.
+ * Line numbers (1-based) that carry code: a token other than closing brackets, ';' or ','.
+ * Blank lines and comments carry no token. acorn tokenizes strings, template literals and regular
+ * expressions, so comment markers inside them are not mistaken for comments.
  */
-function getNoCodeLines(source) {
+function getCodeLines(source) {
     const result = new Set();
-    let inBlockComment = false;
-    source.forEach((text, index) => {
-        let code = '';
-        let rest = text;
-        while (rest.length > 0) {
-            if (inBlockComment) {
-                const end = rest.indexOf('*/');
-                if (end === -1) {
-                    rest = '';
-                } else {
-                    inBlockComment = false;
-                    rest = rest.slice(end + 2);
-                }
-            } else {
-                const start = rest.search(/\/\*|\/\//);
-                if (start === -1) {
-                    code += rest;
-                    rest = '';
-                } else {
-                    code += rest.slice(0, start);
-                    inBlockComment = rest.startsWith('/*', start);
-                    rest = inBlockComment ? rest.slice(start + 2) : '';
-                }
+    acorn.parse(source, {
+        ecmaVersion: 'latest',
+        sourceType: 'module',
+        locations: true,
+        onToken: (token) => {
+            if (CLOSING_TOKENS.has(token.type.label)) {
+                return;
             }
-        }
-        if (/^[\s)\]};,]*$/.test(code)) {
-            result.add(index + 1);
+            for (let line = token.loc.start.line; line <= token.loc.end.line; line++) {
+                result.add(line);
+            }
         }
     });
     return result;
@@ -93,12 +82,12 @@ function getNoCodeLines(source) {
  * statement starts gets the highest count of these statements, like lcov. Any other line with code
  * gets the count of the innermost statement it is part of.
  */
-function getLineHits(statements, line, noCodeLines) {
+function getLineHits(statements, line, codeLines) {
     const starting = statements.filter((statement) => statement.start === line);
     if (starting.length > 0) {
         return Math.max(...starting.map((statement) => statement.hits));
     }
-    if (noCodeLines.has(line)) {
+    if (!codeLines.has(line)) {
         return undefined;
     }
     const innermost = statements
@@ -115,10 +104,10 @@ function getLineHits(statements, line, noCodeLines) {
  */
 export function getChangedLineHits(fileCoverage, source, changedLines) {
     const statements = toStatements(fileCoverage);
-    const noCodeLines = getNoCodeLines(source.split('\n'));
+    const codeLines = getCodeLines(source);
     const hits = new Map();
     changedLines.forEach((line) => {
-        const count = getLineHits(statements, line, noCodeLines);
+        const count = getLineHits(statements, line, codeLines);
         if (count !== undefined) {
             hits.set(line, count);
         }
