@@ -47,21 +47,41 @@ function toStatements(fileCoverage) {
     return Object.entries(fileCoverage.statementMap).map(([id, { start, end }]) => ({
         start: start.line,
         end: end.line,
-        hits: fileCoverage.s[id]
+        hits: fileCoverage.s[id],
+        position: { start, end }
     }));
+}
+
+function isBefore(a, b) {
+    return a.line < b.line || (a.line === b.line && a.column <= b.column);
+}
+
+/**
+ * How often the module was loaded: the highest count of the statements outside every function.
+ * Without such statements, any statement that ran means the module was loaded.
+ */
+function getModuleLoadHits(fileCoverage, statements) {
+    const functions = Object.values(fileCoverage.fnMap).map(({ loc }) => loc);
+    const topLevel = statements.filter(({ position }) => !functions.some((loc) =>
+        isBefore(loc.start, position.start) && isBefore(position.end, loc.end)));
+    const candidates = topLevel.length > 0 ? topLevel : statements;
+    return Math.max(0, ...candidates.map((statement) => statement.hits));
 }
 
 // Tokens that do not make a line executable on their own
 const CLOSING_TOKENS = new Set(['}', ')', ']', ';', ',']);
 
 /**
- * Line numbers (1-based) that carry code: a token other than closing brackets, ';' or ','.
- * Blank lines and comments carry no token. acorn tokenizes strings, template literals and regular
- * expressions, so comment markers inside them are not mistaken for comments.
+ * codeLines: line numbers (1-based) that carry code, that is a token other than closing brackets,
+ * ';' or ','. Blank lines and comments carry no token. acorn tokenizes strings, template literals and
+ * regular expressions, so comment markers inside them are not mistaken for comments.
+ *
+ * moduleLoadLines: lines of an 'export default <expression>'. istanbul does not instrument this
+ * expression; it runs once when the module is loaded.
  */
-function getCodeLines(source) {
-    const result = new Set();
-    acorn.parse(source, {
+function analyzeSource(source) {
+    const codeLines = new Set();
+    const program = acorn.parse(source, {
         ecmaVersion: 'latest',
         sourceType: 'module',
         locations: true,
@@ -70,25 +90,39 @@ function getCodeLines(source) {
                 return;
             }
             for (let line = token.loc.start.line; line <= token.loc.end.line; line++) {
-                result.add(line);
+                codeLines.add(line);
             }
         }
     });
-    return result;
+
+    const moduleLoadLines = new Set();
+    program.body
+        .filter((node) => node.type === 'ExportDefaultDeclaration' &&
+            node.declaration.type !== 'FunctionDeclaration' && node.declaration.type !== 'ClassDeclaration')
+        .forEach((node) => {
+            for (let line = node.loc.start.line; line <= node.loc.end.line; line++) {
+                moduleLoadLines.add(line);
+            }
+        });
+    return { codeLines, moduleLoadLines };
 }
 
 /**
  * Hit count of a source line, or undefined when the line has no executable code. A line on which a
- * statement starts gets the highest count of these statements, like lcov. Any other line with code
- * gets the count of the innermost statement it is part of.
+ * statement starts gets the highest count of these statements, like lcov. A line of an
+ * 'export default <expression>' gets the module load count. Any other line with code gets the count
+ * of the innermost statement it is part of.
  */
-function getLineHits(statements, line, codeLines) {
+function getLineHits(statements, line, { codeLines, moduleLoadLines }, moduleLoadHits) {
     const starting = statements.filter((statement) => statement.start === line);
     if (starting.length > 0) {
         return Math.max(...starting.map((statement) => statement.hits));
     }
     if (!codeLines.has(line)) {
         return undefined;
+    }
+    if (moduleLoadLines.has(line)) {
+        return moduleLoadHits;
     }
     const innermost = statements
         .filter((statement) => statement.start < line && statement.end >= line)
@@ -104,10 +138,11 @@ function getLineHits(statements, line, codeLines) {
  */
 export function getChangedLineHits(fileCoverage, source, changedLines) {
     const statements = toStatements(fileCoverage);
-    const codeLines = getCodeLines(source);
+    const analysis = analyzeSource(source);
+    const moduleLoadHits = getModuleLoadHits(fileCoverage, statements);
     const hits = new Map();
     changedLines.forEach((line) => {
-        const count = getLineHits(statements, line, codeLines);
+        const count = getLineHits(statements, line, analysis, moduleLoadHits);
         if (count !== undefined) {
             hits.set(line, count);
         }

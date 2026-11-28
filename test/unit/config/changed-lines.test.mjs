@@ -126,6 +126,38 @@ describe('getChangedLineHits', () => {
         });
     });
 
+    describe('export default with an expression', () => {
+        // istanbul does not instrument this expression; it runs once when the module is loaded
+        const lines = [
+            'function Example() {',
+            '    return 1;',
+            '}',
+            'Example.__dashjs_factory_name = \'Example\';',
+            'export default FactoryMaker.getClassFactory(',
+            '    Example);'
+        ];
+
+        it('returns 0 when the module was never loaded', () => {
+            assert.deepEqual(hitsFor(lines, [5, 6], () => 0), new Map([[5, 0], [6, 0]]));
+        });
+
+        it('returns the hit count of the top-level statements when the module was loaded', () => {
+            assert.deepEqual(hitsFor(lines, [5, 6], (line) => (line === 4 ? 3 : 0)), new Map([[5, 3], [6, 3]]));
+        });
+
+        it('falls back to the other statements when the file has no top-level statement', () => {
+            const withoutTopLevel = ['function Example() {', '    return 1;', '}', 'export default make(Example);'];
+
+            assert.deepEqual(hitsFor(withoutTopLevel, [4], () => 2), new Map([[4, 2]]));
+        });
+
+        it('leaves out export default of a function declaration', () => {
+            const declaration = ['export default function run() {', '    return 1;', '}'];
+
+            assert.deepEqual(hitsFor(declaration, [1]), new Map());
+        });
+    });
+
     describe('comment markers inside literals', () => {
         [
             { name: 'a string', literal: '\'*/*\'' },
