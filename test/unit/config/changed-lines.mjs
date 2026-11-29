@@ -42,7 +42,7 @@ import * as acorn from 'acorn';
 import { createInstrumenter } from '@vitest/istanbul-lib-instrument';
 
 /**
- * @return {{start: number, end: number, hits: number}[]}
+ * @return {{start: number, end: number, hits: number, position: {start: object, end: object}}[]}
  */
 function toStatements(fileCoverage) {
     return Object.entries(fileCoverage.statementMap).map(([id, { start, end }]) => ({
