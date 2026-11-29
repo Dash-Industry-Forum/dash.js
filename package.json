@@ -50,7 +50,7 @@
     "start": "webpack serve --config build/webpack/modern/webpack.modern.dev.cjs",
     "test": "vp test --run",
     "test:scripts": "node --test \"test/unit/config/*.test.mjs\"",
-    "test:coverage": "vp test --run --project chromium --coverage",
+    "test:coverage": "vp test --run --project chromium --coverage --coverage.thresholds.lines=57.33 --coverage.thresholds.functions=56.58 --coverage.thresholds.statements=57.19 --coverage.thresholds.branches=50.62",
     "test:compliance": "npm run test:compliance:esm && npm run test:compliance:es5 && npm run test:compliance:package && npm run test:compliance:vite",
     "test:compliance:es5": "es-check es5 \"dist/legacy/umd/*.js\"",
     "test:compliance:esm": "es-check es2021 \"dist/modern/esm/*.js\" --module",

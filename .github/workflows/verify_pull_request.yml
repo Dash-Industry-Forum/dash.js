@@ -37,7 +37,7 @@ jobs:
                     install-browsers: 'true'
             -   name: Validate and run unit tests
                 run: npm run ci:verify
-            # Coverage is measured in Chromium only. Fails when total coverage drops below the floor in vite.config.js.
+            # Coverage is measured in Chromium only. Fails when total coverage drops below the floor in the test:coverage script.
             -   name: Unit test coverage
                 id: coverage
                 run: npm run test:coverage

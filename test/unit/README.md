@@ -125,8 +125,9 @@ Converting a file means removing it from these lists; nothing is added to them.
 ## Coverage
 
 - Coverage counts every file in `src/`, also the ones no test loads.
-- `npm run test:coverage` fails when total coverage drops below the floor in `vite.config.js`
-  (`coverage.thresholds`). A pull request that raises coverage also raises the floor.
+- `npm run test:coverage` fails when total coverage drops below the floor: the `--coverage.thresholds.*` values in
+  the `test:coverage` script in `package.json`. A pull request that raises coverage also raises the floor. Other
+  coverage runs, for example of a single test file, do not check the floor.
 - On pull requests, CI also requires that at least 80% of the changed executable lines in `src/` are covered.
 - No source file is excluded from coverage. If one has to be, list it in `vite.config.js` (`coverage.exclude`) with
   the reason. Use `/* istanbul ignore next */` only with a comment that explains why.
