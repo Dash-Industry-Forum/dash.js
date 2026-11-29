@@ -129,6 +129,10 @@ Converting a file means removing it from these lists; nothing is added to them.
   the `test:coverage` script in `package.json`. A pull request that raises coverage also raises the floor. Other
   coverage runs, for example of a single test file, do not check the floor.
 - On pull requests, CI also requires that at least 80% of the changed executable lines in `src/` are covered.
+  The check measures lines, not branches: a line counts as covered when the statement it belongs to ran, even if
+  one side of a condition on it (`a && b()`, `a ? b : c`) never did. The branch coverage in the totals shows these
+  gaps. Lines without a statement of their own (`else`, `case`, `catch`, `finally`, function headers) are left out,
+  unless they hold a default parameter value.
 - No source file is excluded from coverage. If one has to be, list it in `vite.config.js` (`coverage.exclude`) with
   the reason. Use `/* istanbul ignore next */` only with a comment that explains why.
 - Tests must not start real network requests: they finish at a random time and make coverage differ between runs.
