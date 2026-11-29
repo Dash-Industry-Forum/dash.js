@@ -39,6 +39,7 @@
  * spans of coverage-final.json instead.
  */
 import * as acorn from 'acorn';
+import { createInstrumenter } from '@vitest/istanbul-lib-instrument';
 
 /**
  * @return {{start: number, end: number, hits: number}[]}
@@ -206,4 +207,17 @@ export function getChangedLineHits(fileCoverage, source, changedLines) {
         }
     });
     return hits;
+}
+
+/**
+ * Whether istanbul finds a statement in the source, with the options @vitest/coverage-istanbul uses.
+ * A file without one is left out of the coverage report; a file with one must be in it.
+ *
+ * @param {string} source - the file's source text
+ * @return {boolean}
+ */
+export function hasExecutableCode(source) {
+    const instrumenter = createInstrumenter({ esModules: true, produceSourceMap: false, compact: false });
+    instrumenter.instrumentSync(source, 'source.js');
+    return Object.keys(instrumenter.lastFileCoverage().statementMap).length > 0;
 }

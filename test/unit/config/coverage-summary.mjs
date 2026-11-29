@@ -47,7 +47,7 @@ import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { getChangedLineHits } from './changed-lines.mjs';
+import { getChangedLineHits, hasExecutableCode } from './changed-lines.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const USAGE = 'Usage: node test/unit/config/coverage-summary.mjs [--min-changed=<percent>] [coverageDir]';
@@ -210,12 +210,15 @@ function renderPatch(baseRef, fileCoverages) {
 
     [...changed.keys()].sort().forEach((file) => {
         const fileCoverage = fileCoverages.get(file);
+        const source = readFileSync(path.join(REPO_ROOT, file), 'utf8');
         if (!fileCoverage) {
-            // The report includes every source file, also the ones no test loads. A file that is
-            // missing has no executable code (only declarations, constants or JSDoc).
+            // The report includes every source file with executable code, also the ones no test
+            // loads. Such a file missing means the report is incomplete.
+            if (hasExecutableCode(source)) {
+                throw new Error(`${file} has executable code but is missing from the coverage report`);
+            }
             return;
         }
-        const source = readFileSync(path.join(REPO_ROOT, file), 'utf8');
         const hits = getChangedLineHits(fileCoverage, source, changed.get(file).lines);
         const executable = [...hits.keys()];
         if (executable.length === 0) {

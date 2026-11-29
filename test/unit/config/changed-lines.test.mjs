@@ -39,7 +39,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createInstrumenter } from '@vitest/istanbul-lib-instrument';
-import { getChangedLineHits } from './changed-lines.mjs';
+import { getChangedLineHits, hasExecutableCode } from './changed-lines.mjs';
 
 /**
  * @param {string[]} lines - the source, one entry per line
@@ -262,5 +262,20 @@ describe('getChangedLineHits', () => {
                 assert.deepEqual(hitsFor(lines, [4], () => 0), new Map([[4, 0]]));
             });
         });
+    });
+});
+
+describe('hasExecutableCode', () => {
+    [
+        { name: 'a module of constants', source: 'export default {\n    STREAM: \'stream\'\n};' },
+        { name: 'a module of JSDoc only', source: '/**\n * @typedef {object} Token\n */' }
+    ].forEach(({ name, source }) => {
+        it(`returns false for ${name}`, () => {
+            assert.equal(hasExecutableCode(source), false);
+        });
+    });
+
+    it('returns true for a module with a statement', () => {
+        assert.equal(hasExecutableCode('function run() {\n    return 1;\n}\nexport default run;'), true);
     });
 });
