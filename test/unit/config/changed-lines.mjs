@@ -136,7 +136,8 @@ function analyzeSource(source) {
         sourceType: 'module',
         locations: true,
         onToken: (token) => {
-            if (CLOSING_TOKENS.has(token.type.label)) {
+            // acorn also passes the end of the file, which sits on the last line without a trailing newline
+            if (CLOSING_TOKENS.has(token.type.label) || token.type.label === 'eof') {
                 return;
             }
             for (let line = token.loc.start.line; line <= token.loc.end.line; line++) {

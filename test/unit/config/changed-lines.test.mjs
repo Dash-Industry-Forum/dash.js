@@ -244,6 +244,14 @@ describe('getChangedLineHits', () => {
         });
     });
 
+    describe('the last line of a file without a trailing newline', () => {
+        it('leaves out a line with only closing brackets', () => {
+            const lines = ['export default make({', '    run() {', '        return 1;', '    }', '})'];
+
+            assert.deepEqual(hitsFor(lines, [5], () => 0), new Map());
+        });
+    });
+
     describe('comment markers inside literals', () => {
         [
             { name: 'a string', literal: '\'*/*\'' },
