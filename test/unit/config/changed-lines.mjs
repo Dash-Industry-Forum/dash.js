@@ -94,14 +94,20 @@ const CLOSING_TOKENS = new Set(['}', ')', ']', ';', ',']);
 const FUNCTION_TYPES = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression']);
 
 /**
- * Start lines of the parts that run only when their clause or function runs: catch, case, else,
- * finally and function headers. The count of the enclosing statement would overstate them.
+ * Lines of the parts that run only when their clause or function runs: catch, case, else and
+ * finally, function headers and the later lines of their parameters. The count of the enclosing
+ * statement would overstate them.
  */
 function getHeaderLines(program) {
     const lines = new Set();
     const visit = (node) => {
         if (FUNCTION_TYPES.has(node.type) || node.type === 'CatchClause' || node.type === 'SwitchCase') {
             lines.add(node.loc.start.line);
+        }
+        if (FUNCTION_TYPES.has(node.type)) {
+            for (let line = node.loc.start.line + 1; line <= node.body.loc.start.line; line++) {
+                lines.add(line);
+            }
         }
         if (node.type === 'IfStatement' && node.alternate) {
             lines.add(node.alternate.loc.start.line);

@@ -193,6 +193,22 @@ describe('getChangedLineHits', () => {
         });
     });
 
+    describe('later lines of the parameters', () => {
+        const lines = [
+            'const api = make({',
+            '    run({',
+            '        type,',
+            '        settings }) {',
+            '        return type;',
+            '    }',
+            '});'
+        ];
+
+        it('leaves out parameter lines without a default value', () => {
+            assert.deepEqual(hitsFor(lines, [2, 3, 4], (line) => (line === 1 ? 7 : 0)), new Map());
+        });
+    });
+
     describe('export default with an expression', () => {
         // istanbul does not instrument this expression; it runs once when the module is loaded
         const lines = [
