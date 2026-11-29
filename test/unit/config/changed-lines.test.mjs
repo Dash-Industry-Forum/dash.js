@@ -209,6 +209,24 @@ describe('getChangedLineHits', () => {
         });
     });
 
+    describe('functions that do not start their line', () => {
+        const lines = [
+            'function run(promise) {',
+            '    promise',
+            '        .then(() => {',
+            '            start();',
+            '        })',
+            '        .catch((e) => {',
+            '            report(e);',
+            '        });',
+            '}'
+        ];
+
+        it('returns the count of the statement around them', () => {
+            assert.deepEqual(hitsFor(lines, [3, 6], (line) => (line === 2 ? 4 : 0)), new Map([[3, 4], [6, 4]]));
+        });
+    });
+
     describe('export default with an expression', () => {
         // istanbul does not instrument this expression; it runs once when the module is loaded
         const lines = [

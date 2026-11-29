@@ -93,21 +93,39 @@ function getModuleLoadHits(fileCoverage, statements) {
 const CLOSING_TOKENS = new Set(['}', ')', ']', ';', ',']);
 const FUNCTION_TYPES = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression']);
 
+const WRAPPER_TYPES = new Set(['MethodDefinition', 'ExportNamedDeclaration', 'ExportDefaultDeclaration']);
+
+/**
+ * Where the code of a function starts: for a method or an exported function, at its key or 'export'.
+ */
+function getFunctionStart(node, parent) {
+    const isWrapped = parent && (WRAPPER_TYPES.has(parent.type) ||
+        (parent.type === 'Property' && (parent.method || parent.kind !== 'init')));
+    return isWrapped ? parent.loc.start : node.loc.start;
+}
+
 /**
  * Lines of the parts that run only when their clause or function runs: catch, case, else and
  * finally, function headers and the later lines of their parameters. The count of the enclosing
- * statement would overstate them.
+ * statement would overstate them. A function counts as a header only when it starts its line: in
+ * '.then(() => {' the call belongs to the enclosing statement.
+ *
+ * @param {Map<number, number>} firstCodeColumns - line -> column of its first code token
  */
-function getHeaderLines(program) {
+function getHeaderLines(program, firstCodeColumns) {
     const lines = new Set();
-    const visit = (node) => {
-        if (FUNCTION_TYPES.has(node.type) || node.type === 'CatchClause' || node.type === 'SwitchCase') {
-            lines.add(node.loc.start.line);
-        }
+    const visit = (node, parent) => {
         if (FUNCTION_TYPES.has(node.type)) {
-            for (let line = node.loc.start.line + 1; line <= node.body.loc.start.line; line++) {
+            const start = getFunctionStart(node, parent);
+            if (start.column <= firstCodeColumns.get(start.line)) {
+                lines.add(start.line);
+            }
+            for (let line = start.line + 1; line <= node.body.loc.start.line; line++) {
                 lines.add(line);
             }
+        }
+        if (node.type === 'CatchClause' || node.type === 'SwitchCase') {
+            lines.add(node.loc.start.line);
         }
         if (node.type === 'IfStatement' && node.alternate) {
             lines.add(node.alternate.loc.start.line);
@@ -118,10 +136,10 @@ function getHeaderLines(program) {
         Object.values(node).forEach((value) => {
             (Array.isArray(value) ? value : [value])
                 .filter((child) => child && typeof child.type === 'string')
-                .forEach(visit);
+                .forEach((child) => visit(child, node));
         });
     };
-    visit(program);
+    visit(program, null);
     return lines;
 }
 
@@ -137,6 +155,7 @@ function getHeaderLines(program) {
  */
 function analyzeSource(source) {
     const codeLines = new Set();
+    const firstCodeColumns = new Map();
     const program = acorn.parse(source, {
         ecmaVersion: 'latest',
         sourceType: 'module',
@@ -145,6 +164,9 @@ function analyzeSource(source) {
             // acorn also passes the end of the file, which sits on the last line without a trailing newline
             if (CLOSING_TOKENS.has(token.type.label) || token.type.label === 'eof') {
                 return;
+            }
+            if (!firstCodeColumns.has(token.loc.start.line)) {
+                firstCodeColumns.set(token.loc.start.line, token.loc.start.column);
             }
             for (let line = token.loc.start.line; line <= token.loc.end.line; line++) {
                 codeLines.add(line);
@@ -161,7 +183,7 @@ function analyzeSource(source) {
                 moduleLoadLines.add(line);
             }
         });
-    return { codeLines, moduleLoadLines, headerLines: getHeaderLines(program) };
+    return { codeLines, moduleLoadLines, headerLines: getHeaderLines(program, firstCodeColumns) };
 }
 
 /**
