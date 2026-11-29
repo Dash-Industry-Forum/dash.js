@@ -52,6 +52,21 @@ function toStatements(fileCoverage) {
     }));
 }
 
+/**
+ * Default parameter values: istanbul counts each as a branch, how often the value was evaluated.
+ *
+ * @return {{start: number, end: number, hits: number}[]}
+ */
+function toDefaultValues(fileCoverage) {
+    return Object.entries(fileCoverage.branchMap || {})
+        .filter(([, { type }]) => type === 'default-arg')
+        .map(([id, { locations }]) => ({
+            start: locations[0].start.line,
+            end: locations[0].end.line,
+            hits: fileCoverage.b[id][0]
+        }));
+}
+
 function isBefore(a, b) {
     return a.line < b.line || (a.line === b.line && a.column <= b.column);
 }
@@ -143,16 +158,24 @@ function analyzeSource(source) {
 
 /**
  * Hit count of a source line, or undefined when the line has no executable code. A line on which a
- * statement starts gets the highest count of these statements, like lcov. A clause or function
- * header is left out. Any other line with code gets the count of the innermost statement it is part
- * of. A line of an 'export default <expression>' that no statement covers gets the module load count.
+ * statement starts gets the highest count of these statements, like lcov. A line with a default
+ * parameter value gets the highest count of these values. Otherwise a clause or function header is
+ * left out. Any other line with code gets the count of the innermost statement it is part of. A line
+ * of an 'export default <expression>' that no statement covers gets the module load count.
  */
-function getLineHits(statements, line, { codeLines, moduleLoadLines, headerLines }, moduleLoadHits) {
+function getLineHits({ statements, defaultValues }, line, { codeLines, moduleLoadLines, headerLines }, moduleLoadHits) {
     const starting = statements.filter((statement) => statement.start === line);
     if (starting.length > 0) {
         return Math.max(...starting.map((statement) => statement.hits));
     }
-    if (!codeLines.has(line) || headerLines.has(line)) {
+    if (!codeLines.has(line)) {
+        return undefined;
+    }
+    const values = defaultValues.filter((value) => value.start <= line && value.end >= line);
+    if (values.length > 0) {
+        return Math.max(...values.map((value) => value.hits));
+    }
+    if (headerLines.has(line)) {
         return undefined;
     }
     const innermost = statements
@@ -172,11 +195,12 @@ function getLineHits(statements, line, { codeLines, moduleLoadLines, headerLines
  */
 export function getChangedLineHits(fileCoverage, source, changedLines) {
     const statements = toStatements(fileCoverage);
+    const counts = { statements, defaultValues: toDefaultValues(fileCoverage) };
     const analysis = analyzeSource(source);
     const moduleLoadHits = getModuleLoadHits(fileCoverage, statements);
     const hits = new Map();
     changedLines.forEach((line) => {
-        const count = getLineHits(statements, line, analysis, moduleLoadHits);
+        const count = getLineHits(counts, line, analysis, moduleLoadHits);
         if (count !== undefined) {
             hits.set(line, count);
         }

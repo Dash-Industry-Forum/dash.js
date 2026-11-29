@@ -43,7 +43,7 @@ import { getChangedLineHits } from './changed-lines.mjs';
 
 /**
  * @param {string[]} lines - the source, one entry per line
- * @param {(startLine: number) => number} hitsByStartLine - hit count of a statement, by the line it starts on
+ * @param {(startLine: number) => number} hitsByStartLine - hit count of a statement or branch, by the line it starts on
  */
 function coverageFor(lines, hitsByStartLine = () => 1) {
     const instrumenter = createInstrumenter({ esModules: true, produceSourceMap: false, compact: false });
@@ -51,6 +51,9 @@ function coverageFor(lines, hitsByStartLine = () => 1) {
     const fileCoverage = instrumenter.lastFileCoverage();
     Object.entries(fileCoverage.statementMap).forEach(([id, { start }]) => {
         fileCoverage.s[id] = hitsByStartLine(start.line);
+    });
+    Object.entries(fileCoverage.branchMap).forEach(([id, { locations }]) => {
+        fileCoverage.b[id] = locations.map(({ start }) => hitsByStartLine(start.line));
     });
     return fileCoverage;
 }
@@ -166,6 +169,27 @@ describe('getChangedLineHits', () => {
             it(`leaves out ${header}`, () => {
                 assert.deepEqual(hitsFor(lines, [line]), new Map());
             });
+        });
+    });
+
+    describe('default parameter values', () => {
+        // istanbul counts a default value as a branch: how often it was evaluated
+        const lines = [
+            'function run(a, value = create()) {',
+            '    return a;',
+            '}',
+            'function load(a,',
+            '    value = create()) {',
+            '    return a;',
+            '}'
+        ];
+
+        it('returns the count of the default value on a function header', () => {
+            assert.deepEqual(hitsFor(lines, [1], () => 0), new Map([[1, 0]]));
+        });
+
+        it('returns the count of the default value on a later line of the parameters', () => {
+            assert.deepEqual(hitsFor(lines, [5], (line) => (line === 5 ? 0 : 3)), new Map([[5, 0]]));
         });
     });
 
