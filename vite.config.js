@@ -57,7 +57,18 @@ function unitTestChai() {
     };
 }
 
-export default defineConfig({
+// Total coverage (Chromium) that npm run test:coverage must reach. A pull request that raises
+// coverage raises these values as well.
+const COVERAGE_FLOOR = {
+    lines: 57.33,
+    functions: 56.58,
+    statements: 57.19,
+    branches: 50.62
+};
+
+// The floor applies only in the coverage-floor mode that npm run test:coverage sets, so that runs of
+// single test files with --coverage do not fail on it
+export default defineConfig(({ mode }) => ({
     plugins: [unitTestChai()],
     resolve: {
         alias: {
@@ -103,9 +114,8 @@ export default defineConfig({
                 ['json-summary', { file: 'coverage-summary.json' }],
                 'text-summary'
             ],
-            // The coverage floor is set in the test:coverage script in package.json, so that runs of
-            // single test files with --coverage do not fail on it
+            thresholds: mode === 'coverage-floor' ? COVERAGE_FLOOR : undefined,
             reportOnFailure: true
         }
     }
-});
+}));
