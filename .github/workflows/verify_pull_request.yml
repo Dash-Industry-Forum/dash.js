@@ -92,6 +92,22 @@ jobs:
                     path: dist/
                     retention-days: 1
 
+    # npm pack, npm publish and git-dependency installs run the lifecycle scripts (prepare,
+    # prepack). They must work without the Playwright browsers the unit tests need.
+    pack_without_browsers:
+        runs-on: ubuntu-24.04
+        steps:
+            -   name: Checkout repository
+                uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+                with:
+                    persist-credentials: false
+            -   name: Setup dash.js
+                uses: ./.github/actions/setup-dashjs
+            -   name: Pack with lifecycle scripts and no browsers
+                env:
+                    PLAYWRIGHT_BROWSERS_PATH: /nonexistent-browsers
+                run: npm pack --dry-run
+
     run_compliance_tests:
         needs:
             - build_modern_artifact
