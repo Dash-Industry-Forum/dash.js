@@ -151,6 +151,19 @@ describe('getChangedLineHits', () => {
             assert.deepEqual(hitsFor(withoutTopLevel, [4], () => 2), new Map([[4, 2]]));
         });
 
+        it('uses the count of the own statement for a line inside a function in the expression', () => {
+            const withFunction = [
+                'function Example() {}',
+                'Example.name = 1;',
+                'export default make(() => {',
+                '    run(a,',
+                '        b);',
+                '});'
+            ];
+
+            assert.deepEqual(hitsFor(withFunction, [5], (line) => (line === 2 ? 5 : 0)), new Map([[5, 0]]));
+        });
+
         it('leaves out export default of a function declaration', () => {
             const declaration = ['export default function run() {', '    return 1;', '}'];
 

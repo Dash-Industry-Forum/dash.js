@@ -109,9 +109,9 @@ function analyzeSource(source) {
 
 /**
  * Hit count of a source line, or undefined when the line has no executable code. A line on which a
- * statement starts gets the highest count of these statements, like lcov. A line of an
- * 'export default <expression>' gets the module load count. Any other line with code gets the count
- * of the innermost statement it is part of.
+ * statement starts gets the highest count of these statements, like lcov. Any other line with code
+ * gets the count of the innermost statement it is part of. A line of an 'export default <expression>'
+ * that no statement covers gets the module load count.
  */
 function getLineHits(statements, line, { codeLines, moduleLoadLines }, moduleLoadHits) {
     const starting = statements.filter((statement) => statement.start === line);
@@ -121,13 +121,13 @@ function getLineHits(statements, line, { codeLines, moduleLoadLines }, moduleLoa
     if (!codeLines.has(line)) {
         return undefined;
     }
-    if (moduleLoadLines.has(line)) {
-        return moduleLoadHits;
-    }
     const innermost = statements
         .filter((statement) => statement.start < line && statement.end >= line)
         .sort((a, b) => (a.end - a.start) - (b.end - b.start))[0];
-    return innermost ? innermost.hits : undefined;
+    if (innermost) {
+        return innermost.hits;
+    }
+    return moduleLoadLines.has(line) ? moduleLoadHits : undefined;
 }
 
 /**
