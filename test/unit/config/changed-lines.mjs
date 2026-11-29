@@ -74,6 +74,31 @@ function isBefore(a, b) {
     return a.line < b.line || (a.line === b.line && a.column <= b.column);
 }
 
+function positionKey({ line, column }) {
+    return `${line}:${column}`;
+}
+
+/**
+ * Call count of each function, by where its body starts (istanbul's fnMap loc covers the body only).
+ *
+ * @return {Map<string, number>}
+ */
+function toFunctionCalls(fileCoverage) {
+    return new Map(Object.entries(fileCoverage.fnMap)
+        .map(([id, { loc }]) => [positionKey(loc.start), fileCoverage.f[id]]));
+}
+
+/**
+ * Ranges or functions that cover the same line are nested, so the one that starts last is the innermost.
+ */
+function lastStarting(items) {
+    return items.reduce((last, item) => {
+        const start = item.position ? item.position.start : item.start;
+        const lastStart = last && (last.position ? last.position.start : last.start);
+        return !last || !isBefore(start, lastStart) ? item : last;
+    }, undefined);
+}
+
 /**
  * How often the module was loaded: the highest count of the statements outside every function.
  * Without such statements, any statement that ran means the module was loaded. undefined when the
@@ -112,24 +137,21 @@ function getFunctionStart(node, parent) {
  * function counts as a header only when it starts its line: in '.then(() => {' the call belongs to
  * the enclosing statement.
  *
- * parameterLines: the later lines of the parameters of a function -> where the function starts.
- * Only code inside the parameters (a default value) counts there, not the enclosing statement.
+ * functions: where each function starts, where its body starts (the key of its count in fnMap) and
+ * where it ends.
  *
  * @param {Map<number, number>} firstCodeColumns - line -> column of its first code token
  */
 function getHeaderLines(program, firstCodeColumns) {
     const lines = new Set();
-    const parameterLines = new Map();
+    const functions = [];
     const visit = (node, parent) => {
         if (FUNCTION_TYPES.has(node.type)) {
             const start = getFunctionStart(node, parent);
             if (start.column <= firstCodeColumns.get(start.line)) {
                 lines.add(start.line);
             }
-            // Functions are visited outside in, so a nested function overwrites its enclosing one
-            for (let line = start.line + 1; line <= node.body.loc.start.line; line++) {
-                parameterLines.set(line, start);
-            }
+            functions.push({ start, bodyStart: node.body.loc.start, end: node.loc.end });
         }
         if (node.type === 'CatchClause' || node.type === 'SwitchCase') {
             lines.add(node.loc.start.line);
@@ -147,7 +169,7 @@ function getHeaderLines(program, firstCodeColumns) {
         });
     };
     visit(program, null);
-    return { headerLines: lines, parameterLines };
+    return { headerLines: lines, functions };
 }
 
 /**
@@ -196,13 +218,14 @@ function analyzeSource(source) {
 /**
  * Hit count of a source line, or undefined when the line has no executable code. A line on which a
  * statement starts gets the highest count of these statements, like lcov. Any other line with code
- * gets the count of the innermost statement or default parameter value it is part of; on a later
- * parameter line only one inside the parameters counts. A clause or function header is left out,
- * unless a default value is innermost. A line of an 'export default <expression>' that nothing else
- * covers gets the module load count.
+ * gets the count of the innermost statement or default parameter value it is part of, inside the
+ * function the line belongs to. A clause or function header is left out, unless a default value is
+ * innermost. A line of a function that nothing inside it covers (parameters, a destructuring
+ * declaration) gets the call count of the function. A line of an 'export default <expression>'
+ * outside any function that nothing covers gets the module load count.
  */
-function getLineHits({ statements, defaultValues }, line, analysis, moduleLoadHits) {
-    const { codeLines, moduleLoadLines, headerLines, parameterLines } = analysis;
+function getLineHits({ statements, defaultValues, functionCalls }, line, analysis, moduleLoadHits) {
+    const { codeLines, moduleLoadLines, headerLines, functions } = analysis;
     const starting = statements.filter((statement) => statement.start === line);
     if (starting.length > 0) {
         return Math.max(...starting.map((statement) => statement.hits));
@@ -210,13 +233,13 @@ function getLineHits({ statements, defaultValues }, line, analysis, moduleLoadHi
     if (!codeLines.has(line)) {
         return undefined;
     }
-    const functionStart = parameterLines.get(line);
-    // Ranges that cover the same line are nested, so the one that starts last is the innermost
-    const innermost = [...statements, ...defaultValues]
+    // The function the line belongs to: one that starts on an earlier line and ends on a later one.
+    // Code before or after a function on its first or last line ('.then(() => {', '}).catch(') belongs
+    // to the enclosing code.
+    const enclosingFunction = lastStarting(functions.filter((fn) => fn.start.line < line && fn.end.line > line));
+    const innermost = lastStarting([...statements, ...defaultValues]
         .filter((range) => range.start <= line && range.end >= line)
-        .filter((range) => !functionStart || isBefore(functionStart, range.position.start))
-        .sort((a, b) => (b.position.start.line - a.position.start.line) ||
-            (b.position.start.column - a.position.start.column))[0];
+        .filter((range) => !enclosingFunction || isBefore(enclosingFunction.start, range.position.start)));
     if (innermost && innermost.isDefaultValue) {
         return innermost.hits;
     }
@@ -226,7 +249,10 @@ function getLineHits({ statements, defaultValues }, line, analysis, moduleLoadHi
     if (innermost) {
         return innermost.hits;
     }
-    return moduleLoadLines.has(line) && !functionStart ? moduleLoadHits : undefined;
+    if (enclosingFunction) {
+        return functionCalls.get(positionKey(enclosingFunction.bodyStart));
+    }
+    return moduleLoadLines.has(line) ? moduleLoadHits : undefined;
 }
 
 /**
@@ -237,7 +263,11 @@ function getLineHits({ statements, defaultValues }, line, analysis, moduleLoadHi
  */
 export function getChangedLineHits(fileCoverage, source, changedLines) {
     const statements = toStatements(fileCoverage);
-    const counts = { statements, defaultValues: toDefaultValues(fileCoverage) };
+    const counts = {
+        statements,
+        defaultValues: toDefaultValues(fileCoverage),
+        functionCalls: toFunctionCalls(fileCoverage)
+    };
     const analysis = analyzeSource(source);
     const moduleLoadHits = getModuleLoadHits(fileCoverage, statements);
     const hits = new Map();

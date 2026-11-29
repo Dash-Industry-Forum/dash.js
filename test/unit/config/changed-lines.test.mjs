@@ -44,8 +44,10 @@ import { getChangedLineHits, hasExecutableCode } from './changed-lines.mjs';
 /**
  * @param {string[]} lines - the source, one entry per line
  * @param {(startLine: number) => number} hitsByStartLine - hit count of a statement or branch, by the line it starts on
+ * @param {(bodyStartLine: number) => number} callsByBodyStartLine - call count of a function, by the line its body
+ *   starts on
  */
-function coverageFor(lines, hitsByStartLine = () => 1) {
+function coverageFor(lines, hitsByStartLine = () => 1, callsByBodyStartLine = hitsByStartLine) {
     const instrumenter = createInstrumenter({ esModules: true, produceSourceMap: false, compact: false });
     instrumenter.instrumentSync(lines.join('\n'), '/src/Example.js');
     const fileCoverage = instrumenter.lastFileCoverage();
@@ -55,11 +57,15 @@ function coverageFor(lines, hitsByStartLine = () => 1) {
     Object.entries(fileCoverage.branchMap).forEach(([id, { locations }]) => {
         fileCoverage.b[id] = locations.map(({ start }) => hitsByStartLine(start.line));
     });
+    Object.entries(fileCoverage.fnMap).forEach(([id, { loc }]) => {
+        fileCoverage.f[id] = callsByBodyStartLine(loc.start.line);
+    });
     return fileCoverage;
 }
 
-function hitsFor(lines, changedLines, hitsByStartLine) {
-    return getChangedLineHits(coverageFor(lines, hitsByStartLine), lines.join('\n'), changedLines);
+function hitsFor(lines, changedLines, hitsByStartLine, callsByBodyStartLine) {
+    const fileCoverage = coverageFor(lines, hitsByStartLine, callsByBodyStartLine);
+    return getChangedLineHits(fileCoverage, lines.join('\n'), changedLines);
 }
 
 describe('getChangedLineHits', () => {
@@ -224,8 +230,35 @@ describe('getChangedLineHits', () => {
             '});'
         ];
 
-        it('leaves out parameter lines without a default value', () => {
-            assert.deepEqual(hitsFor(lines, [2, 3, 4], (line) => (line === 1 ? 7 : 0)), new Map());
+        it('returns the call count of the function, not the count of the enclosing statement', () => {
+            assert.deepEqual(hitsFor(lines, [3, 4], (line) => (line === 1 ? 7 : 0), () => 0),
+                new Map([[3, 0], [4, 0]]));
+        });
+
+        it('leaves out the function header', () => {
+            assert.deepEqual(hitsFor(lines, [2]), new Map());
+        });
+    });
+
+    describe('lines of a function body without a statement of their own', () => {
+        // istanbul instruments only the initializer of a destructuring declaration
+        const lines = [
+            'load((response) => {',
+            '    const {',
+            '        status,',
+            '        body',
+            '    } = response;',
+            '    use(status, body);',
+            '});'
+        ];
+
+        it('returns the call count of the function, not the count of the enclosing statement', () => {
+            assert.deepEqual(hitsFor(lines, [2, 3, 4], (line) => (line === 1 ? 1 : 0), () => 0),
+                new Map([[2, 0], [3, 0], [4, 0]]));
+        });
+
+        it('returns the call count of a function that ran', () => {
+            assert.deepEqual(hitsFor(lines, [3], () => 0, () => 2), new Map([[3, 2]]));
         });
     });
 
