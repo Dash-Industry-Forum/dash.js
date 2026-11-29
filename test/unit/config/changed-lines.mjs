@@ -58,9 +58,14 @@ function isBefore(a, b) {
 
 /**
  * How often the module was loaded: the highest count of the statements outside every function.
- * Without such statements, any statement that ran means the module was loaded.
+ * Without such statements, any statement that ran means the module was loaded. undefined when the
+ * file has no statement at all (for example a module that only exports an object of constants):
+ * then nothing shows whether it was loaded.
  */
 function getModuleLoadHits(fileCoverage, statements) {
+    if (statements.length === 0) {
+        return undefined;
+    }
     const functions = Object.values(fileCoverage.fnMap).map(({ loc }) => loc);
     const topLevel = statements.filter(({ position }) => !functions.some((loc) =>
         isBefore(loc.start, position.start) && isBefore(position.end, loc.end)));

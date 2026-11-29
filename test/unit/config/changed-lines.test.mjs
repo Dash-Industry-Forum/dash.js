@@ -164,6 +164,12 @@ describe('getChangedLineHits', () => {
             assert.deepEqual(hitsFor(withFunction, [5], (line) => (line === 2 ? 5 : 0)), new Map([[5, 0]]));
         });
 
+        it('leaves out the lines when the file has no statement that shows whether it was loaded', () => {
+            const constantsOnly = ['export default {', '    STREAM: \'stream\',', '    TEXT: \'text\'', '};'];
+
+            assert.deepEqual(hitsFor(constantsOnly, [2, 3]), new Map());
+        });
+
         it('leaves out export default of a function declaration', () => {
             const declaration = ['export default function run() {', '    return 1;', '}'];
 
