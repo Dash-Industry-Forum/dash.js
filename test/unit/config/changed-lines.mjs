@@ -75,6 +75,33 @@ function getModuleLoadHits(fileCoverage, statements) {
 
 // Tokens that do not make a line executable on their own
 const CLOSING_TOKENS = new Set(['}', ')', ']', ';', ',']);
+const FUNCTION_TYPES = new Set(['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression']);
+
+/**
+ * Start lines of the parts that run only when their clause or function runs: catch, case, else,
+ * finally and function headers. The count of the enclosing statement would overstate them.
+ */
+function getHeaderLines(program) {
+    const lines = new Set();
+    const visit = (node) => {
+        if (FUNCTION_TYPES.has(node.type) || node.type === 'CatchClause' || node.type === 'SwitchCase') {
+            lines.add(node.loc.start.line);
+        }
+        if (node.type === 'IfStatement' && node.alternate) {
+            lines.add(node.alternate.loc.start.line);
+        }
+        if (node.type === 'TryStatement' && node.finalizer) {
+            lines.add(node.finalizer.loc.start.line);
+        }
+        Object.values(node).forEach((value) => {
+            (Array.isArray(value) ? value : [value])
+                .filter((child) => child && typeof child.type === 'string')
+                .forEach(visit);
+        });
+    };
+    visit(program);
+    return lines;
+}
 
 /**
  * codeLines: line numbers (1-based) that carry code, that is a token other than closing brackets,
@@ -83,6 +110,8 @@ const CLOSING_TOKENS = new Set(['}', ')', ']', ';', ',']);
  *
  * moduleLoadLines: lines of an 'export default <expression>'. istanbul does not instrument this
  * expression; it runs once when the module is loaded.
+ *
+ * headerLines: see getHeaderLines.
  */
 function analyzeSource(source) {
     const codeLines = new Set();
@@ -109,21 +138,21 @@ function analyzeSource(source) {
                 moduleLoadLines.add(line);
             }
         });
-    return { codeLines, moduleLoadLines };
+    return { codeLines, moduleLoadLines, headerLines: getHeaderLines(program) };
 }
 
 /**
  * Hit count of a source line, or undefined when the line has no executable code. A line on which a
- * statement starts gets the highest count of these statements, like lcov. Any other line with code
- * gets the count of the innermost statement it is part of. A line of an 'export default <expression>'
- * that no statement covers gets the module load count.
+ * statement starts gets the highest count of these statements, like lcov. A clause or function
+ * header is left out. Any other line with code gets the count of the innermost statement it is part
+ * of. A line of an 'export default <expression>' that no statement covers gets the module load count.
  */
-function getLineHits(statements, line, { codeLines, moduleLoadLines }, moduleLoadHits) {
+function getLineHits(statements, line, { codeLines, moduleLoadLines, headerLines }, moduleLoadHits) {
     const starting = statements.filter((statement) => statement.start === line);
     if (starting.length > 0) {
         return Math.max(...starting.map((statement) => statement.hits));
     }
-    if (!codeLines.has(line)) {
+    if (!codeLines.has(line) || headerLines.has(line)) {
         return undefined;
     }
     const innermost = statements

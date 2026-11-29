@@ -126,6 +126,49 @@ describe('getChangedLineHits', () => {
         });
     });
 
+    describe('clause and function headers', () => {
+        // These lines run only when their clause or function runs, so the count of the enclosing
+        // statement would overstate them. lcov left them out as well.
+        const lines = [
+            'function run(load, type) {',
+            '    try {',
+            '        load();',
+            '    } catch (e) {',
+            '        report(e);',
+            '    } finally {',
+            '        done();',
+            '    }',
+            '    if (type) {',
+            '        start();',
+            '    } else {',
+            '        stop();',
+            '    }',
+            '    switch (type) {',
+            '        case 2:',
+            '            start();',
+            '            break;',
+            '    }',
+            '    load(() => {',
+            '        start();',
+            '    }, (err) => {',
+            '        report(err);',
+            '    });',
+            '}'
+        ];
+
+        [
+            { header: '} catch (e) {', line: 4 },
+            { header: '} finally {', line: 6 },
+            { header: '} else {', line: 11 },
+            { header: 'case 2:', line: 15 },
+            { header: '}, (err) => {', line: 21 }
+        ].forEach(({ header, line }) => {
+            it(`leaves out ${header}`, () => {
+                assert.deepEqual(hitsFor(lines, [line]), new Map());
+            });
+        });
+    });
+
     describe('export default with an expression', () => {
         // istanbul does not instrument this expression; it runs once when the module is loaded
         const lines = [
