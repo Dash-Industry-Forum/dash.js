@@ -33,6 +33,7 @@ import { defineConfig, normalizePath } from 'vite-plus';
 import { playwright } from '@vitest/browser-playwright';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { COVERAGE_EXCLUDE, COVERAGE_INCLUDE } from './test/unit/config/coverage-files.mjs';
 
 const require = createRequire(import.meta.url);
 // Vite module ids use forward slashes on every platform, also on Windows
@@ -103,8 +104,8 @@ export default defineConfig(({ mode }) => ({
         },
         coverage: {
             provider: 'istanbul',
-            // Every source file counts, including the ones no test loads.
-            include: ['src/**/*.js'],
+            include: COVERAGE_INCLUDE,
+            exclude: COVERAGE_EXCLUDE,
             reportsDirectory: 'test/unit/results/coverage',
             reporter: [
                 'html',

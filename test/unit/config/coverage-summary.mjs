@@ -48,6 +48,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { getChangedLineHits, hasExecutableCode } from './changed-lines.mjs';
+import { isExcludedFromCoverage } from './coverage-files.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const USAGE = 'Usage: node test/unit/config/coverage-summary.mjs [--min-changed=<percent>] [coverageDir]';
@@ -208,7 +209,7 @@ function renderPatch(baseRef, fileCoverages) {
     let executableTotal = 0;
     let coveredTotal = 0;
 
-    [...changed.keys()].sort().forEach((file) => {
+    [...changed.keys()].sort().filter((file) => !isExcludedFromCoverage(file)).forEach((file) => {
         const fileCoverage = fileCoverages.get(file);
         const source = readFileSync(path.join(REPO_ROOT, file), 'utf8');
         if (!fileCoverage) {

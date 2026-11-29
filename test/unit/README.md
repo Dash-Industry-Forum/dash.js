@@ -133,7 +133,7 @@ Converting a file means removing it from these lists; nothing is added to them.
   one side of a condition on it (`a && b()`, `a ? b : c`) never did. The branch coverage in the totals shows these
   gaps. Lines without a statement of their own (`else`, `case`, `catch`, `finally`, function headers) are left out,
   unless they hold a default parameter value.
-- No source file is excluded from coverage. If one has to be, list it in `vite.config.js` (`coverage.exclude`) with
-  the reason. Use `/* istanbul ignore next */` only with a comment that explains why.
+- No source file is excluded from coverage. If one has to be, list it in `COVERAGE_EXCLUDE` in
+  `test/unit/config/coverage-files.mjs` with the reason. Use `/* istanbul ignore next */` only with a comment that explains why.
 - Tests must not start real network requests: they finish at a random time and make coverage differ between runs.
   Fake XHR (`fakeXhr` from `nise`) or mock the loader.
