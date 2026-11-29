@@ -193,6 +193,26 @@ describe('getChangedLineHits', () => {
         });
     });
 
+    describe('a default value with a function body', () => {
+        const lines = [
+            'function run(a,',
+            '    callback = () => {',
+            '        notify(a,',
+            '            a);',
+            '    }) {',
+            '    return callback;',
+            '}'
+        ];
+
+        it('returns the count of the innermost statement for a line of the body', () => {
+            assert.deepEqual(hitsFor(lines, [4], (line) => (line === 2 ? 3 : 0)), new Map([[4, 0]]));
+        });
+
+        it('returns the count of the default value for its first line', () => {
+            assert.deepEqual(hitsFor(lines, [2], (line) => (line === 2 ? 3 : 0)), new Map([[2, 3]]));
+        });
+    });
+
     describe('later lines of the parameters', () => {
         const lines = [
             'const api = make({',
