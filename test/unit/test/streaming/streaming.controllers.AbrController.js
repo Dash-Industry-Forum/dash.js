@@ -5,6 +5,8 @@ import MetricsConstants from '../../../../src/streaming/constants/MetricsConstan
 import MediaPlayerEvents from '../../../../src/streaming/MediaPlayerEvents.js';
 import Settings from '../../../../src/core/Settings.js';
 import EventBus from '../../../../src/core/EventBus.js';
+import Events from '../../../../src/core/events/Events.js';
+import SwitchRequest from '../../../../src/streaming/rules/SwitchRequest.js';
 import FactoryMaker from '../../../../src/core/FactoryMaker.js';
 import CustomParametersModel from '../../../../src/streaming/models/CustomParametersModel.js';
 import MediaPlayerModel from '../../../../src/streaming/models/MediaPlayerModel.js';
@@ -23,6 +25,9 @@ describe('AbrController', () => {
     let domStorage;
     let videoModel;
     let streamProcessor;
+    let fragmentModel;
+    let throughputController;
+    let cmsdModel;
     let currentRepresentation;
     let videoMediaInfo;
     let representations;
@@ -40,14 +45,14 @@ describe('AbrController', () => {
         controller.setConfig({
             adapter,
             capabilities: { areKeyIdsUsable: vi.fn(() => true) },
-            cmsdModel: CmsdModel(context).getInstance(),
+            cmsdModel,
             customParametersModel: CustomParametersModel(context).getInstance(),
             dashMetrics: { getCurrentBufferLevel: vi.fn(() => 10) },
             domStorage,
             mediaPlayerModel,
             settings,
             streamController: { getActiveStreamInfo: vi.fn(() => STREAM_INFO) },
-            throughputController: { getAverageThroughput: vi.fn(() => 2000) },
+            throughputController,
             videoModel,
             ...overrides
         });
@@ -84,6 +89,9 @@ describe('AbrController', () => {
             areMediaInfosEqual: vi.fn(() => true)
         };
         domStorage = new DomStorageMock();
+        fragmentModel = { getRequests: vi.fn(() => []) };
+        throughputController = { getAverageThroughput: vi.fn(() => 2000) };
+        cmsdModel = CmsdModel(context).getInstance();
         videoModel = {
             getPlaybackQuality: vi.fn(() => null),
             getVideoElementSize: vi.fn(() => ({ elementWidth: 1920 }))
@@ -95,7 +103,10 @@ describe('AbrController', () => {
             getRepresentationController: () => ({
                 getCurrentCompositeRepresentation: () => currentRepresentation
             }),
-            getLastSegment: vi.fn(() => undefined)
+            getLastSegment: vi.fn(() => undefined),
+            getScheduleController: () => ({}),
+            getFragmentModel: () => fragmentModel,
+            getAllMediaInfos: vi.fn(() => [videoMediaInfo])
         };
         qualityChangeRequested = vi.fn();
         eventBus.on(MediaPlayerEvents.QUALITY_CHANGE_REQUESTED, qualityChangeRequested);
@@ -617,5 +628,619 @@ describe('AbrController', () => {
         it('returns NaN for text', () => {
             expect(abrController.getInitialBitrateFor(Constants.TEXT)).toBeNaN();
         });
+    });
+    describe('with stubbed rules', () => {
+        let rulesCollection;
+        let switchRequest;
+        let abandonRequest;
+
+        function checkQuality() {
+            return abrController.checkPlaybackQuality(Constants.VIDEO, STREAM_INFO.id);
+        }
+
+        function rulesContextOfLastCheck() {
+            return rulesCollection.getBestPossibleSwitchRequest.mock.lastCall[0];
+        }
+
+        function loadingProgress(request = { mediaType: Constants.VIDEO, index: 3 }, streamId = STREAM_INFO.id) {
+            eventBus.trigger(Events.LOADING_PROGRESS, { request, streamId });
+        }
+
+        beforeEach(() => {
+            switchRequest = null;
+            abandonRequest = null;
+            rulesCollection = {
+                initialize: vi.fn(),
+                reset: vi.fn(),
+                getBolaState: vi.fn(),
+                setBolaState: vi.fn(),
+                getBestPossibleSwitchRequest: vi.fn(() => switchRequest),
+                shouldAbandonFragment: vi.fn(() => abandonRequest),
+                clearDataForStream: vi.fn(),
+                handleNewMediaInfo: vi.fn()
+            };
+            FactoryMaker.extend('ABRRulesCollection', () => rulesCollection, false, context);
+            abrController.reset();
+            abrController = createUnderTest();
+            representations = ['r0', 'r1', 'r2'].map((id, absoluteIndex) =>
+                representation(id, 1000 * Math.pow(2, absoluteIndex), { absoluteIndex }));
+            currentRepresentation = representations[1];
+        });
+
+        describe('checkPlaybackQuality', () => {
+            it('requests the Representation of the rules and returns true', () => {
+                switchRequest = { representation: representations[2], reason: { rule: 'test' } };
+
+                const changed = checkQuality();
+
+                expect(changed).toBe(true);
+                expect(qualityChangeRequested).toHaveBeenCalledOnce();
+                expect(qualityChangeRequested.mock.calls[0][0]).toEqual(expect.objectContaining({
+                    mediaType: Constants.VIDEO,
+                    oldRepresentation: representations[1],
+                    newRepresentation: representations[2],
+                    reason: { rule: 'test' },
+                    isAdaptationSetSwitch: false
+                }));
+            });
+
+            it('passes a rules context for the stream processor to the rules', () => {
+                switchRequest = { representation: representations[1] };
+
+                checkQuality();
+                const rulesContext = rulesContextOfLastCheck();
+
+                expect(rulesContext.getAbrController()).toBe(abrController);
+                expect(rulesContext.getRepresentation()).toBe(representations[1]);
+                expect(rulesContext.getMediaType()).toBe(Constants.VIDEO);
+            });
+
+            it('saves the average throughput as bitrate setting after a switch', () => {
+                switchRequest = { representation: representations[2] };
+
+                checkQuality();
+
+                expect(domStorage.getSavedBitrateSettings(Constants.VIDEO)).toBe(2000);
+            });
+
+            it('does not save a bitrate setting while the throughput is unknown', () => {
+                throughputController.getAverageThroughput.mockReturnValue(NaN);
+                switchRequest = { representation: representations[2] };
+
+                checkQuality();
+
+                expect(domStorage.getSavedBitrateSettings(Constants.VIDEO)).toBeNaN();
+            });
+
+            it('marks a switch to another MediaInfo as adaptation set switch', () => {
+                const otherMediaInfo = mediaInfoFor(Constants.VIDEO);
+                switchRequest = { representation: representation('other', 4000, { mediaInfo: otherMediaInfo }) };
+                adapter.areMediaInfosEqual.mockImplementation((a, b) => a === b);
+
+                checkQuality();
+
+                expect(qualityChangeRequested.mock.calls[0][0].isAdaptationSetSwitch).toBe(true);
+            });
+
+            it('returns false when the rules keep the current Representation', () => {
+                switchRequest = { representation: representations[1] };
+
+                expect(checkQuality()).toBe(false);
+                expect(qualityChangeRequested).not.toHaveBeenCalled();
+            });
+
+            [
+                { title: 'the rules return no switch request', arrange: () => { switchRequest = null; } },
+                { title: 'the switch request has no Representation', arrange: () => { switchRequest = {}; } },
+                {
+                    title: 'autoSwitchBitrate is off for the media type',
+                    arrange: () => {
+                        switchRequest = { representation: representations[2] };
+                        settings.update({ streaming: { abr: { autoSwitchBitrate: { video: false } } } });
+                    }
+                },
+                {
+                    title: 'the last segment does not allow a switch',
+                    arrange: () => {
+                        switchRequest = { representation: representations[2] };
+                        streamProcessor.getLastSegment.mockReturnValue(
+                            { isPartialSegment: true, totalNumberOfPartialSegments: 4, replacementSubNumber: 1 });
+                    }
+                },
+                {
+                    title: 'the rules fail',
+                    arrange: () => {
+                        rulesCollection.getBestPossibleSwitchRequest.mockImplementation(() => {
+                            throw new Error('rule failed');
+                        });
+                    }
+                }
+            ].forEach(({ title, arrange }) => {
+                it(`returns false when ${title}`, () => {
+                    arrange();
+
+                    expect(checkQuality()).toBe(false);
+                    expect(qualityChangeRequested).not.toHaveBeenCalled();
+                });
+            });
+
+            it('returns false for a stream or media type that is not registered', () => {
+                expect(abrController.checkPlaybackQuality(Constants.AUDIO, STREAM_INFO.id)).toBe(false);
+                expect(abrController.checkPlaybackQuality(Constants.VIDEO, 'other')).toBe(false);
+                expect(abrController.checkPlaybackQuality(undefined, STREAM_INFO.id)).toBe(false);
+                expect(rulesCollection.getBestPossibleSwitchRequest).not.toHaveBeenCalled();
+            });
+
+            it('adds each check to the switch request history of the rules context', () => {
+                switchRequest = { representation: representations[0] };
+
+                checkQuality();
+                const history = rulesContextOfLastCheck().getSwitchRequestHistory();
+
+                expect(history.getSwitchRequests(STREAM_INFO.id, Constants.VIDEO))
+                    .toEqual({ r1: { drops: 1, noDrops: 0, dropSize: 1 } });
+            });
+
+            it('adds the dropped frames since the last check to the Representation that was rendered', () => {
+                switchRequest = { representation: representations[1] };
+                eventBus.trigger(MediaPlayerEvents.QUALITY_CHANGE_RENDERED,
+                    { mediaType: Constants.VIDEO, streamId: STREAM_INFO.id, newRepresentation: representations[1] });
+                videoModel.getPlaybackQuality.mockReturnValue({ droppedVideoFrames: 3, totalVideoFrames: 50 });
+                checkQuality();
+                videoModel.getPlaybackQuality.mockReturnValue({ droppedVideoFrames: 5, totalVideoFrames: 150 });
+
+                checkQuality();
+                const history = rulesContextOfLastCheck().getDroppedFramesHistory();
+
+                expect(history.getFrameHistory(STREAM_INFO.id).r1)
+                    .toEqual({ droppedVideoFrames: 5, totalVideoFrames: 150 });
+            });
+
+            it('ignores rendered quality changes of other media types for the dropped frames', () => {
+                switchRequest = { representation: representations[1] };
+                videoModel.getPlaybackQuality.mockReturnValue({ droppedVideoFrames: 3, totalVideoFrames: 50 });
+                eventBus.trigger(MediaPlayerEvents.QUALITY_CHANGE_RENDERED,
+                    { mediaType: Constants.AUDIO, streamId: STREAM_INFO.id, newRepresentation: representations[1] });
+
+                checkQuality();
+                const history = rulesContextOfLastCheck().getDroppedFramesHistory();
+
+                expect(history.getFrameHistory(STREAM_INFO.id)).toBeUndefined();
+            });
+        });
+
+        describe('abandoning a download', () => {
+            beforeEach(() => {
+                vi.useFakeTimers();
+                abandonRequest = { representation: representations[0], reason: { forceAbandon: true } };
+                fragmentModel.getRequests.mockReturnValue([{ index: 3 }]);
+            });
+
+            it('switches down and blocks switching up until the abandonLoadTimeout passed', () => {
+                loadingProgress();
+                vi.advanceTimersByTime(9999);
+                const whileAbandoned = abrController.getAbandonmentStateFor(STREAM_INFO.id, Constants.VIDEO);
+                vi.advanceTimersByTime(1);
+
+                expect(whileAbandoned).toBe(MetricsConstants.ABANDON_LOAD);
+                expect(abrController.getAbandonmentStateFor(STREAM_INFO.id, Constants.VIDEO))
+                    .toBe(MetricsConstants.ALLOW_LOAD);
+                expect(requestedIds()).toEqual(['r0']);
+                expect(qualityChangeRequested.mock.calls[0][0].reason).toEqual({ forceAbandon: true });
+                expect(fragmentModel.getRequests).toHaveBeenCalledWith({ state: 'loading', index: 3 });
+            });
+
+            it('only switches down while a download is abandoned', () => {
+                loadingProgress();
+                currentRepresentation = representations[0];
+                qualityChangeRequested.mockClear();
+
+                switchRequest = { representation: representations[2] };
+                const up = checkQuality();
+                currentRepresentation = representations[1];
+                switchRequest = { representation: representations[0] };
+                const down = checkQuality();
+
+                expect(up).toBe(false);
+                expect(down).toBe(true);
+            });
+
+            it('passes the request in the rules context', () => {
+                const request = { mediaType: Constants.VIDEO, index: 3 };
+
+                loadingProgress(request);
+
+                expect(rulesCollection.shouldAbandonFragment.mock.lastCall[0].getCurrentRequest()).toBe(request);
+            });
+
+            [
+                { title: 'the rules do not ask for it', arrange: () => { abandonRequest = null; } },
+                {
+                    title: 'the rules return NO_CHANGE',
+                    arrange: () => { abandonRequest = { representation: SwitchRequest.NO_CHANGE }; }
+                },
+                { title: 'the request is no longer loading', arrange: () => { fragmentModel.getRequests.mockReturnValue([]); } }
+            ].forEach(({ title, arrange }) => {
+                it(`keeps the download when ${title}`, () => {
+                    arrange();
+
+                    loadingProgress();
+
+                    expect(qualityChangeRequested).not.toHaveBeenCalled();
+                    expect(abrController.getAbandonmentStateFor(STREAM_INFO.id, Constants.VIDEO))
+                        .toBe(MetricsConstants.ALLOW_LOAD);
+                });
+            });
+
+            [
+                { title: 'without a media type', request: { index: 3 }, streamId: STREAM_INFO.id },
+                { title: 'for an unknown stream', request: { mediaType: Constants.VIDEO, index: 3 }, streamId: 'other' },
+                {
+                    title: 'for a media type that is not registered',
+                    request: { mediaType: Constants.AUDIO, index: 3 },
+                    streamId: STREAM_INFO.id
+                },
+                {
+                    title: 'for a partial segment that is not the first of its sequence',
+                    request: { mediaType: Constants.VIDEO, index: 3 },
+                    streamId: STREAM_INFO.id,
+                    arrange: () => streamProcessor.getLastSegment.mockReturnValue(
+                        { isPartialSegment: true, totalNumberOfPartialSegments: 4, replacementSubNumber: 1 })
+                }
+            ].forEach(({ title, request, streamId, arrange }) => {
+                it(`does not ask the rules ${title}`, () => {
+                    arrange?.();
+
+                    loadingProgress(request, streamId);
+
+                    expect(rulesCollection.shouldAbandonFragment).not.toHaveBeenCalled();
+                });
+            });
+
+            it('does not ask the rules when autoSwitchBitrate is off', () => {
+                settings.update({ streaming: { abr: { autoSwitchBitrate: { video: false } } } });
+
+                loadingProgress();
+
+                expect(rulesCollection.shouldAbandonFragment).not.toHaveBeenCalled();
+            });
+
+            it('asks the rules for the first partial segment of a sequence', () => {
+                streamProcessor.getLastSegment.mockReturnValue(
+                    { isPartialSegment: true, totalNumberOfPartialSegments: 4, replacementSubNumber: 0 });
+
+                loadingProgress();
+
+                expect(rulesCollection.shouldAbandonFragment).toHaveBeenCalledOnce();
+            });
+        });
+
+        describe('video element resize', () => {
+            it('checks the quality of all registered streams when limitBitrateByPortal is enabled', () => {
+                settings.update({ streaming: { abr: { limitBitrateByPortal: true } } });
+
+                eventBus.trigger(Events.VIDEO_ELEMENT_RESIZED);
+
+                expect(rulesCollection.getBestPossibleSwitchRequest).toHaveBeenCalledOnce();
+            });
+
+            it('does nothing without limitBitrateByPortal', () => {
+                eventBus.trigger(Events.VIDEO_ELEMENT_RESIZED);
+
+                expect(rulesCollection.getBestPossibleSwitchRequest).not.toHaveBeenCalled();
+            });
+        });
+
+        describe('stream data', () => {
+            it('clearDataForStream forgets the stream', () => {
+                abrController.clearDataForStream(STREAM_INFO.id);
+
+                expect(abrController.checkPlaybackQuality(Constants.VIDEO, STREAM_INFO.id)).toBe(false);
+                expect(abrController.getAbandonmentStateFor(STREAM_INFO.id, Constants.VIDEO)).toBeNull();
+                expect(rulesCollection.clearDataForStream).toHaveBeenCalledWith(STREAM_INFO.id);
+            });
+
+            it('clearDataForStream ends the exclusions of the stream', () => {
+                abrController.excludeRepresentation(representations[2]);
+
+                abrController.clearDataForStream(STREAM_INFO.id);
+
+                expect(possibleIds()).toEqual(['r0', 'r1', 'r2']);
+            });
+
+            it('unRegisterStreamType forgets the media type of the stream', () => {
+                abrController.unRegisterStreamType(STREAM_INFO.id, Constants.VIDEO);
+
+                expect(abrController.setPlaybackQuality(Constants.VIDEO, STREAM_INFO, representations[2])).toBe(false);
+                expect(abrController.getAbandonmentStateFor(STREAM_INFO.id, Constants.VIDEO)).toBeNull();
+            });
+
+            it('unRegisterStreamType ignores an unknown stream', () => {
+                expect(() => abrController.unRegisterStreamType('other', Constants.VIDEO)).not.toThrow();
+            });
+
+            it('handleNewMediaInfo passes the MediaInfo to the rules', () => {
+                abrController.handleNewMediaInfo(videoMediaInfo);
+
+                expect(rulesCollection.handleNewMediaInfo).toHaveBeenCalledWith(videoMediaInfo);
+            });
+
+            it('registerStreamType sets the initial BOLA state only once per media type', () => {
+                rulesCollection.getBolaState.mockReturnValue(true);
+
+                abrController.registerStreamType(Constants.VIDEO, streamProcessor);
+
+                expect(rulesCollection.setBolaState).toHaveBeenCalledOnce();
+            });
+        });
+    });
+
+    describe('getInitialBitrateFor', () => {
+        it('returns the configured initial bitrate', () => {
+            settings.update({ streaming: { abr: { initialBitrate: { video: 3000 } } } });
+
+            expect(abrController.getInitialBitrateFor(Constants.VIDEO)).toBe(3000);
+        });
+
+        it('returns the average throughput without a saved bitrate', () => {
+            expect(abrController.getInitialBitrateFor(Constants.VIDEO)).toBe(2000);
+        });
+
+        [
+            { type: Constants.VIDEO, expected: 1000 },
+            { type: Constants.AUDIO, expected: 100 }
+        ].forEach(({ type, expected }) => {
+            it(`returns ${expected} kbit/s for ${type} without any measurement`, () => {
+                throughputController.getAverageThroughput.mockReturnValue(NaN);
+
+                expect(abrController.getInitialBitrateFor(type)).toBe(expected);
+            });
+        });
+
+        it('ignores a DOM storage without saved bitrates', () => {
+            abrController.setConfig({ domStorage: {} });
+
+            expect(abrController.getInitialBitrateFor(Constants.VIDEO)).toBe(2000);
+        });
+    });
+
+    describe('getRepresentationByAbsoluteIndex', () => {
+        beforeEach(() => {
+            representations = [representation('r0', 1000), representation('r1', 2000)];
+        });
+
+        it('returns the Representation at the absolute index', () => {
+            expect(abrController.getRepresentationByAbsoluteIndex(1, videoMediaInfo).id).toBe('r1');
+        });
+
+        [NaN, -1].forEach((index) => {
+            it(`returns null for index ${index}`, () => {
+                expect(abrController.getRepresentationByAbsoluteIndex(index, videoMediaInfo)).toBeNull();
+            });
+        });
+    });
+
+    describe('isPlayingAtLowestQuality / isPlayingAtTopQuality', () => {
+        beforeEach(() => {
+            representations = [representation('r0', 1000), representation('r1', 2000), representation('r2', 4000)];
+        });
+
+        [
+            { index: 0, lowest: true, top: false },
+            { index: 1, lowest: false, top: false },
+            { index: 2, lowest: false, top: true }
+        ].forEach(({ index, lowest, top }) => {
+            it(`reports r${index} as lowest ${lowest} and top ${top}`, () => {
+                expect(abrController.isPlayingAtLowestQuality(representations[index])).toBe(lowest);
+                expect(abrController.isPlayingAtTopQuality(representations[index])).toBe(top);
+            });
+        });
+    });
+    describe('adaptation set switching', () => {
+        let otherMediaInfo;
+
+        beforeEach(() => {
+            otherMediaInfo = { ...mediaInfoFor(Constants.VIDEO), id: 'other-as' };
+            videoMediaInfo.adaptationSetSwitchingCompatibleIds = ['other-as'];
+            streamProcessor.getAllMediaInfos.mockReturnValue([videoMediaInfo, otherMediaInfo, { id: 'unrelated' }]);
+            adapter.getVoRepresentations.mockImplementation((info) => {
+                if (info === videoMediaInfo) {
+                    return [representation('own', 1000)];
+                }
+                return info === otherMediaInfo ? [representation('other', 2000, { mediaInfo: otherMediaInfo })] : [];
+            });
+        });
+
+        it('adds the Representations of the compatible adaptation sets', () => {
+            expect(possibleIds()).toEqual(['own', 'other']);
+        });
+
+        it('keeps to the own adaptation set when the setting is off', () => {
+            settings.update({ streaming: { abr: { enableSupplementalPropertyAdaptationSetSwitching: false } } });
+
+            expect(possibleIds()).toEqual(['own']);
+        });
+
+        it('keeps to the own adaptation set when the stream is not registered', () => {
+            videoMediaInfo.streamInfo = { id: 'other-stream' };
+
+            expect(possibleIds()).toEqual(['own']);
+        });
+
+        it('does not switch within a segment sequence when the adaptation set allows switching', () => {
+            const current = {
+                segmentSequenceProperties: [Object.assign(new SegmentSequenceProperties(), { sapType: 1, cadence: 1 })],
+                mediaInfo: videoMediaInfo
+            };
+            const lastSegment = { isPartialSegment: true, totalNumberOfPartialSegments: 4, replacementSubNumber: 1 };
+
+            expect(abrController.canPerformQualitySwitch(lastSegment, current)).toBe(false);
+        });
+    });
+
+    describe('CMSD max bitrate', () => {
+        let audioRepresentation;
+
+        beforeEach(() => {
+            settings.update({ streaming: { cmsd: { enabled: true, abr: { applyMb: true } } } });
+            audioRepresentation = { bitrateInKbit: 500 };
+            const getMaxBitrate = vi.fn((type) => (type === Constants.VIDEO ? 3000 : -1));
+            abrController.setConfig({ cmsdModel: { getMaxBitrate } });
+            abrController.registerStreamType(Constants.AUDIO, {
+                getStreamInfo: () => STREAM_INFO,
+                getRepresentation: () => audioRepresentation
+            });
+            representations = [representation('r0', 1000), representation('r1', 2000), representation('r2', 4000)];
+        });
+
+        it('drops the video Representations above the max bitrate minus the audio bitrate', () => {
+            audioRepresentation.bitrateInKbit = 1500;
+
+            expect(possibleIds()).toEqual(['r0']);
+        });
+
+        it('subtracts nothing when the audio Representation has no bitrate', () => {
+            audioRepresentation.bitrateInKbit = undefined;
+
+            expect(possibleIds()).toEqual(['r0', 'r1']);
+        });
+
+        it('does not apply the max bitrate to audio', () => {
+            const audioMediaInfo = mediaInfoFor(Constants.AUDIO);
+            audioRepresentation.bitrateInKbit = undefined;
+            abrController.setConfig({ cmsdModel: { getMaxBitrate: () => 100 } });
+            adapter.getVoRepresentations.mockReturnValue([
+                representation('a0', 50, { mediaInfo: audioMediaInfo }),
+                representation('a1', 200, { mediaInfo: audioMediaInfo })
+            ]);
+
+            expect(possibleIds(audioMediaInfo)).toEqual(['a0', 'a1']);
+        });
+
+        it('keeps all Representations when no max bitrate was signaled', () => {
+            abrController.setConfig({ cmsdModel: { getMaxBitrate: () => -1 } });
+
+            expect(possibleIds()).toEqual(['r0', 'r1', 'r2']);
+        });
+
+        it('keeps all Representations when none fits the max bitrate', () => {
+            audioRepresentation.bitrateInKbit = 2900;
+
+            expect(possibleIds()).toEqual(['r0', 'r1', 'r2']);
+        });
+    });
+
+    describe('sorting', () => {
+        function withBootstrap(rep, isBootstrap) {
+            return { ...rep, isBootstrapRepresentation: () => isBootstrap };
+        }
+
+        it('sorts bootstrap Representations first within a codec family across MediaInfos', () => {
+            const otherMediaInfo = mediaInfoFor(Constants.VIDEO);
+            representations = [
+                withBootstrap(representation('regular', 1000, { codecFamily: 'av1' }), false),
+                withBootstrap(representation('bootstrap', 2000, { codecFamily: 'av1', mediaInfo: otherMediaInfo }), true)
+            ];
+            adapter.areMediaInfosEqual.mockImplementation((a, b) => a === b);
+
+            expect(possibleIds()).toEqual(['bootstrap', 'regular']);
+        });
+
+        it('sorts by bandwidth within a codec family when both are bootstrap Representations', () => {
+            const otherMediaInfo = mediaInfoFor(Constants.VIDEO);
+            representations = [
+                withBootstrap(representation('high', 2000, { codecFamily: 'av1' }), true),
+                withBootstrap(representation('low', 1000, { codecFamily: 'av1', mediaInfo: otherMediaInfo }), true)
+            ];
+            adapter.areMediaInfosEqual.mockImplementation((a, b) => a === b);
+
+            expect(possibleIds()).toEqual(['low', 'high']);
+        });
+
+        it('sorts Representations with the same bandwidth by descending k', () => {
+            representations = [
+                withBootstrap(representation('k1', 1000, { k: 1 }), false),
+                withBootstrap(representation('k4', 1000, { k: 4 }), false)
+            ];
+
+            expect(possibleIds()).toEqual(['k4', 'k1']);
+        });
+
+        it('resolves the dependentRepresentation placeholder to the Representation in the list', () => {
+            const base = representation('base', 1000);
+            const enhancement = representation('enhancement', 2000, {
+                dependentRepresentation: { id: 'base', mediaInfo: null }
+            });
+            representations = [base, enhancement];
+
+            abrController.getPossibleVoRepresentations(videoMediaInfo);
+
+            expect(enhancement.dependentRepresentation).toBe(base);
+        });
+    });
+
+    describe('manual quality switch edge cases', () => {
+        const BLOCKING_SEGMENT = { isPartialSegment: true, totalNumberOfPartialSegments: 4, replacementSubNumber: 1 };
+
+        beforeEach(() => {
+            representations = [representation(0, 1000), representation(1, 2000)];
+            currentRepresentation = { ...representations[0], segmentSequenceProperties: [] };
+            streamProcessor.getLastSegment.mockReturnValue(BLOCKING_SEGMENT);
+        });
+
+        it('handlePendingManualQualitySwitch returns false without a queued switch', () => {
+            expect(abrController.handlePendingManualQualitySwitch(STREAM_INFO.id, Constants.VIDEO)).toBe(false);
+        });
+
+        it('handlePendingManualQualitySwitch keeps the switch queued while switching is still blocked', () => {
+            abrController.manuallySetPlaybackQuality(Constants.VIDEO, STREAM_INFO, representations[1]);
+
+            const first = abrController.handlePendingManualQualitySwitch(STREAM_INFO.id, Constants.VIDEO);
+            streamProcessor.getLastSegment.mockReturnValue(undefined);
+            const second = abrController.handlePendingManualQualitySwitch(STREAM_INFO.id, Constants.VIDEO);
+
+            const third = abrController.handlePendingManualQualitySwitch(STREAM_INFO.id, Constants.VIDEO);
+
+            expect(first).toBe(false);
+            expect(second).toBe(true);
+            expect(third).toBe(false);
+            expect(requestedIds()).toEqual([1]);
+        });
+
+        it('does not queue a switch without a Representation', () => {
+            abrController.manuallySetPlaybackQuality(Constants.VIDEO, STREAM_INFO, null);
+            streamProcessor.getLastSegment.mockReturnValue(undefined);
+
+            expect(abrController.handlePendingManualQualitySwitch(STREAM_INFO.id, Constants.VIDEO)).toBe(false);
+        });
+
+        it('handlePendingManualQualitySwitch returns undefined when the stream is gone', () => {
+            abrController.manuallySetPlaybackQuality(Constants.VIDEO, STREAM_INFO, representations[1]);
+            abrController.unRegisterStreamType(STREAM_INFO.id, Constants.VIDEO);
+
+            expect(abrController.handlePendingManualQualitySwitch(STREAM_INFO.id, Constants.VIDEO)).toBeUndefined();
+        });
+    });
+
+    it('excludeRepresentation does not switch when the current Representation is the only one', () => {
+        representations = [representation('only', 1000)];
+        currentRepresentation = representations[0];
+
+        abrController.excludeRepresentation(representations[0]);
+
+        expect(qualityChangeRequested).not.toHaveBeenCalled();
+    });
+
+    it('setPlaybackQuality ignores a Representation of a stream that is not registered', () => {
+        const target = representation('foreign', 1000, {
+            mediaInfo: { ...videoMediaInfo, streamInfo: { id: 'other-stream' } }
+        });
+
+        expect(abrController.setPlaybackQuality(Constants.VIDEO, STREAM_INFO, target)).toBe(false);
+        expect(qualityChangeRequested).not.toHaveBeenCalled();
+    });
+
+    it('setConfig ignores a missing config', () => {
+        expect(() => abrController.setConfig()).not.toThrow();
     });
 });
