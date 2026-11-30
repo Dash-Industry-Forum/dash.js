@@ -32,11 +32,13 @@
 /**
  * Turns the unit test coverage report (npm run test:coverage) into a Markdown summary:
  * overall totals, coverage of the lines changed against a base commit, and the source
- * files no test loads. Written to $GITHUB_STEP_SUMMARY when set, to stdout otherwise.
+ * files no test covers at all. Written to $GITHUB_STEP_SUMMARY when set, to stdout otherwise.
  *
- * Purely informational: always exits with code 0.
+ * Exits with code 0, unless --min-changed=<percent> is given: then it exits with code 1 when
+ * less than that share of the changed executable lines is covered, or when the coverage of the
+ * changed lines cannot be computed (no or unreadable report, no base ref, git error).
  *
- * Usage: node test/unit/config/coverage-summary.mjs [coverageDir]
+ * Usage: node test/unit/config/coverage-summary.mjs [--min-changed=<percent>] [coverageDir]
  *   COVERAGE_BASE  git ref to diff against. Defaults to HEAD^1 when HEAD is a merge
  *                  commit (what actions/checkout provides on pull_request events).
  */
@@ -44,9 +46,47 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { getChangedLineHits, hasExecutableCode } from './changed-lines.mjs';
+import { isExcludedFromCoverage } from './coverage-files.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
-const COVERAGE_DIR = path.resolve(REPO_ROOT, process.argv[2] || 'test/unit/results/coverage/chrome');
+const USAGE = 'Usage: node test/unit/config/coverage-summary.mjs [--min-changed=<percent>] [coverageDir]';
+
+// Rejects unknown options and a missing or malformed threshold, so a typo cannot turn the check off
+function parseArguments() {
+    let parsed;
+    try {
+        parsed = parseArgs({ options: { 'min-changed': { type: 'string' } }, allowPositionals: true });
+    } catch (e) {
+        return { error: e.message };
+    }
+    const { values, positionals } = parsed;
+    if (positionals.length > 1) {
+        return { error: `Unexpected arguments: ${positionals.join(' ')}` };
+    }
+    const value = values['min-changed'];
+    let minChanged = null;
+    if (value !== undefined) {
+        minChanged = /^\d+(\.\d+)?$/.test(value) ? Number(value) : NaN;
+        if (!(minChanged >= 0 && minChanged <= 100)) {
+            return { error: `Invalid --min-changed value "${value}": expected a percentage between 0 and 100` };
+        }
+    }
+    return { minChanged, coverageDir: positionals[0] };
+}
+
+const cliArguments = parseArguments();
+if (cliArguments.error) {
+    console.error(`${cliArguments.error}\n${USAGE}`);
+    process.exit(2);
+}
+const MIN_CHANGED_PCT = cliArguments.minChanged;
+const COVERAGE_DIR = path.resolve(REPO_ROOT, cliArguments.coverageDir || 'test/unit/results/coverage');
+
+// Set by render(); read by the --min-changed check. changedComputed is only set once the coverage of
+// the changed lines is known, so every failure on the way leaves the check failing.
+const gate = { changedComputed: false, changedCovered: 0, changedTotal: 0, failure: 'no coverage report found' };
 const SOURCE_DIR = 'src';
 const MAX_UNCOVERED_RANGES = 12;
 
@@ -63,22 +103,16 @@ function formatPct(covered, total) {
 }
 
 /**
- * @return {Map<string, Map<number, number>>} repo relative file -> (line -> hit count)
+ * Per-file coverage objects from the istanbul JSON report (coverage-final.json), by repo relative path.
+ * lcov.info is not enough: it lists a statement only on its first line (see changed-lines.mjs).
+ *
+ * @return {Map<string, object>}
  */
-function parseLcov(file) {
+function readFileCoverages(file) {
     const result = new Map();
-    let lines = null;
-
-    readFileSync(file, 'utf8').split('\n').forEach((row) => {
-        if (row.startsWith('SF:')) {
-            lines = new Map();
-            result.set(toRepoPath(row.slice(3).trim()), lines);
-        } else if (row.startsWith('DA:') && lines) {
-            const [line, hits] = row.slice(3).split(',');
-            lines.set(Number(line), Number(hits));
-        }
+    Object.entries(JSON.parse(readFileSync(file, 'utf8'))).forEach(([key, fileCoverage]) => {
+        result.set(toRepoPath(fileCoverage.path || key), fileCoverage);
     });
-
     return result;
 }
 
@@ -95,19 +129,10 @@ function getBaseRef() {
 }
 
 /**
- * Heuristic for files without coverage data, where istanbul cannot tell which lines are executable.
- */
-function isCodeLine(text) {
-    const trimmed = text.trim();
-    return trimmed !== '' && !/^(\/\/|\/\*|\*)/.test(trimmed);
-}
-
-/**
  * Lines added or modified since the merge base of baseRef and HEAD, so changes that exist only on
  * the base side are not reported.
  *
- * @return {Map<string, {lines: number[], codeLines: number[]}>} repo relative file -> all changed
- * line numbers, and those that are neither blank nor comment-only
+ * @return {Map<string, {lines: number[]}>} repo relative file -> changed line numbers
  */
 function getChangedLines(baseRef) {
     const args = ['diff', '-U0', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/',
@@ -124,7 +149,7 @@ function getChangedLines(baseRef) {
         } else if (inHeader && row.startsWith('+++ ')) {
             // Only a header line here; in a hunk, "+++ " is an added line that starts with "++ "
             if (row.startsWith('+++ b/') && row.endsWith('.js')) {
-                current = { lines: [], codeLines: [] };
+                current = { lines: [] };
                 result.set(row.slice(6), current);
             }
         } else if (row.startsWith('@@')) {
@@ -133,9 +158,6 @@ function getChangedLines(baseRef) {
             nextLine = match ? Number(match[1]) : 0;
         } else if (!inHeader && current && row.startsWith('+')) {
             current.lines.push(nextLine);
-            if (isCodeLine(row.slice(1))) {
-                current.codeLines.push(nextLine);
-            }
             nextLine++;
         }
     });
@@ -180,38 +202,41 @@ function renderTotals(total) {
     return ['| Metric | Coverage | Covered / Total |', '| --- | ---: | ---: |', ...rows];
 }
 
-function renderPatch(baseRef, lcov) {
+function renderPatch(baseRef, fileCoverages) {
     const out = ['', '### Changed lines'];
     const changed = getChangedLines(baseRef);
     const rows = [];
     let executableTotal = 0;
     let coveredTotal = 0;
-    let unloadedFiles = 0;
 
-    [...changed.keys()].sort().forEach((file) => {
-        const fileCoverage = lcov.get(file);
+    [...changed.keys()].sort().filter((file) => !isExcludedFromCoverage(file)).forEach((file) => {
+        const fileCoverage = fileCoverages.get(file);
+        const source = readFileSync(path.join(REPO_ROOT, file), 'utf8');
         if (!fileCoverage) {
-            // No test loads the file, so every changed line of code is uncovered
-            const codeLines = changed.get(file).codeLines;
-            if (codeLines.length > 0) {
-                executableTotal += codeLines.length;
-                unloadedFiles++;
-                rows.push(`| \`${file}\` | 0 / ${codeLines.length} (not loaded by any test) | ${toRanges(codeLines)} |`);
+            // The report includes every source file with executable code, also the ones no test
+            // loads. Such a file missing means the report is incomplete.
+            if (hasExecutableCode(source)) {
+                throw new Error(`${file} has executable code but is missing from the coverage report`);
             }
             return;
         }
-        const executable = changed.get(file).lines.filter((line) => fileCoverage.has(line));
+        const hits = getChangedLineHits(fileCoverage, source, changed.get(file).lines);
+        const executable = [...hits.keys()];
         if (executable.length === 0) {
             // Only comments, whitespace or declarations changed
             return;
         }
-        const uncovered = executable.filter((line) => fileCoverage.get(line) === 0);
+        const uncovered = executable.filter((line) => hits.get(line) === 0);
         const covered = executable.length - uncovered.length;
         executableTotal += executable.length;
         coveredTotal += covered;
         rows.push(`| \`${file}\` | ${covered} / ${executable.length} (${formatPct(covered, executable.length)})` +
             ` | ${toRanges(uncovered)} |`);
     });
+
+    gate.changedComputed = true;
+    gate.changedCovered = coveredTotal;
+    gate.changedTotal = executableTotal;
 
     if (rows.length === 0) {
         out.push('', `No executable lines changed under \`${SOURCE_DIR}/\`.`);
@@ -221,8 +246,7 @@ function renderPatch(baseRef, lcov) {
     out.push(
         '',
         `**${coveredTotal} of ${executableTotal}** changed executable lines are covered` +
-        ` (${formatPct(coveredTotal, executableTotal)})` +
-        (unloadedFiles > 0 ? `, including ${unloadedFiles} changed file(s) no test loads.` : '.'),
+        ` (${formatPct(coveredTotal, executableTotal)}).`,
         '',
         '| File | Changed lines covered | Uncovered changed lines |',
         '| --- | ---: | --- |',
@@ -232,9 +256,12 @@ function renderPatch(baseRef, lcov) {
 }
 
 function renderUnloaded(summary) {
-    const reported = new Set(Object.keys(summary).filter((key) => key !== 'total').map(toRepoPath));
     const sources = listSourceFiles(SOURCE_DIR);
-    const unloaded = sources.filter((file) => !reported.has(file)).sort();
+    // The report includes every source file, so a file without a single covered line is one no test loads
+    const unloaded = Object.entries(summary)
+        .filter(([key, value]) => key !== 'total' && value.lines.total > 0 && value.lines.covered === 0)
+        .map(([key]) => toRepoPath(key))
+        .sort();
 
     if (unloaded.length === 0) {
         return [];
@@ -242,8 +269,8 @@ function renderUnloaded(summary) {
     return [
         '',
         '<details>',
-        `<summary>${unloaded.length} of ${sources.length} source files are not loaded by any unit test` +
-        ' and are missing from the totals above</summary>',
+        `<summary>${unloaded.length} of ${sources.length} source files have no covered line` +
+        ' (no unit test loads them)</summary>',
         '',
         ...unloaded.map((file) => `- \`${file}\``),
         '',
@@ -253,10 +280,10 @@ function renderUnloaded(summary) {
 
 function render() {
     const summaryFile = path.join(COVERAGE_DIR, 'coverage-summary.json');
-    const lcovFile = path.join(COVERAGE_DIR, 'lcov.info');
+    const statementsFile = path.join(COVERAGE_DIR, 'coverage-final.json');
     const out = ['## Unit test coverage', ''];
 
-    if (!existsSync(summaryFile) || !existsSync(lcovFile)) {
+    if (!existsSync(summaryFile) || !existsSync(statementsFile)) {
         out.push(`No coverage report found in \`${toRepoPath(COVERAGE_DIR)}\`. The unit tests probably did not complete.`);
         return out;
     }
@@ -267,10 +294,13 @@ function render() {
     const baseRef = getBaseRef();
     if (baseRef) {
         try {
-            out.push(...renderPatch(baseRef, parseLcov(lcovFile)));
+            out.push(...renderPatch(baseRef, readFileCoverages(statementsFile)));
         } catch (e) {
+            gate.failure = `coverage of changed lines is unavailable: ${String(e.message).split('\n')[0]}`;
             out.push('', `Coverage of changed lines is unavailable: ${String(e.message).split('\n')[0]}`);
         }
+    } else {
+        gate.failure = 'no base ref to diff against (HEAD is not a merge commit and COVERAGE_BASE is not set)';
     }
 
     out.push(...renderUnloaded(summary));
@@ -282,10 +312,35 @@ try {
     markdown = render().join('\n');
 } catch (e) {
     markdown = `## Unit test coverage\n\nFailed to create the coverage summary: ${String(e.message).split('\n')[0]}`;
+    gate.changedComputed = false;
+    gate.failure = `failed to create the coverage summary: ${String(e.message).split('\n')[0]}`;
 }
 
 if (process.env.GITHUB_STEP_SUMMARY) {
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${markdown}\n`);
 } else {
     console.log(markdown);
+}
+
+function checkChangedLines() {
+    if (!gate.changedComputed) {
+        return gate.failure;
+    }
+    if (gate.changedTotal === 0) {
+        return null;
+    }
+    const pct = (gate.changedCovered / gate.changedTotal) * 100;
+    if (pct < MIN_CHANGED_PCT) {
+        return `${gate.changedCovered} of ${gate.changedTotal} changed executable lines are covered ` +
+            `(${pct.toFixed(2)}%), at least ${MIN_CHANGED_PCT}% are required`;
+    }
+    return null;
+}
+
+if (MIN_CHANGED_PCT !== null) {
+    const failure = checkChangedLines();
+    if (failure) {
+        console.error(`Changed lines coverage check failed: ${failure}`);
+        process.exitCode = 1;
+    }
 }
