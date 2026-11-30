@@ -216,48 +216,51 @@ class CueIntervalTree {
         }
 
         const comparison = this._compareIntervals(newNode, subTree);
+        let inserted;
         if (comparison < 0) {
-            const [newLeft] = this._insert(newNode, subTree.left);
-            subTree.left = newLeft;
+            [subTree.left, inserted] = this._insert(newNode, subTree.left);
         } else if (comparison > 0) {
-            const [newRight] = this._insert(newNode, subTree.right);
-            subTree.right = newRight;
+            [subTree.right, inserted] = this._insert(newNode, subTree.right);
         } else {
             // duplicate cue -> do not insert
             return [subTree, false];
         }
+        if (!inserted) {
+            return [subTree, false];
+        }
 
-        // Update height and maxEnd
-        subTree.height = 1 + Math.max(
-            this._getHeight(subTree.left),
-            this._getHeight(subTree.right)
-        );
-        subTree.maxEnd = Math.max(subTree.maxEnd, newNode.maxEnd);
+        this._updateNode(subTree);
+        return [this._rebalance(subTree), true];
+    }
 
-        // Check balance and rotate if needed
-        const balance = this._getBalance(subTree);
+    /**
+     * Restores the AVL balance of a node whose subtrees differ in height by up to two.<br>
+     * The rotation is chosen from the balance of the heavier child, so it is also correct after a removal.
+     *
+     * @param {IntervalTreeNode} node - Node with updated height and maxEnd
+     * @returns {IntervalTreeNode} New root of the subtree
+     * @private
+     */
+    _rebalance(node) {
+        const balance = this._getBalance(node);
 
         // Left heavy
         if (balance > 1) {
-            if (this._compareIntervals(newNode, subTree.left) < 0) {
-                return [this._rightRotate(subTree), true];
-            } else {
-                subTree.left = this._leftRotate(subTree.left);
-                return [this._rightRotate(subTree), true];
+            if (this._getBalance(node.left) < 0) {
+                node.left = this._leftRotate(node.left);
             }
+            return this._rightRotate(node);
         }
 
         // Right heavy
         if (balance < -1) {
-            if (this._compareIntervals(newNode, subTree.right) > 0) {
-                return [this._leftRotate(subTree), true];
-            } else {
-                subTree.right = this._rightRotate(subTree.right);
-                return [this._leftRotate(subTree), true];
+            if (this._getBalance(node.right) > 0) {
+                node.right = this._rightRotate(node.right);
             }
+            return this._leftRotate(node);
         }
 
-        return [subTree, true];
+        return node;
     }
 
     /**
@@ -447,18 +450,20 @@ class CueIntervalTree {
             // Cue is in left subtree
             const [newLeft, removed] = this._remove(cue, node.left);
             node.left = newLeft;
-            if (removed) {
-                this._updateNode(node);
+            if (!removed) {
+                return [node, false];
             }
-            return [node, removed];
+            this._updateNode(node);
+            return [this._rebalance(node), true];
         } else if (comparison > 0) {
             // Cue is in right subtree
             const [newRight, removed] = this._remove(cue, node.right);
             node.right = newRight;
-            if (removed) {
-                this._updateNode(node);
+            if (!removed) {
+                return [node, false];
             }
-            return [node, removed];
+            this._updateNode(node);
+            return [this._rebalance(node), true];
         } else {
             // Found the cue to remove
             if (!node.left && !node.right) {
@@ -482,7 +487,7 @@ class CueIntervalTree {
                 node.right = newRight;
 
                 this._updateNode(node);
-                return [node, true];
+                return [this._rebalance(node), true];
             }
         }
     }
