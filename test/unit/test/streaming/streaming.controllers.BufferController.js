@@ -410,6 +410,69 @@ describe('BufferController', () => {
         });
     });
 
+    describe('pruneBuffer', () => {
+        let buffer;
+        let remove;
+
+        async function createWithType(type) {
+            bufferController.reset();
+            bufferController = createUnderTest({ type });
+            buffer = await createWithBufferSink();
+            buffer.addRange({ start: 0, end: 100 });
+            remove = vi.spyOn(buffer, 'remove');
+        }
+
+        beforeEach(() => {
+            settings.update({ streaming: { buffer: { bufferToKeep: 20 } } });
+            playbackControllerMock.setTime(100);
+        });
+
+        it('prunes the text buffer behind bufferToKeep for a dynamic stream', async () => {
+            playbackControllerMock.setIsDynamic(true);
+            textControllerMock.enableText(true);
+            await createWithType('text');
+
+            bufferController.pruneBuffer();
+
+            expect(remove).toHaveBeenCalledOnce();
+            expect(remove).toHaveBeenCalledWith(0, 80);
+        });
+
+        it('does not prune the text buffer of a dynamic stream while text is disabled', async () => {
+            playbackControllerMock.setIsDynamic(true);
+            textControllerMock.enableText(false);
+            await createWithType('text');
+            const onBufferLevelUpdated = vi.fn();
+            eventBus.on(Events.BUFFER_LEVEL_UPDATED, onBufferLevelUpdated);
+
+            bufferController.pruneBuffer();
+            eventBus.off(Events.BUFFER_LEVEL_UPDATED, onBufferLevelUpdated);
+
+            expect(remove).not.toHaveBeenCalled();
+            expect(onBufferLevelUpdated).not.toHaveBeenCalled();
+        });
+
+        it('does not prune the text buffer of a static stream', async () => {
+            playbackControllerMock.setIsDynamic(false);
+            textControllerMock.enableText(true);
+            await createWithType('text');
+
+            bufferController.pruneBuffer();
+
+            expect(remove).not.toHaveBeenCalled();
+        });
+
+        it('prunes the video buffer behind bufferToKeep for a static stream', async () => {
+            playbackControllerMock.setIsDynamic(false);
+            await createWithType('video');
+
+            bufferController.pruneBuffer();
+
+            expect(remove).toHaveBeenCalledOnce();
+            expect(remove).toHaveBeenCalledWith(0, 80);
+        });
+    });
+
     describe('with a SourceBuffer', () => {
         // MediaSourceBufferMock reports updating for 500 ms after appendBuffer and remove, and SourceBufferSink
         // polls for the end of the update every 50 ms
