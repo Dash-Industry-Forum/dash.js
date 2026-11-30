@@ -83,6 +83,9 @@ Utils.getTestvectorsForTestcase(TESTCASE).forEach((item) => {
                 // The content has no subtitles at this position, nothing to compare against
                 this.skip();
             }
+            const referenceCues = playerAdapter.getShowingTextTrackCueTimes().filter((cue) => {
+                return cue.start < referenceTime + cueRange && cue.end > referenceTime;
+            });
 
             // Play until the buffer holding the reference range has been removed
             bufferClearedEvents = [];
@@ -102,10 +105,10 @@ Utils.getTestvectorsForTestcase(TESTCASE).forEach((item) => {
             checkTimeWithinThreshold(playerAdapter, referenceTime,
                 Constants.TEST_INPUTS.GENERAL.MAXIMUM_ALLOWED_SEEK_DIFFERENCE + cueRange);
 
-            const hasCues = await playerAdapter.waitForShowingTextTrackCuesInRange(cueTimeout, referenceTime,
-                referenceTime + cueRange);
+            // Only a cue shown before pruning proves that the range was restored, a later cue does not
+            const hasReferenceCue = await playerAdapter.waitForShowingTextTrackCues(cueTimeout, referenceCues);
 
-            expect(hasCues, `expected cues in [${referenceTime}, ${referenceTime + cueRange}] after seeking back, ` +
+            expect(hasReferenceCue, `expected one of the cues ${JSON.stringify(referenceCues)} after seeking back, ` +
                 `currentTime is ${playerAdapter.getVideoElementTime()}`).to.be.true;
         });
 
