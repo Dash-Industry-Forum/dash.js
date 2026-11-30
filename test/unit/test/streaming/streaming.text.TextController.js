@@ -135,8 +135,8 @@ describe('TextController setTextTrack switching to a fragmented track', function
     let switchingController;
     let deleteCalls;
 
-    // Selects oldTrack first, then switches to the fragmented track
-    const switchFrom = (oldTrack) => {
+    // Shows oldTrack while otherFragmentedTrack is loaded
+    const createWithShownTrack = (oldTrack) => {
         const textTrackInfos = [oldTrack, fragmentedTrack];
         let currentTrackIdx = 0;
         deleteCalls = [];
@@ -172,10 +172,14 @@ describe('TextController setTextTrack switching to a fragmented track', function
             delete context.TextTracks;
         }
         mediaControllerMock.tracks = [fragmentedTrack, otherFragmentedTrack];
-        switchingController.addMediaInfosToBuffer(streamInfo, Constants.TEXT, [fragmentedTrack, otherFragmentedTrack]);
         // The fragmented track loaded before the switch
         mediaControllerMock.track = otherFragmentedTrack;
+        switchingController.addMediaInfosToBuffer(streamInfo, Constants.TEXT, [fragmentedTrack, otherFragmentedTrack]);
+    };
 
+    // Shows oldTrack first, then switches to the fragmented track
+    const switchFrom = (oldTrack) => {
+        createWithShownTrack(oldTrack);
         switchingController.setTextTrack(streamInfo.id, 1);
     };
 
@@ -187,6 +191,14 @@ describe('TextController setTextTrack switching to a fragmented track', function
 
     it('should delete the cues of the previous fragmented track', function () {
         switchFrom(otherFragmentedTrack);
+
+        expect(deleteCalls).to.deep.equal([0]);
+    });
+
+    it('should delete the cues of the previous fragmented track when text was disabled in between', function () {
+        createWithShownTrack(otherFragmentedTrack);
+        switchingController.setTextTrack(streamInfo.id, -1);
+        switchingController.setTextTrack(streamInfo.id, 1);
 
         expect(deleteCalls).to.deep.equal([0]);
     });

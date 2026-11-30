@@ -265,6 +265,46 @@ describe('TextSourceBuffer', function () {
         });
     });
 
+    describe('Method setCurrentFragmentedTrackIdx', function () {
+        const sideloadedTrack = { id: 'side', isFragmented: false, isEmbedded: false };
+        const firstTrack = { id: 'first', isFragmented: true, isEmbedded: false };
+        const secondTrack = { id: 'second', isFragmented: true, isEmbedded: false };
+        let buffer;
+        let deleteCalls;
+
+        beforeEach(function () {
+            deleteCalls = [];
+            buffer = TextSourceBuffer(context).create({
+                errHandler: errorHandlerMock,
+                mediaController: {
+                    getTracksFor: () => [firstTrack, secondTrack],
+                    getCurrentTrackFor: () => firstTrack
+                },
+                streamInfo: { id: 'stream' },
+                textTracks: {
+                    addTextTrackInfo: () => {},
+                    getTextTrackInfos: () => [sideloadedTrack, firstTrack, secondTrack],
+                    deleteCuesFromTrackIdx: (idx, from, to) => deleteCalls.push({ idx, from, to }),
+                    deleteAllTextTracks: () => {}
+                }
+            });
+            buffer.initialize();
+            buffer.addMediaInfos('text', [firstTrack, secondTrack], {});
+        });
+
+        it('should delete all cues of the previously loaded fragmented track', function () {
+            buffer.setCurrentFragmentedTrackIdx(1);
+
+            expect(deleteCalls).to.deep.equal([{ idx: 1, from: undefined, to: undefined }]);
+        });
+
+        it('should keep the cues if the loaded fragmented track is selected again', function () {
+            buffer.setCurrentFragmentedTrackIdx(0);
+
+            expect(deleteCalls).to.be.empty;
+        });
+    });
+
     describe('embedded CEA-608 tracks on BUFFER_CLEARED', function () {
         const eventBus = EventBus(context).getInstance();
         let buffer;

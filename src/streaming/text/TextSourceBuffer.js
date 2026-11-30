@@ -249,6 +249,15 @@ function TextSourceBuffer(config) {
     }
 
     function setCurrentFragmentedTrackIdx(idx) {
+        if (idx === currFragmentedTrackIdx) {
+            return;
+        }
+        // Only the loaded fragmented track is pruned, so the cues of the previous one are deleted when another one
+        // is loaded. This does not depend on the track shown in between, e.g. none while text was disabled.
+        const previousTrackIdx = _getTextTrackIdxOfCurrentFragmentedTrack();
+        if (previousTrackIdx >= 0) {
+            textTracks.deleteCuesFromTrackIdx(previousTrackIdx);
+        }
         currFragmentedTrackIdx = idx;
     }
 
