@@ -423,7 +423,8 @@ function StreamProcessor(config) {
             return;
         }
 
-        if (bufferController && e.representationId) {
+        // Any id counts, also a falsy one such as 0 in a manifest object provided by the app
+        if (bufferController && e.representationId !== undefined && e.representationId !== null) {
             if (!bufferController.appendInitSegmentFromCache(e.representationId)) {
                 const rep = representationController.getCurrentRepresentation();
                 // Dummy init segment (fragmented tracks without initialization segment)

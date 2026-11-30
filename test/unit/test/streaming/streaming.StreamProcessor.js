@@ -775,6 +775,16 @@ describe('StreamProcessor', () => {
                 expect(fragmentModel.executeRequest).not.toHaveBeenCalled();
             });
 
+            it('requests the init segment of a representation with the id 0', () => {
+                const request = new FragmentRequest('https://cdn.example.com/init.mp4');
+                dashHandler.getInitRequest.mockReturnValue(request);
+
+                trigger(Events.INIT_FRAGMENT_NEEDED, { sender: {}, representationId: 0 });
+
+                expect(bufferController.appendInitSegmentFromCache).toHaveBeenCalledWith(0);
+                expect(fragmentModel.executeRequest).toHaveBeenCalledWith(request);
+            });
+
             it('reschedules and keeps the init segment required when no request can be generated', () => {
                 trigger(Events.INIT_FRAGMENT_NEEDED, initNeeded());
 
