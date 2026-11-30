@@ -96,33 +96,74 @@ describe('WebmSegmentBaseLoader', function () {
 
         const duration = [0x44, 0x89, 0x84, 0x47, 0x1c, 0x40, 0x00]; // 40000 ticks
         const timecodeScale = [0x2a, 0xd7, 0xb1, 0x83, 0x01, 0x86, 0xa0]; // 100000 ns
+        // Void of 9000 bytes (two byte size), so Info runs past the first 8193 byte header response
+        const largeVoid = [0xec, 0x40 | (9000 >> 8), 9000 & 0xff, ...new Array(9000).fill(0)];
+        const cues = new Uint8Array([
+            0x1c, 0x53, 0xbb, 0x6b, 0x9c, // Cues
+            0xbb, 0x8c, 0xb3, 0x82, 0x00, 0x00, 0xb7, 0x86, 0xf7, 0x81, 0x01, 0xf1, 0x81, 0x64,
+            0xbb, 0x8c, 0xb3, 0x82, 0x4e, 0x20, 0xb7, 0x86, 0xf7, 0x81, 0x01, 0xf1, 0x81, 0xc8
+        ]).buffer;
+
+        // EBML header, then a Segment of 1024 bytes starting at byte 11, holding Info and Tracks
+        function buildHeader(info) {
+            const infoSize = info.length < 0x7f
+                ? [0x80 | info.length]
+                : [0x40 | (info.length >> 8), info.length & 0xff];
+            return new Uint8Array([
+                0x1a, 0x45, 0xdf, 0xa3, 0x80, // EBML header
+                0x18, 0x53, 0x80, 0x67, 0x44, 0x00, // Segment
+                0x15, 0x49, 0xa9, 0x66, ...infoSize, ...info,
+                0x16, 0x54, 0xae, 0x6b, 0x80 // Tracks, outside Info
+            ]);
+        }
+
+        // Answers the requests in order and records the Range header of each
+        function respondWith(responses) {
+            const ranges = [];
+            XMLHttpRequest.onCreate = (xhr) => {
+                setTimeout(() => {
+                    ranges.push(xhr.requestHeaders.Range);
+                    xhr.respond(200, {}, responses.shift());
+                }, 0);
+            };
+            return ranges;
+        }
+
+        function loadSegments() {
+            return webmSegmentBaseLoader.loadSegments({ path: { url: '/video.webm' } }, 'video', '900-932');
+        }
+
+        function expectLoaderError(result) {
+            expect(result.segments).to.not.be.ok;
+            expect(result.error.code).to.equal(Errors.SEGMENT_BASE_LOADER_ERROR_CODE);
+        }
+
         [
             { name: 'omitted', info: duration, timescale: 1000 },
             { name: 'before Duration', info: [...timecodeScale, ...duration], timescale: 10000 },
             { name: 'after Duration', info: [...duration, ...timecodeScale], timescale: 10000 },
-            { name: 'before truncated metadata', info: [...timecodeScale, ...duration, 0x7b], timescale: 10000, truncated: true }
-        ].forEach(({ name, info, timescale, truncated }) => {
+            { name: 'beyond the first header response', info: [...duration, ...largeVoid, ...timecodeScale], timescale: 10000 },
+            { name: 'omitted, with Info beyond the first header response', info: [...duration, ...largeVoid], timescale: 1000 }
+        ].forEach(({ name, info, timescale }) => {
             it(`should use the TimecodeScale ${name} in Info for cue timestamps and durations`, async function () {
-                const responses = [
-                    new Uint8Array([
-                        0x1a, 0x45, 0xdf, 0xa3, 0x80, // EBML header
-                        0x18, 0x53, 0x80, 0x67, 0x44, 0x00, // Segment: 1024 bytes, starting at byte 11
-                        0x15, 0x49, 0xa9, 0x66, 0x80 | (info.length + (truncated ? 8 : 0)), ...info,
-                        ...(truncated ? [] : [0x16, 0x54, 0xae, 0x6b, 0x80]) // Tracks, outside Info
-                    ]).buffer,
-                    new Uint8Array([
-                        0x1c, 0x53, 0xbb, 0x6b, 0x9c, // Cues
-                        0xbb, 0x8c, 0xb3, 0x82, 0x00, 0x00, 0xb7, 0x86, 0xf7, 0x81, 0x01, 0xf1, 0x81, 0x64,
-                        0xbb, 0x8c, 0xb3, 0x82, 0x4e, 0x20, 0xb7, 0x86, 0xf7, 0x81, 0x01, 0xf1, 0x81, 0xc8
-                    ]).buffer
-                ];
-                XMLHttpRequest.onCreate = (xhr) => {
-                    setTimeout(() => xhr.respond(200, {}, responses.shift()), 0);
-                };
+                const header = buildHeader(info);
+                const firstResponse = header.slice(0, 8193);
+                const infoEnd = header.length - 5; // Tracks follows Info
+                const truncated = firstResponse.length < infoEnd;
+                const ranges = respondWith([
+                    firstResponse.buffer,
+                    ...(truncated ? [header.slice(0, infoEnd).buffer] : []),
+                    cues
+                ]);
 
-                const result = await webmSegmentBaseLoader.loadSegments({ path: { url: '/video.webm' } }, 'video', '900-932');
+                const result = await loadSegments();
 
                 expect(result.error).to.equal(undefined);
+                expect(ranges).to.deep.equal([
+                    'bytes=0-8192',
+                    ...(truncated ? [`bytes=0-${infoEnd - 1}`] : []),
+                    'bytes=900-932'
+                ]);
                 expect(result.segments).to.have.lengthOf(2);
                 result.segments.forEach((segment, index) => {
                     expect(segment.timescale).to.equal(timescale);
@@ -131,6 +172,33 @@ describe('WebmSegmentBaseLoader', function () {
                     expect(segment.mediaRange).to.equal(index === 0 ? '111-210' : '211-1034');
                 });
             });
+        });
+
+        it('should resolve with a loader error when Info is still incomplete after loading the header again', async function () {
+            const header = buildHeader([...duration, ...largeVoid]);
+            const ranges = respondWith([header.slice(0, 8193).buffer, header.slice(0, 8193).buffer]);
+
+            const result = await loadSegments();
+
+            expectLoaderError(result);
+            expect(ranges).to.have.lengthOf(2);
+        });
+
+        it('should resolve with a loader error when TimecodeScale is 0', async function () {
+            const ranges = respondWith([buildHeader([0x2a, 0xd7, 0xb1, 0x81, 0x00, ...duration]).buffer]);
+
+            const result = await loadSegments();
+
+            expectLoaderError(result);
+            expect(ranges).to.have.lengthOf(1);
+        });
+
+        it('should resolve with a loader error when the Cues hold no cue point', async function () {
+            respondWith([buildHeader(duration).buffer, new Uint8Array([0x1c, 0x53, 0xbb, 0x6b, 0x80]).buffer]);
+
+            const result = await loadSegments();
+
+            expectLoaderError(result);
         });
     });
 

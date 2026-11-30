@@ -204,7 +204,7 @@ function WebmSegmentBaseLoader() {
         return segments;
     }
 
-    function parseEbmlHeader(data, media, theRange, callback) {
+    function parseEbmlHeader(data, media, theRange, callback, loadMore) {
         if (!data || data.byteLength === 0) {
             callback(null);
             return;
@@ -253,6 +253,16 @@ function WebmSegmentBaseLoader() {
         const infoSize = ebmlParser.getMatroskaCodedNum();
         const infoEnd = ebmlParser.getPos() + infoSize;
 
+        // Info must be read completely: an omitted TimecodeScale can only be told apart
+        // from one that is not loaded yet once all of Info is available.
+        if (infoEnd > data.byteLength) {
+            if (!loadMore) {
+                throw new Error('Info exceeds the loaded header data');
+            }
+            loadMore(infoEnd);
+            return;
+        }
+
         // Duration and TimecodeScale can occur in either order within Info.
         while ((duration === undefined || timecodeScale === undefined) && ebmlParser.getPos() < infoEnd) {
             let infoTag = ebmlParser.getMatroskaCodedNum(true);
@@ -287,8 +297,15 @@ function WebmSegmentBaseLoader() {
 
         request = _getFragmentRequest(info);
 
+        const timescale = 1000000000 / (timecodeScale ?? 1000000);
+
         const onload = function (response) {
-            segments = parseSegments(response, segmentStart, segmentEnd, duration, 1000000000 / (timecodeScale ?? 1000000));
+            try {
+                segments = parseSegments(response, segmentStart, segmentEnd, duration, timescale);
+            } catch (e) {
+                logger.error('Parse Error: Cues ' + info.url + ': ' + e.message);
+                segments = null;
+            }
             callback(segments);
         };
 
@@ -348,43 +365,8 @@ function WebmSegmentBaseLoader() {
 
     function loadSegments(representation, mediaType, theRange) {
         return new Promise((resolve) => {
-            let request = null;
             let baseUrl = representation ? baseURLController.resolve(representation.path) : null;
             let media = baseUrl ? baseUrl.url : undefined;
-            let bytesToLoad = 8192;
-            let info = {
-                bytesLoaded: 0,
-                bytesToLoad: bytesToLoad,
-                range: {
-                    start: 0,
-                    end: bytesToLoad
-                },
-                request: request,
-                url: media,
-                init: false,
-                mediaType: mediaType,
-                representation
-            };
-
-            request = _getFragmentRequest(info);
-
-            // first load the header, but preserve the manifest range so we can
-            // load the cues after parsing the header
-            // NOTE: we expect segment info to appear in the first 8192 bytes
-            logger.debug('Parsing ebml header');
-
-            const onload = function (response) {
-                parseEbmlHeader(response, media, theRange, function (segments) {
-                    resolve({
-                        segments: segments,
-                        representation: representation,
-                        error: segments ? undefined : new DashJSError(
-                            errors.SEGMENT_BASE_LOADER_ERROR_CODE,
-                            errors.SEGMENT_BASE_LOADER_ERROR_MESSAGE
-                        )
-                    });
-                });
-            };
 
             const onloadend = function () {
                 resolve({
@@ -396,11 +378,62 @@ function WebmSegmentBaseLoader() {
                 });
             };
 
-            urlLoader.load({
-                request: request,
-                success: onload,
-                error: onloadend
-            });
+            // first load the header, but preserve the manifest range so we can
+            // load the cues after parsing the header
+            // NOTE: we expect segment info to start in the first 8192 bytes. If it
+            // continues beyond them, the header is loaded once more up to its end.
+            const loadHeader = function (rangeEnd, isFirstLoad) {
+                const info = {
+                    bytesLoaded: 0,
+                    bytesToLoad: rangeEnd + 1,
+                    range: {
+                        start: 0,
+                        end: rangeEnd
+                    },
+                    request: null,
+                    url: media,
+                    init: false,
+                    mediaType: mediaType,
+                    representation
+                };
+
+                const request = _getFragmentRequest(info);
+
+                logger.debug('Parsing ebml header');
+
+                const onload = function (response) {
+                    const onSegments = function (segments) {
+                        resolve({
+                            segments: segments,
+                            representation: representation,
+                            error: segments ? undefined : new DashJSError(
+                                errors.SEGMENT_BASE_LOADER_ERROR_CODE,
+                                errors.SEGMENT_BASE_LOADER_ERROR_MESSAGE
+                            )
+                        });
+                    };
+                    // the header is loaded again at most once, so a server that keeps
+                    // returning too few bytes ends in an error instead of a loop
+                    const loadMore = isFirstLoad ? function (infoEnd) {
+                        loadHeader(infoEnd - 1, false);
+                    } : undefined;
+
+                    try {
+                        parseEbmlHeader(response, media, theRange, onSegments, loadMore);
+                    } catch (e) {
+                        logger.error('Parse Error: EBML header ' + media + ': ' + e.message);
+                        onloadend();
+                    }
+                };
+
+                urlLoader.load({
+                    request: request,
+                    success: onload,
+                    error: onloadend
+                });
+            };
+
+            loadHeader(8192, true);
         });
 
     }
