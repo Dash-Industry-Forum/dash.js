@@ -9,6 +9,7 @@ describe('ThroughputRule', () => {
     let bufferState;
     let throughputController;
     let abrController;
+    let scheduleController;
     let rulesContext;
     let throughputRule;
 
@@ -25,13 +26,14 @@ describe('ThroughputRule', () => {
             getAbandonmentStateFor: vi.fn(() => MetricsConstants.ALLOW_LOAD),
             getOptimalRepresentationForBitrate: vi.fn((mediaInfo, throughput) => ({ id: 1, throughput }))
         };
+        scheduleController = { setTimeToLoadDelay: vi.fn() };
         rulesContext = {
             getThroughputController: () => throughputController,
             getAbrController: () => abrController,
             getMediaInfo: () => ({}),
             getMediaType: () => 'video',
             getStreamInfo: () => ({ id: 'streamId' }),
-            getScheduleController: () => ({ setTimeToLoadDelay: vi.fn() })
+            getScheduleController: () => scheduleController
         };
         throughputRule = createUnderTest();
     });
@@ -67,6 +69,58 @@ describe('ThroughputRule', () => {
             expect(switchRequest.representation.id).toBe(1);
             expect(switchRequest.reason.throughput).toBe(throughput);
             expect(switchRequest.priority).toBe(5);
+            expect(scheduleController.setTimeToLoadDelay).toHaveBeenCalledWith(0);
+        });
+
+        describe('with a measured throughput', () => {
+            beforeEach(() => {
+                throughputController = { getSafeAverageThroughput: () => 3000, getAverageLatency: () => 40 };
+            });
+
+            it('reports the throughput and latency it decided on', () => {
+                const switchRequest = throughputRule.getSwitchRequest(rulesContext);
+
+                expect(switchRequest.reason).toEqual(expect.objectContaining({ throughput: 3000, latency: 40 }));
+                expect(abrController.getOptimalRepresentationForBitrate).toHaveBeenCalledWith({}, 3000, true);
+            });
+
+            it('switches for a live stream before the buffer is loaded', () => {
+                bufferState = { state: MetricsConstants.BUFFER_EMPTY };
+                rulesContext.getStreamInfo = () => ({ id: 'streamId', manifestInfo: { isDynamic: true } });
+
+                expect(throughputRule.getSwitchRequest(rulesContext).representation.id).toBe(1);
+            });
+
+            it('returns NO_CHANGE for a static stream before the buffer is loaded', () => {
+                bufferState = { state: MetricsConstants.BUFFER_EMPTY };
+
+                expect(throughputRule.getSwitchRequest(rulesContext).representation).toBe(SwitchRequest.NO_CHANGE);
+                expect(scheduleController.setTimeToLoadDelay).not.toHaveBeenCalled();
+            });
+
+            it('returns NO_CHANGE while a download is abandoned', () => {
+                abrController.getAbandonmentStateFor.mockReturnValue(MetricsConstants.ABANDON_LOAD);
+
+                expect(throughputRule.getSwitchRequest(rulesContext).representation).toBe(SwitchRequest.NO_CHANGE);
+                expect(abrController.getAbandonmentStateFor).toHaveBeenCalledWith('streamId', 'video');
+            });
+
+            it('asks for the abandonment state without a stream id when there is no streamInfo', () => {
+                rulesContext.getStreamInfo = () => null;
+
+                throughputRule.getSwitchRequest(rulesContext);
+
+                expect(abrController.getAbandonmentStateFor).toHaveBeenCalledWith(null, 'video');
+            });
+
+            it('reports n/a as bitrate when no Representation fits the throughput', () => {
+                abrController.getOptimalRepresentationForBitrate.mockReturnValue(null);
+
+                const switchRequest = throughputRule.getSwitchRequest(rulesContext);
+
+                expect(switchRequest.representation).toBeNull();
+                expect(switchRequest.reason.message).toContain('n/a');
+            });
         });
     });
 });

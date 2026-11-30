@@ -5,17 +5,25 @@ import EventBus from '../../../../src/core/EventBus.js';
 import Events from '../../../../src/core/events/Events.js';
 import Settings from '../../../../src/core/Settings.js';
 import MetricsConstants from '../../../../src/streaming/constants/MetricsConstants.js';
+import MediaPlayerEvents from '../../../../src/streaming/MediaPlayerEvents.js';
 
 describe('InsufficientBufferRule', () => {
     let context;
     let eventBus;
     let bufferState;
+    let bufferLevel;
+    let throughputInKbit;
+    let lowLatencyMode;
     let representation;
+    let abrController;
     let rulesContext;
     let rule;
 
     function createUnderTest() {
-        const dashMetrics = { getCurrentBufferState: vi.fn(() => bufferState) };
+        const dashMetrics = {
+            getCurrentBufferState: vi.fn(() => bufferState),
+            getCurrentBufferLevel: vi.fn(() => bufferLevel)
+        };
         return InsufficientBufferRule(context).create({ dashMetrics, settings: Settings(context).getInstance() });
     }
 
@@ -28,15 +36,20 @@ describe('InsufficientBufferRule', () => {
         context = {};
         eventBus = EventBus(context).getInstance();
         bufferState = null;
+        bufferLevel = 6;
+        throughputInKbit = 3000;
+        lowLatencyMode = false;
         representation = { id: 1, fragmentDuration: 4 };
+        abrController = { getOptimalRepresentationForBitrate: vi.fn(() => representation) };
         rulesContext = {
             getMediaInfo: () => ({}),
             getMediaType: () => 'video',
-            getAbrController: () => ({ getOptimalRepresentationForBitrate: vi.fn(() => representation) }),
+            getAbrController: () => abrController,
+            getThroughputController: () => ({ getAverageThroughput: vi.fn(() => throughputInKbit) }),
             getStreamInfo: () => ({ id: 'DUMMY_STREAM-01' }),
             getRepresentation: () => representation,
             getScheduleController: () => ({
-                getPlaybackController: () => ({ getLowLatencyModeEnabled: () => false })
+                getPlaybackController: () => ({ getLowLatencyModeEnabled: () => lowLatencyMode })
             })
         };
         rule = createUnderTest();
@@ -93,6 +106,62 @@ describe('InsufficientBufferRule', () => {
             expect(noneAppended.representation).toBe(SwitchRequest.NO_CHANGE);
             expect(oneAppended.representation).toBe(SwitchRequest.NO_CHANGE);
             expect(twoAppended.representation.id).toBe(1);
+        });
+
+        describe('after two appended fragments', () => {
+            beforeEach(() => {
+                bufferState = { state: MetricsConstants.BUFFER_LOADED };
+                appendFragment(0);
+                appendFragment(4);
+            });
+
+            it('limits the bitrate so that a fragment loads before the buffer runs out', () => {
+                // 3000 kbit/s * 0.7 safety factor * 6 s buffer / 4 s fragment
+                const rules = { insufficientBufferRule: { priority: 3 } };
+                Settings(context).getInstance().update({ streaming: { abr: { rules } } });
+
+                const switchRequest = rule.getSwitchRequest(rulesContext);
+
+                expect(switchRequest.representation).toBe(representation);
+                expect(switchRequest.priority).toBe(3);
+                expect(switchRequest.reason.bitrate).toBeCloseTo(3150, 6);
+                expect(abrController.getOptimalRepresentationForBitrate.mock.calls[0][1]).toBeCloseTo(3150, 6);
+            });
+
+            [
+                { title: 'with an empty buffer level', arrange: () => { bufferLevel = 0; } },
+                { title: 'while the throughput is unknown', arrange: () => { throughputInKbit = NaN; } },
+                { title: 'in low latency mode', arrange: () => { lowLatencyMode = true; } }
+            ].forEach(({ title, arrange }) => {
+                it(`returns NO_CHANGE ${title}`, () => {
+                    arrange();
+
+                    expect(rule.getSwitchRequest(rulesContext).representation).toBe(SwitchRequest.NO_CHANGE);
+                });
+            });
+
+            it('ignores the buffer state again after a seek', () => {
+                bufferState = { state: MetricsConstants.BUFFER_EMPTY };
+
+                eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING);
+
+                expect(rule.getSwitchRequest(rulesContext).representation).toBe(SwitchRequest.NO_CHANGE);
+            });
+        });
+
+        [
+            { title: 'without a start time', payload: { mediaType: 'video', startTime: NaN } },
+            { title: 'of other media types', payload: { mediaType: 'text', startTime: 0 } },
+            { title: 'of audio for video', payload: { mediaType: 'audio', startTime: 0 } }
+        ].forEach(({ title, payload }) => {
+            it(`does not count appended fragments ${title}`, () => {
+                bufferState = { state: MetricsConstants.BUFFER_EMPTY };
+
+                eventBus.trigger(Events.BYTES_APPENDED_END_FRAGMENT, { ...payload });
+                eventBus.trigger(Events.BYTES_APPENDED_END_FRAGMENT, { ...payload });
+
+                expect(rule.getSwitchRequest(rulesContext).representation).toBe(SwitchRequest.NO_CHANGE);
+            });
         });
     });
 });
