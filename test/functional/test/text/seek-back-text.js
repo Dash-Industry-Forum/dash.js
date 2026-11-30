@@ -90,10 +90,13 @@ Utils.getTestvectorsForTestcase(TESTCASE).forEach((item) => {
             // Play until the buffer holding the reference range has been removed
             bufferClearedEvents = [];
             await playerAdapter.sleep(Constants.TEST_INPUTS.TEXT_CUES.PLAY_UNTIL_PRUNED);
-            const isReferenceRangePruned = bufferClearedEvents.some((e) => {
-                return e.mediaType === prunedMediaType && e.from <= referenceTime && e.to >= referenceTime + cueRange;
+            // A removal deletes only the cues it fully contains, a cue that extends beyond it is kept
+            const prunedReferenceCues = referenceCues.filter((cue) => {
+                return bufferClearedEvents.some((e) => {
+                    return e.mediaType === prunedMediaType && e.from <= cue.start && cue.end <= e.to;
+                });
             });
-            if (!isReferenceRangePruned) {
+            if (prunedReferenceCues.length === 0) {
                 // Nothing to restore, e.g. the text of static streams is not pruned
                 this.skip();
             }
@@ -105,11 +108,11 @@ Utils.getTestvectorsForTestcase(TESTCASE).forEach((item) => {
             checkTimeWithinThreshold(playerAdapter, referenceTime,
                 Constants.TEST_INPUTS.GENERAL.MAXIMUM_ALLOWED_SEEK_DIFFERENCE + cueRange);
 
-            // Only a cue shown before pruning proves that the range was restored, a later cue does not
-            const hasReferenceCue = await playerAdapter.waitForShowingTextTrackCues(cueTimeout, referenceCues);
+            // Only a pruned cue that is shown again proves that the range was restored
+            const hasReferenceCue = await playerAdapter.waitForShowingTextTrackCues(cueTimeout, prunedReferenceCues);
 
-            expect(hasReferenceCue, `expected one of the cues ${JSON.stringify(referenceCues)} after seeking back, ` +
-                `currentTime is ${playerAdapter.getVideoElementTime()}`).to.be.true;
+            expect(hasReferenceCue, `expected one of the pruned cues ${JSON.stringify(prunedReferenceCues)} after ` +
+                `seeking back, currentTime is ${playerAdapter.getVideoElementTime()}`).to.be.true;
         });
 
         it(`Expect no critical errors to be thrown`, () => {
