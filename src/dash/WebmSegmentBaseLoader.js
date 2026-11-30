@@ -254,23 +254,43 @@ function WebmSegmentBaseLoader() {
         const infoSize = ebmlParser.getMatroskaCodedNum();
         const infoEnd = ebmlParser.getPos() + infoSize;
 
-        // Info must be read completely: an omitted TimecodeScale can only be told apart
-        // from one that is not loaded yet once all of Info is available.
-        if (infoEnd > data.byteLength) {
-            if (!loadMore) {
-                throw new Error('Info exceeds the loaded header data');
+        const bytes = new Uint8Array(data);
+        // An EBML variable size integer is one byte longer per leading zero bit of its first byte
+        const getVintLength = function (position) {
+            return Math.clz32(bytes[position]) - 23;
+        };
+        // End of the ID and size of the element at position, Infinity if their length is not loaded
+        const getElementHeaderEnd = function (position) {
+            if (position >= data.byteLength) {
+                return Infinity;
             }
-            loadMore(infoEnd);
-            return;
-        }
+            const sizeStart = position + getVintLength(position);
+            return sizeStart < data.byteLength ? sizeStart + getVintLength(sizeStart) : Infinity;
+        };
 
-        // Duration and TimecodeScale can occur in either order within Info.
+        // Duration and TimecodeScale can occur in either order within Info. Only the loaded part
+        // of Info is parsed, the rest is loaded only if it is needed to find both of them: an
+        // omitted TimecodeScale can only be told apart from one that is not loaded yet once all
+        // of Info is available.
         while ((duration === undefined || timecodeScale === undefined) && ebmlParser.getPos() < infoEnd) {
+            if (getElementHeaderEnd(ebmlParser.getPos()) > data.byteLength) {
+                _loadRestOfInfo(loadMore, infoEnd);
+                return;
+            }
+
             let infoTag = ebmlParser.getMatroskaCodedNum(true);
             let infoElementSize = ebmlParser.getMatroskaCodedNum();
+            const infoElementEnd = ebmlParser.getPos() + infoElementSize;
 
-            if (ebmlParser.getPos() + infoElementSize > infoEnd) {
+            if (infoElementEnd > infoEnd) {
                 throw new Error('Element exceeds Info size');
+            }
+
+            const isValueNeeded = infoTag === WebM.Segment.Info.TimecodeScale.tag ||
+                infoTag === WebM.Segment.Info.Duration.tag;
+            if (isValueNeeded && infoElementEnd > data.byteLength) {
+                _loadRestOfInfo(loadMore, infoEnd);
+                return;
             }
 
             switch (infoTag) {
@@ -447,6 +467,13 @@ function WebmSegmentBaseLoader() {
 
     }
 
+
+    function _loadRestOfInfo(loadMore, infoEnd) {
+        if (!loadMore) {
+            throw new Error('Info exceeds the loaded header data');
+        }
+        loadMore(infoEnd);
+    }
 
     function _getFragmentRequest(info) {
         const request = new FragmentRequest();
