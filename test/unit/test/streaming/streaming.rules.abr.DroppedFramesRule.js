@@ -1,28 +1,32 @@
+import { describe, it, beforeEach, expect } from 'vite-plus/test';
 import DroppedFramesRule from '../../../../src/streaming/rules/abr/DroppedFramesRule.js';
 import SwitchRequest from '../../../../src/streaming/rules/SwitchRequest.js';
 import RulesContextMock from '../../mocks/RulesContextMock.js';
-import {expect} from 'chai';
 
-const context = {};
-const droppedFramesRule = DroppedFramesRule(context).create({});
-const rulesContextMock = new RulesContextMock();
+describe('DroppedFramesRule', () => {
+    let context;
 
-describe('DroppedFramesRule', function () {
-    it('should return an empty switchRequest when getSwitchRequest function is called with an empty parameter', function () {
-        const maxIndexRequest = droppedFramesRule.getSwitchRequest();
+    function createUnderTest() {
+        return DroppedFramesRule(context).create({});
+    }
 
-        expect(maxIndexRequest.representation).to.be.equal(SwitchRequest.NO_CHANGE);
+    beforeEach(() => {
+        context = {};
     });
 
-    it('should return an empty switchRequest when getSwitchRequest function is called with an malformed parameter', function () {
-        const maxIndexRequest = droppedFramesRule.getSwitchRequest({});
+    describe('getSwitchRequest', () => {
+        [
+            { title: 'without a rules context', rulesContext: undefined },
+            { title: 'with a malformed rules context', rulesContext: {} },
+            { title: 'without a dropped frames history', rulesContext: new RulesContextMock() }
+        ].forEach(({ title, rulesContext }) => {
+            it(`returns NO_CHANGE ${title}`, () => {
+                const droppedFramesRule = createUnderTest();
 
-        expect(maxIndexRequest.representation).to.be.equal(SwitchRequest.NO_CHANGE);
-    });
+                const switchRequest = droppedFramesRule.getSwitchRequest(rulesContext);
 
-    it('should return an empty switchRequest when getSwitchRequest function is called with an well formed parameter', function () {
-        const maxIndexRequest = droppedFramesRule.getSwitchRequest(rulesContextMock);
-
-        expect(maxIndexRequest.representation).to.be.equal(SwitchRequest.NO_CHANGE);
+                expect(switchRequest.representation).toBe(SwitchRequest.NO_CHANGE);
+            });
+        });
     });
 });

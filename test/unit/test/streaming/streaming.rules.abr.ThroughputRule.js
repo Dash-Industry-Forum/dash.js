@@ -1,123 +1,72 @@
+import { describe, it, beforeEach, expect, vi } from 'vite-plus/test';
 import ThroughputRule from '../../../../src/streaming/rules/abr/ThroughputRule.js';
 import SwitchRequest from '../../../../src/streaming/rules/SwitchRequest.js';
-import {expect} from 'chai';
-import DashMetricsMock from '../../mocks/DashMetricsMock.js';
-import AbrControllerMock from '../../mocks/AbrControllerMock.js';
 import Settings from '../../../../src/core/Settings.js';
+import MetricsConstants from '../../../../src/streaming/constants/MetricsConstants.js';
 
-const context = {};
-
-describe('ThroughputRule', function () {
-
+describe('ThroughputRule', () => {
+    let context;
+    let bufferState;
+    let throughputController;
+    let abrController;
+    let rulesContext;
     let throughputRule;
-    let rulesContextMock;
-    let dashMetricsMock;
-    let abrControllerMock;
-    let settings;
 
-    beforeEach(function () {
-        settings = Settings(context).getInstance();
-        dashMetricsMock = new DashMetricsMock();
-        dashMetricsMock.bufferState = {state: 'bufferLoaded'};
-        abrControllerMock = new AbrControllerMock();
-        throughputRule = ThroughputRule(context).create({
-            dashMetrics: dashMetricsMock
-        })
-        rulesContextMock = {}
-        rulesContextMock.getThroughputController = function () {
-            return null;
-        }
-        rulesContextMock.getAbrController = function () {
-            return abrControllerMock
-        }
-        rulesContextMock.getMediaInfo = function () {}
-        rulesContextMock.getMediaType = function () {}
-        rulesContextMock.getStreamInfo = function () {}
-        rulesContextMock.getScheduleController = function () {
-            return {
-                setTimeToLoadDelay: function () {
-                }
-            }
-        }
+    function createUnderTest() {
+        const dashMetrics = { getCurrentBufferState: vi.fn(() => bufferState) };
+        return ThroughputRule(context).create({ dashMetrics });
+    }
+
+    beforeEach(() => {
+        context = {};
+        bufferState = { state: MetricsConstants.BUFFER_LOADED };
+        throughputController = null;
+        abrController = {
+            getAbandonmentStateFor: vi.fn(() => MetricsConstants.ALLOW_LOAD),
+            getOptimalRepresentationForBitrate: vi.fn((mediaInfo, throughput) => ({ id: 1, throughput }))
+        };
+        rulesContext = {
+            getThroughputController: () => throughputController,
+            getAbrController: () => abrController,
+            getMediaInfo: () => ({}),
+            getMediaType: () => 'video',
+            getStreamInfo: () => ({ id: 'streamId' }),
+            getScheduleController: () => ({ setTimeToLoadDelay: vi.fn() })
+        };
+        throughputRule = createUnderTest();
     });
 
-    it('should return an empty switchRequest when getSwitchRequest function is called with an empty parameter', function () {
-        const maxIndexRequest = throughputRule.getSwitchRequest();
+    describe('getSwitchRequest', () => {
+        it('returns NO_CHANGE without a rules context', () => {
+            expect(throughputRule.getSwitchRequest().representation).toBe(SwitchRequest.NO_CHANGE);
+        });
 
-        expect(maxIndexRequest.representation).to.be.equal(SwitchRequest.NO_CHANGE);
+        it('returns NO_CHANGE with a malformed rules context', () => {
+            expect(throughputRule.getSwitchRequest({}).representation).toBe(SwitchRequest.NO_CHANGE);
+        });
+
+        it('returns NO_CHANGE without a throughput controller', () => {
+            expect(throughputRule.getSwitchRequest(rulesContext).representation).toBe(SwitchRequest.NO_CHANGE);
+        });
+
+        it('returns NO_CHANGE without a buffer state', () => {
+            bufferState = null;
+            throughputController = { getSafeAverageThroughput: () => 3000000, getAverageLatency: () => 0 };
+
+            expect(throughputRule.getSwitchRequest(rulesContext).representation).toBe(SwitchRequest.NO_CHANGE);
+        });
+
+        it('switches to the Representation for the measured throughput with the configured priority', () => {
+            const throughput = 3000000;
+            const rules = { throughputRule: { priority: 5 } };
+            Settings(context).getInstance().update({ streaming: { abr: { rules } } });
+            throughputController = { getSafeAverageThroughput: () => throughput, getAverageLatency: () => 0 };
+
+            const switchRequest = throughputRule.getSwitchRequest(rulesContext);
+
+            expect(switchRequest.representation.id).toBe(1);
+            expect(switchRequest.reason.throughput).toBe(throughput);
+            expect(switchRequest.priority).toBe(5);
+        });
     });
-
-    it('should return an empty switchRequest when getSwitchRequest function is called with an malformed parameter', function () {
-        const maxIndexRequest = throughputRule.getSwitchRequest({});
-
-        expect(maxIndexRequest.representation).to.be.equal(SwitchRequest.NO_CHANGE);
-    });
-
-    it('should return NO_CHANGE with RulesContextMock when there are no throughput samples', function () {
-        const req = throughputRule.getSwitchRequest(rulesContextMock);
-        expect(req.representation).to.equal(SwitchRequest.NO_CHANGE);
-    });
-
-
-
-    it('should return NO_CHANGE with RulesContextMock when there is no buffer state', function () {
-        dashMetricsMock.bufferState = null;
-        rulesContextMock.getThroughputController = function () {
-            return {
-                getSafeAverageThroughput: function () {
-                    return 3000000;
-                },
-                getAverageLatency: function () {
-                    return 0
-                }
-            }
-        }
-        const req = throughputRule.getSwitchRequest(rulesContextMock);
-        expect(req.representation).to.equal(SwitchRequest.NO_CHANGE);
-    });
-
-    it('should switch and provide correct throughput and priority', function () {
-        // Current quality = 1 (1 Mbps). Provide throughput ~3 Mbps => should go to index 3 (3.5 Mbps) if
-        // safetyFactor * throughput > 3.5M? 3 Mbps * 0.9 = 2.7 < 3.5 so expect index 2 (2 Mbps).
-        const throughput = 3000000;
-        settings.update({
-            streaming: {
-                abr: {
-                    rules: {
-                        throughputRule: {
-                            priority: 5
-                        }
-                    }
-                }
-            }
-        })
-        rulesContextMock.getThroughputController = function () {
-            return {
-                getSafeAverageThroughput: function () {
-                    return throughput;
-                },
-                getAverageLatency: function () {
-                    return 0
-                }
-            }
-        }
-        rulesContextMock.getAbrController = function () {
-            return {
-                getAbandonmentStateFor: function () {
-                    return 'allowload'
-                },
-                getOptimalRepresentationForBitrate: function (mediaInfo, throughput) {
-                    return {
-                        id: 1,
-                        throughput
-                    }
-                }
-            }
-        }
-        const switchRequest = throughputRule.getSwitchRequest(rulesContextMock);
-        expect(switchRequest.representation.id).to.equal(1);
-        expect(switchRequest.reason.throughput).to.equal(throughput);
-        expect(switchRequest.priority).to.equal(5);
-    });
-
 });

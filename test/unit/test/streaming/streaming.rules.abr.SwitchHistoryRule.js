@@ -1,22 +1,35 @@
+import { describe, it, beforeEach, expect } from 'vite-plus/test';
 import SwitchHistoryRule from '../../../../src/streaming/rules/abr/SwitchHistoryRule.js';
 import SwitchRequest from '../../../../src/streaming/rules/SwitchRequest.js';
 import RulesContextMock from '../../mocks/RulesContextMock.js';
-import {expect} from 'chai';
 
-const context = {};
-const switchHistoryRule = SwitchHistoryRule(context).create();
+describe('SwitchHistoryRule', () => {
+    let context;
 
-describe('SwitchHistoryRule', function () {
-    it('should return an empty switchRequest when getSwitchRequest function is called with an empty parameter', function () {
-        const switchRequest = switchHistoryRule.getSwitchRequest();
+    function createUnderTest() {
+        return SwitchHistoryRule(context).create();
+    }
 
-        expect(switchRequest.representation).to.be.equal(SwitchRequest.NO_CHANGE);
+    beforeEach(() => {
+        context = {};
     });
 
-    it('should return an switchRequest with quality equals 0 when one switchRequest equals to {drops: 10, noDrops: 0, dropSize: 4}, a division by zero occurs', function () {
-        let rulesContextMock = new RulesContextMock();
-        const switchRequest = switchHistoryRule.getSwitchRequest(rulesContextMock);
+    describe('getSwitchRequest', () => {
+        it('returns NO_CHANGE without a rules context', () => {
+            const switchHistoryRule = createUnderTest();
 
-        expect(switchRequest.representation.id).to.be.equal(1);
+            const switchRequest = switchHistoryRule.getSwitchRequest();
+
+            expect(switchRequest.representation).toBe(SwitchRequest.NO_CHANGE);
+        });
+
+        it('keeps the Representation that only had drops (drops / noDrops divides by zero)', () => {
+            // RulesContextMock reports { drops: 10, noDrops: 0 } for Representation 1
+            const switchHistoryRule = createUnderTest();
+
+            const switchRequest = switchHistoryRule.getSwitchRequest(new RulesContextMock());
+
+            expect(switchRequest.representation.id).toBe(1);
+        });
     });
 });
