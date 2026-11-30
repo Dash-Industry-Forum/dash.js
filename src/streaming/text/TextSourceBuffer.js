@@ -39,6 +39,7 @@ import EmbeddedTextHtmlRender from './EmbeddedTextHtmlRender.js';
 import ISOBoxer from 'codem-isoboxer';
 import EventBus from '../../core/EventBus.js';
 import Events from '../../core/events/Events.js';
+import MediaPlayerEvents from '../MediaPlayerEvents.js';
 import DashJSError from '../vo/DashJSError.js';
 import Errors from '../../core/errors/Errors.js';
 import { Cta608Parser, extractCta608DataFromSample } from '@svta/cml-608';
@@ -60,6 +61,8 @@ function TextSourceBuffer(config) {
     const context = this.context;
     const eventBus = EventBus(context).getInstance();
     let embeddedInitialized = false;
+    // The stream info is not updated when a dynamic stream becomes static
+    let isDynamic = !!streamInfo?.manifestInfo?.isDynamic;
 
     let instance,
         logger,
@@ -198,11 +201,13 @@ function TextSourceBuffer(config) {
 
         eventBus.on(Events.VIDEO_CHUNK_RECEIVED, _onVideoChunkReceived, instance);
         eventBus.on(Events.BUFFER_CLEARED, onVideoBufferCleared, instance);
+        eventBus.on(MediaPlayerEvents.DYNAMIC_TO_STATIC, _onDynamicToStatic, instance);
     }
 
     function resetEmbedded() {
         eventBus.off(Events.VIDEO_CHUNK_RECEIVED, _onVideoChunkReceived, instance);
         eventBus.off(Events.BUFFER_CLEARED, onVideoBufferCleared, instance);
+        eventBus.off(MediaPlayerEvents.DYNAMIC_TO_STATIC, _onDynamicToStatic, instance);
         if (textTracks) {
             textTracks.deleteAllTextTracks();
         }
@@ -685,11 +690,15 @@ function TextSourceBuffer(config) {
         textTracks.deleteCuesFromTrackIdx(_getTextTrackIdxOfCurrentFragmentedTrack(), start, end);
     }
 
+    function _onDynamicToStatic() {
+        isDynamic = false;
+    }
+
     function onVideoBufferCleared(e) {
         // Embedded captions are carried in the video segments, so only a video buffer removal may delete them.
         // In static streams they are bounded by the content duration and are kept: a 608 caption is not rebuilt if
         // the video is appended again without the segment that started it (e.g. after a seek back).
-        if (e.mediaType !== Constants.VIDEO || !streamInfo?.manifestInfo?.isDynamic) {
+        if (e.mediaType !== Constants.VIDEO || !isDynamic) {
             return;
         }
         embeddedTracks.forEach(function (track) {

@@ -6,6 +6,7 @@ import AdapterMock from '../../mocks/AdapterMock.js';
 import CustomTimeRanges from '../../../../src/streaming/utils/CustomTimeRanges.js';
 import EventBus from '../../../../src/core/EventBus.js';
 import Events from '../../../../src/core/events/Events.js';
+import MediaPlayerEvents from '../../../../src/streaming/MediaPlayerEvents.js';
 
 import chai from 'chai';
 
@@ -300,6 +301,14 @@ describe('TextSourceBuffer', function () {
 
         it('should keep the embedded cues when the video buffer of a static stream is cleared', function () {
             createBuffer(false);
+            eventBus.trigger(Events.BUFFER_CLEARED, { from: 0, to: 10 }, { streamId: 'stream', mediaType: 'video' });
+
+            expect(deleteCalls).to.be.empty;
+        });
+
+        it('should keep the embedded cues when the video buffer is cleared after the stream became static', function () {
+            createBuffer(true);
+            eventBus.trigger(MediaPlayerEvents.DYNAMIC_TO_STATIC);
             eventBus.trigger(Events.BUFFER_CLEARED, { from: 0, to: 10 }, { streamId: 'stream', mediaType: 'video' });
 
             expect(deleteCalls).to.be.empty;
