@@ -38,7 +38,8 @@ function WebmSegmentBaseLoader() {
                     TimecodeScale: {
                         tag: 0x2AD7B1,
                         required: true,
-                        parse: 'getMatroskaUint'
+                        parse: 'getMatroskaUint',
+                        defaultValue: 1000000
                     },
                     Duration: {
                         tag: 0x4489,
@@ -274,7 +275,10 @@ function WebmSegmentBaseLoader() {
 
             switch (infoTag) {
                 case WebM.Segment.Info.TimecodeScale.tag:
-                    timecodeScale = ebmlParser[WebM.Segment.Info.TimecodeScale.parse](infoElementSize);
+                    // An empty element takes the default value (RFC 8794 clause 6.1)
+                    timecodeScale = infoElementSize === 0
+                        ? WebM.Segment.Info.TimecodeScale.defaultValue
+                        : ebmlParser[WebM.Segment.Info.TimecodeScale.parse](infoElementSize);
                     if (timecodeScale === 0) {
                         throw new Error('TimecodeScale cannot be 0');
                     }
@@ -292,12 +296,17 @@ function WebmSegmentBaseLoader() {
             throw new Error('Duration not found in Info, it is needed for the last cue');
         }
 
+        // Duration must be greater than 0 (RFC 9559 clause 5.1.2.10), an empty Duration reads as 0
+        if (!Number.isFinite(duration) || duration <= 0) {
+            throw new Error('Invalid Duration ' + duration);
+        }
+
         // once we have what we need from segment info, we jump right to the
         // cues
 
         request = _getFragmentRequest(info);
 
-        const timescale = 1000000000 / (timecodeScale ?? 1000000);
+        const timescale = 1000000000 / (timecodeScale ?? WebM.Segment.Info.TimecodeScale.defaultValue);
 
         const onload = function (response) {
             try {

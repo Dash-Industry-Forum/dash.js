@@ -140,6 +140,8 @@ describe('WebmSegmentBaseLoader', function () {
 
         [
             { name: 'omitted', info: duration, timescale: 1000 },
+            // An empty TimecodeScale takes the default of 1000000 ns
+            { name: 'empty', info: [0x2a, 0xd7, 0xb1, 0x80, ...duration], timescale: 1000 },
             { name: 'before Duration', info: [...timecodeScale, ...duration], timescale: 10000 },
             { name: 'after Duration', info: [...duration, ...timecodeScale], timescale: 10000 },
             { name: 'beyond the first header response', info: [...duration, ...largeVoid, ...timecodeScale], timescale: 10000 },
@@ -189,7 +191,11 @@ describe('WebmSegmentBaseLoader', function () {
             // TimecodeScale declares 8 bytes, but Info ends 2 bytes after its size field
             { name: 'an element exceeds Info', info: [0x2a, 0xd7, 0xb1, 0x88, 0x00, 0x00] },
             { name: 'Info has no Duration', info: timecodeScale },
-            { name: 'Duration is a 3 byte float', info: [0x44, 0x89, 0x83, 0x00, 0x00, 0x00, ...timecodeScale] }
+            { name: 'Duration is a 3 byte float', info: [0x44, 0x89, 0x83, 0x00, 0x00, 0x00, ...timecodeScale] },
+            { name: 'Duration is empty', info: [0x44, 0x89, 0x80, ...timecodeScale] },
+            { name: 'Duration is negative', info: [0x44, 0x89, 0x84, 0xbf, 0x80, 0x00, 0x00, ...timecodeScale] },
+            { name: 'Duration is NaN', info: [0x44, 0x89, 0x84, 0x7f, 0xc0, 0x00, 0x00, ...timecodeScale] },
+            { name: 'Duration is infinite', info: [0x44, 0x89, 0x84, 0x7f, 0x80, 0x00, 0x00, ...timecodeScale] }
         ].forEach(({ name, info }) => {
             it(`should resolve with a loader error without loading the Cues when ${name}`, async function () {
                 const ranges = respondWith([buildHeader(info).buffer]);
