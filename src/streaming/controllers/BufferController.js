@@ -200,7 +200,7 @@ function BufferController(config) {
 
     function _initializeSinkForPrebuffering() {
         return new Promise((resolve, reject) => {
-            sourceBufferSink = PreBufferSink(context).create(_onAppended.bind(this));
+            sourceBufferSink = PreBufferSink(context).create();
             updateBufferTimestampOffset(representationController.getCurrentRepresentation())
                 .then(() => {
                     resolve(sourceBufferSink);

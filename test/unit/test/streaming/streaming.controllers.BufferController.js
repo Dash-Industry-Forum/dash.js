@@ -1070,12 +1070,42 @@ describe('BufferController', () => {
             expect(typeof bufferController.getBuffer().discharge).toBe('function');
         });
 
-        it('reports the buffer level relative to the seek target', () => {
+        it('reports the buffer level relative to the seek target', async () => {
+            vi.useFakeTimers();
             bufferController.setSeekTarget(4);
 
             eventBus.trigger(Events.MEDIA_FRAGMENT_LOADED, { chunk: createChunk(HTTPRequest.MEDIA_SEGMENT_TYPE, 4) });
+            await vi.advanceTimersByTimeAsync(0);
+            vi.useRealTimers();
 
             expect(bufferController.getBufferLevel()).toBe(4);
+        });
+
+        it('updates the buffer level once per appended chunk', async () => {
+            vi.useFakeTimers();
+            const onBufferLevelUpdated = vi.fn();
+            eventBus.on(Events.BUFFER_LEVEL_UPDATED, onBufferLevelUpdated);
+
+            eventBus.trigger(Events.MEDIA_FRAGMENT_LOADED, {
+                chunk: { ...createChunk(HTTPRequest.MEDIA_SEGMENT_TYPE, 0), endFragment: false }
+            });
+            await vi.advanceTimersByTimeAsync(0);
+            vi.useRealTimers();
+
+            expect(onBufferLevelUpdated).toHaveBeenCalledOnce();
+        });
+
+        it('triggers BYTES_APPENDED_END_FRAGMENT once the last chunk of a segment is appended', async () => {
+            vi.useFakeTimers();
+            const onBytesAppended = vi.fn();
+            eventBus.on(Events.BYTES_APPENDED_END_FRAGMENT, onBytesAppended);
+
+            eventBus.trigger(Events.MEDIA_FRAGMENT_LOADED, { chunk: createChunk(HTTPRequest.MEDIA_SEGMENT_TYPE, 0) });
+            await vi.advanceTimersByTimeAsync(0);
+            vi.useRealTimers();
+
+            expect(onBytesAppended).toHaveBeenCalledOnce();
+            expect(onBytesAppended).toHaveBeenCalledWith(expect.objectContaining({ startTime: 0 }));
         });
 
         it('appends the prebuffered segments to the SourceBuffer of the new MediaSource on discharge', async () => {
