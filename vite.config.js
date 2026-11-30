@@ -33,6 +33,7 @@ import { defineConfig, normalizePath } from 'vite-plus';
 import { playwright } from '@vitest/browser-playwright';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { COVERAGE_EXCLUDE, COVERAGE_INCLUDE } from './test/unit/config/coverage-files.mjs';
 
 const require = createRequire(import.meta.url);
 // Vite module ids use forward slashes on every platform, also on Windows
@@ -57,7 +58,18 @@ function unitTestChai() {
     };
 }
 
-export default defineConfig({
+// Total coverage (Chromium) that npm run test:coverage must reach. A pull request that raises
+// coverage raises these values as well.
+const COVERAGE_FLOOR = {
+    lines: 57.33,
+    functions: 56.58,
+    statements: 57.19,
+    branches: 50.62
+};
+
+// The floor applies only in the coverage-floor mode that npm run test:coverage sets, so that runs of
+// single test files with --coverage do not fail on it
+export default defineConfig(({ mode }) => ({
     plugins: [unitTestChai()],
     resolve: {
         alias: {
@@ -92,16 +104,19 @@ export default defineConfig({
         },
         coverage: {
             provider: 'istanbul',
-            // Every source file counts, including the ones no test loads.
-            include: ['src/**/*.js'],
+            include: COVERAGE_INCLUDE,
+            exclude: COVERAGE_EXCLUDE,
             reportsDirectory: 'test/unit/results/coverage',
             reporter: [
                 'html',
                 ['lcovonly', { file: 'lcov.info' }],
+                // Statement spans for the changed-lines check in coverage-summary.mjs
+                ['json', { file: 'coverage-final.json' }],
                 ['json-summary', { file: 'coverage-summary.json' }],
                 'text-summary'
             ],
+            thresholds: mode === 'coverage-floor' ? COVERAGE_FLOOR : undefined,
             reportOnFailure: true
         }
     }
-});
+}));
