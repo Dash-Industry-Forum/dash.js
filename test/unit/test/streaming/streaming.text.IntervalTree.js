@@ -291,6 +291,15 @@ describe('IntervalTree', function () {
             expect(intervalTree.getSize()).to.equal(4);
         });
 
+        it('should return false and keep all cues when removing a non-existent cue before all cues', function () {
+            const cuesBefore = intervalTree.getAllCues();
+            const result = intervalTree.removeCue({ startTime: -2, endTime: -1, text: 'Non-existent' });
+
+            expect(result).to.be.false;
+            expect(intervalTree.getSize()).to.equal(4);
+            expect(intervalTree.getAllCues()).to.deep.equal(cuesBefore);
+        });
+
         it('should remove leaf node correctly', function () {
             const leafCue = { startTime: 6, endTime: 8, text: 'Fourth cue' };
 
