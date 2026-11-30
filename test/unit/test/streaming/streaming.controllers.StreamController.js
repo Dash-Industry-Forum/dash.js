@@ -905,25 +905,34 @@ describe('StreamController', () => {
                     });
 
                     it('updates duration and seekable range once a dynamic stream has become static', async () => {
+                        const staticRange = { start: 0, end: 30 };
+                        timelineConverter.calcTimeShiftBufferWindow.mockReturnValue(staticRange);
                         eventBus.trigger(MediaPlayerEvents.DYNAMIC_TO_STATIC);
                         mediaSourceController.setDuration.mockClear();
+                        dashMetrics.addDVRInfo.mockClear();
 
                         eventBus.trigger(Events.TIME_SYNCHRONIZATION_COMPLETED);
                         await flush();
 
                         expect(mediaSourceController.setDuration).toHaveBeenCalledWith(30);
-                        expect(dashMetrics.addDVRInfo).toHaveBeenCalled();
+                        // The DVR window is recalculated from the final static manifest, per active media type
+                        expect(dashMetrics.addDVRInfo.mock.calls).toEqual([
+                            ['video', 0, streamsInfo[0].manifestInfo, staticRange],
+                            ['audio', 0, streamsInfo[0].manifestInfo, staticRange]
+                        ]);
                         expect(mediaSourceController.clearSeekableRange).toHaveBeenCalled();
                     });
 
                     it('keeps duration and seekable range when the final static manifest is ignored', async () => {
                         settings.update({ streaming: { ignoreFinalStaticManifestOnDynamicToStaticTransition: true } });
                         eventBus.trigger(MediaPlayerEvents.DYNAMIC_TO_STATIC);
+                        dashMetrics.addDVRInfo.mockClear();
 
                         eventBus.trigger(Events.TIME_SYNCHRONIZATION_COMPLETED);
                         await flush();
 
                         expect(mediaSourceController.clearSeekableRange).not.toHaveBeenCalled();
+                        expect(dashMetrics.addDVRInfo).not.toHaveBeenCalled();
                     });
                 });
 

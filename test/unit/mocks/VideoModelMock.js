@@ -53,11 +53,10 @@ class VideoModelMock {
             args = [];
         }
 
-        let evs = this.events[name];
-        let l = evs.length;
-        for (let i = 0; i < l; i++) {
-            evs[i].apply(null, args);
-        }
+        // Iterate over a copy: a listener can remove itself, e.g. the one added by waitForReadyState()
+        [...this.events[name]].forEach((listener) => {
+            listener.apply(null, args);
+        });
     }
 
     getPlaybackQuality() {

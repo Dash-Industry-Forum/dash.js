@@ -406,6 +406,19 @@ describe('Stream', () => {
                 expect(onInitialized).toHaveBeenCalledOnce();
             });
 
+            it('triggers STREAM_INITIALIZED for every stream that waits for the same video element', async () => {
+                const onInitialized = onEvent(Events.STREAM_INITIALIZED);
+                const nextStream = createWithStubs({ streamInfo: { ...STREAM_INFO, id: 'stream-2', start: 60 } });
+                nextStream.initialize();
+                await stream.activate(new MediaSourceMock(), new Map());
+                await nextStream.startPreloading(new MediaSourceMock(), new Map());
+
+                videoModel.fireEvent('loadedmetadata');
+
+                expect(onInitialized.mock.calls.map(([e]) => e.streamInfo.id)).toEqual(['stream-1', 'stream-2']);
+                nextStream.reset();
+            });
+
             it('continues with the representations of the previous period and starts scheduling', async () => {
                 const previous = [{ id: 'prev-video', mediaInfo: { type: 'video' } }];
 

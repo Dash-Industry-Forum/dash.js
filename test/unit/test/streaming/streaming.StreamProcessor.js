@@ -635,12 +635,26 @@ describe('StreamProcessor', () => {
         });
 
         describe('selectMediaInfo', () => {
-            it('triggers NEW_TRACK_SELECTED and MEDIAINFO_UPDATED for a new media info', () => {
+            it('triggers NEW_TRACK_SELECTED and MEDIAINFO_UPDATED for a new media info', async () => {
+                const onNewTrack = vi.fn();
+                const onMediaInfoUpdated = vi.fn();
+                eventBus.on(MediaPlayerEvents.NEW_TRACK_SELECTED, onNewTrack);
+                eventBus.on(Events.MEDIAINFO_UPDATED, onMediaInfoUpdated);
+
+                const processor = await createAndSelect();
+
+                expect(onNewTrack).toHaveBeenCalledWith(expect.objectContaining({ value: mediaInfo }));
+                expect(onMediaInfoUpdated).toHaveBeenCalledWith(expect.objectContaining({
+                    mediaType: TYPE,
+                    streamId: STREAM_ID,
+                    currentMediaInfo: mediaInfo
+                }));
                 expect(abrController.handleNewMediaInfo).toHaveBeenCalledWith(mediaInfo);
-                expect(streamProcessor.getMediaInfo()).toBe(mediaInfo);
+                expect(processor.getMediaInfo()).toBe(mediaInfo);
                 expect(representationController.updateData).toHaveBeenCalledWith(
                     representations, mediaInfo.isFragmented, representations[0].id
                 );
+                processor.reset();
             });
 
             it('keeps the current representation on an MPD update with the same media info', async () => {
