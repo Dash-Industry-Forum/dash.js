@@ -222,6 +222,7 @@ describe('TextSourceBuffer', function () {
             const representation = { mediaInfo: track };
             buffer.append(createInitSegment(), { segmentType: 'InitializationSegment', representation });
             buffer.append(createMediaSegment('<tt'), { segmentType: 'MediaSegment', representation });
+            buffer.resetEmbedded();
 
             expect(deleteCalls).to.be.empty;
             expect(buffer.buffered.length).to.equal(1);
@@ -292,6 +293,10 @@ describe('TextSourceBuffer', function () {
             buffer.addMediaInfos('text', [firstTrack, secondTrack], {});
         });
 
+        afterEach(function () {
+            buffer.resetEmbedded();
+        });
+
         it('should delete all cues of the previously loaded fragmented track', function () {
             buffer.setCurrentFragmentedTrackIdx(1);
 
@@ -310,10 +315,13 @@ describe('TextSourceBuffer', function () {
         let buffer;
         let deleteCalls;
 
+        const currentTime = 20;
+
         const createBuffer = (isDynamic) => {
             buffer = TextSourceBuffer(context).create({
                 errHandler: errorHandlerMock,
                 streamInfo: { id: 'stream', manifestInfo: { isDynamic } },
+                videoModel: { getTime: () => currentTime },
                 textTracks: {
                     getTrackIdxForId: () => 0,
                     deleteCuesFromTrackIdx: (idx, from, to) => deleteCalls.push({ idx, from, to }),
@@ -345,6 +353,23 @@ describe('TextSourceBuffer', function () {
 
             expect(deleteCalls).to.be.empty;
         });
+
+        it('should delete the embedded cues from the playhead on when the whole video buffer of a static stream is ' +
+            'replaced', function () {
+            createBuffer(false);
+            eventBus.trigger(Events.BUFFER_CLEARED, { from: 0, to: 30 }, { streamId: 'stream', mediaType: 'video' });
+
+            expect(deleteCalls).to.deep.equal([{ idx: 0, from: currentTime, to: 30 }]);
+        });
+
+        it('should delete the embedded cues when the video buffer of a static stream is cleared ahead of the playhead',
+            function () {
+                createBuffer(false);
+                eventBus.trigger(Events.BUFFER_CLEARED, { from: 25, to: 30 },
+                    { streamId: 'stream', mediaType: 'video' });
+
+                expect(deleteCalls).to.deep.equal([{ idx: 0, from: 25, to: 30 }]);
+            });
 
         it('should keep the embedded cues when the video buffer is cleared after the stream became static', function () {
             createBuffer(true);

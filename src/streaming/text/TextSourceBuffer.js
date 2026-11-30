@@ -704,16 +704,25 @@ function TextSourceBuffer(config) {
     }
 
     function onVideoBufferCleared(e) {
-        // Embedded captions are carried in the video segments, so only a video buffer removal may delete them.
-        // In static streams they are bounded by the content duration and are kept: a 608 caption is not rebuilt if
-        // the video is appended again without the segment that started it (e.g. after a seek back).
-        if (e.mediaType !== Constants.VIDEO || !isDynamic) {
+        // Embedded captions are carried in the video segments, so only a video buffer removal may delete them
+        if (e.mediaType !== Constants.VIDEO) {
             return;
+        }
+        let from = e.from;
+        if (!isDynamic) {
+            // In static streams, the captions behind the playhead are bounded by the content duration and are kept:
+            // a 608 caption is not rebuilt if the video is appended again without the segment that started it (e.g.
+            // after a seek back). Video ahead of the playhead is appended again, e.g. from another track after a
+            // track switch, so its captions are parsed again.
+            from = Math.max(from, videoModel.getTime());
+            if (from >= e.to) {
+                return;
+            }
         }
         embeddedTracks.forEach(function (track) {
             const trackIdx = textTracks.getTrackIdxForId(track.id);
             if (trackIdx >= 0) {
-                textTracks.deleteCuesFromTrackIdx(trackIdx, e.from, e.to);
+                textTracks.deleteCuesFromTrackIdx(trackIdx, from, e.to);
             }
         });
     }
