@@ -188,7 +188,8 @@ describe('WebmSegmentBaseLoader', function () {
             { name: 'TimecodeScale is 0', info: [0x2a, 0xd7, 0xb1, 0x81, 0x00, ...duration] },
             // TimecodeScale declares 8 bytes, but Info ends 2 bytes after its size field
             { name: 'an element exceeds Info', info: [0x2a, 0xd7, 0xb1, 0x88, 0x00, 0x00] },
-            { name: 'Info has no Duration', info: timecodeScale }
+            { name: 'Info has no Duration', info: timecodeScale },
+            { name: 'Duration is a 3 byte float', info: [0x44, 0x89, 0x83, 0x00, 0x00, 0x00, ...timecodeScale] }
         ].forEach(({ name, info }) => {
             it(`should resolve with a loader error without loading the Cues when ${name}`, async function () {
                 const ranges = respondWith([buildHeader(info).buffer]);
