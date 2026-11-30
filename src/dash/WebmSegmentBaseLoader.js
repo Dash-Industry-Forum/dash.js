@@ -289,7 +289,7 @@ function WebmSegmentBaseLoader() {
         }
 
         if (duration === undefined) {
-            throw new Error('Mandatory duration not found');
+            throw new Error('Duration not found in Info, it is needed for the last cue');
         }
 
         // once we have what we need from segment info, we jump right to the

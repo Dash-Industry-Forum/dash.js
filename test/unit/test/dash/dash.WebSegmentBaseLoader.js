@@ -184,13 +184,20 @@ describe('WebmSegmentBaseLoader', function () {
             expect(ranges).to.have.lengthOf(2);
         });
 
-        it('should resolve with a loader error when TimecodeScale is 0', async function () {
-            const ranges = respondWith([buildHeader([0x2a, 0xd7, 0xb1, 0x81, 0x00, ...duration]).buffer]);
+        [
+            { name: 'TimecodeScale is 0', info: [0x2a, 0xd7, 0xb1, 0x81, 0x00, ...duration] },
+            // TimecodeScale declares 8 bytes, but Info ends 2 bytes after its size field
+            { name: 'an element exceeds Info', info: [0x2a, 0xd7, 0xb1, 0x88, 0x00, 0x00] },
+            { name: 'Info has no Duration', info: timecodeScale }
+        ].forEach(({ name, info }) => {
+            it(`should resolve with a loader error without loading the Cues when ${name}`, async function () {
+                const ranges = respondWith([buildHeader(info).buffer]);
 
-            const result = await loadSegments();
+                const result = await loadSegments();
 
-            expectLoaderError(result);
-            expect(ranges).to.have.lengthOf(1);
+                expectLoaderError(result);
+                expect(ranges).to.have.lengthOf(1);
+            });
         });
 
         it('should resolve with a loader error when the Cues hold no cue point', async function () {
