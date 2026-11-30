@@ -20,6 +20,13 @@ import ContentSteeringControllerMock from '../../mocks/ContentSteeringController
 import TextControllerMock from '../../mocks/TextControllerMock.js';
 import ManifestUpdaterMock from '../../mocks/ManifestUpdaterMock.js';
 import ServiceDescriptionController from '../../../../src/dash/controllers/ServiceDescriptionController.js';
+import FactoryMaker from '../../../../src/core/FactoryMaker.js';
+import MediaPlayerEvents from '../../../../src/streaming/MediaPlayerEvents.js';
+import MetricsConstants from '../../../../src/streaming/constants/MetricsConstants.js';
+import Errors from '../../../../src/core/errors/Errors.js';
+import ProtectionErrors from '../../../../src/streaming/protection/errors/ProtectionErrors.js';
+import ConformanceViolationConstants from '../../../../src/streaming/constants/ConformanceViolationConstants.js';
+import { PlayList } from '../../../../src/streaming/vo/metrics/PlayList.js';
 
 Events.extend(ProtectionEvents);
 
@@ -426,6 +433,927 @@ describe('StreamController', () => {
             streamController.refreshManifest();
 
             expect(manifestUpdaterMock.refreshManifest).not.toHaveBeenCalled();
+        });
+    });
+    describe('with stubbed streams', () => {
+        let streamsInfo;
+        let streamStubs;
+        let mediaSource;
+        let mediaSourceController;
+        let timeSyncController;
+        let eventController;
+        let manifestUpdater;
+        let extUrlQueryInfoController;
+        let adapter;
+        let dashMetrics;
+        let dvrRange;
+        let playbackController;
+        let time;
+        let videoModel;
+        let timelineConverter;
+        let manifest;
+        let errHandler;
+        let baseURLController;
+        let capabilities;
+        let capabilitiesFilter;
+        let contentSteeringController;
+        let serviceDescriptionController;
+        let mediaPlayerModel;
+        let uriFragmentModel;
+        let mediaController;
+        let protectionController;
+
+        function createProcessorStub(type, streamId) {
+            const mediaInfo = { id: `${streamId}-${type}`, type, codec: `${type}/mp4;codecs="x"` };
+            return {
+                getType: () => type,
+                getStreamId: () => streamId,
+                getMediaInfo: vi.fn().mockReturnValue(mediaInfo),
+                getAllMediaInfos: vi.fn().mockReturnValue([mediaInfo]),
+                getRepresentation: vi.fn().mockReturnValue({ id: `${streamId}-${type}-rep` }),
+                getBuffer: vi.fn().mockReturnValue({ getType: () => type }),
+                prepareInnerPeriodPlaybackSeeking: vi.fn().mockResolvedValue(undefined),
+                prepareOuterPeriodPlaybackSeeking: vi.fn().mockResolvedValue(undefined),
+                finalisePlayList: vi.fn()
+            };
+        }
+
+        // One stub per Stream that StreamController creates, see streamFor()
+        function createStreamStub({ streamInfo }) {
+            let active = false;
+            let preloaded = false;
+            let ended = false;
+            const processors = [createProcessorStub('video', streamInfo.id), createProcessorStub('audio', streamInfo.id)];
+            return {
+                getId: () => streamInfo.id,
+                getStreamInfo: () => streamInfo,
+                getStartTime: () => streamInfo.start,
+                getDuration: () => streamInfo.duration,
+                initialize: vi.fn(),
+                updateData: vi.fn().mockResolvedValue(undefined),
+                getIsActive: () => active,
+                activate: vi.fn(() => {
+                    active = true;
+                    return Promise.resolve();
+                }),
+                deactivate: vi.fn(() => {
+                    active = false;
+                    preloaded = false;
+                }),
+                getPreloaded: () => preloaded,
+                startPreloading: vi.fn(() => {
+                    preloaded = true;
+                    return Promise.resolve();
+                }),
+                getStreamProcessors: () => processors,
+                startScheduleControllers: vi.fn(),
+                setMediaSource: vi.fn().mockResolvedValue(undefined),
+                initializeForTextWithMediaSource: vi.fn(),
+                getHasFinishedBuffering: vi.fn().mockReturnValue(false),
+                checkAndHandleCompletedBuffering: vi.fn(),
+                getIsEndedEventSignaled: () => ended,
+                setIsEndedEventSignaled: vi.fn((value) => {
+                    ended = value;
+                }),
+                prepareQualityChange: vi.fn(),
+                prepareTrackChange: vi.fn(),
+                getHasAudioTrack: () => true,
+                getHasVideoTrack: () => true,
+                triggerProtectionError: vi.fn(),
+                reset: vi.fn()
+            };
+        }
+
+        function streamFor(id) {
+            return streamStubs.find((stream) => stream.getId() === id);
+        }
+
+        function createStreamInfo(id, start, duration, overrides = {}) {
+            return {
+                id,
+                start,
+                duration,
+                isLast: false,
+                manifestInfo: { isDynamic: false, duration: 30 },
+                ...overrides
+            };
+        }
+
+        function stubFactories() {
+            streamStubs = [];
+            mediaSource = {
+                readyState: 'open',
+                listeners: {},
+                addEventListener(name, listener) {
+                    this.listeners[name] = listener;
+                },
+                removeEventListener: vi.fn()
+            };
+            mediaSourceController = {
+                setConfig: vi.fn(),
+                createMediaSource: vi.fn(() => mediaSource),
+                attachMediaSource: vi.fn().mockReturnValue('blob:media-source'),
+                detachMediaSource: vi.fn(),
+                setDuration: vi.fn(),
+                setSeekable: vi.fn(),
+                clearSeekableRange: vi.fn(),
+                signalEndOfStream: vi.fn()
+            };
+            timeSyncController = { setConfig: vi.fn(), initialize: vi.fn(), reset: vi.fn(), attemptSync: vi.fn() };
+            eventController = { setConfig: vi.fn(), start: vi.fn(), reset: vi.fn() };
+            manifestUpdater = {
+                setConfig: vi.fn(),
+                initialize: vi.fn(),
+                setManifest: vi.fn(),
+                reset: vi.fn(),
+                getIsUpdating: vi.fn().mockReturnValue(false),
+                refreshManifest: vi.fn()
+            };
+            extUrlQueryInfoController = { createFinalQueryStrings: vi.fn() };
+            FactoryMaker.extend('Stream', (config) => {
+                const stream = createStreamStub(config);
+                streamStubs.push(stream);
+                return stream;
+            }, false, context);
+            FactoryMaker.extend('MediaSourceController', () => mediaSourceController, false, context);
+            FactoryMaker.extend('TimeSyncController', () => timeSyncController, false, context);
+            FactoryMaker.extend('EventController', () => eventController, false, context);
+            FactoryMaker.extend('ManifestUpdater', () => manifestUpdater, false, context);
+            FactoryMaker.extend('ExtUrlQueryInfoController', () => extUrlQueryInfoController, false, context);
+        }
+
+        function configure(overrides = {}) {
+            streamController.setConfig({
+                adapter,
+                manifestLoader: { load: vi.fn(), reset: vi.fn() },
+                timelineConverter,
+                manifestModel: { getValue: () => manifest, setValue: vi.fn() },
+                errHandler,
+                dashMetrics,
+                videoModel,
+                playbackController,
+                baseURLController,
+                capabilities,
+                capabilitiesFilter,
+                contentSteeringController,
+                serviceDescriptionController,
+                mediaPlayerModel,
+                customParametersModel: { getUTCTimingSources: () => [{ scheme: 'custom' }] },
+                uriFragmentModel,
+                mediaController,
+                textController: new TextControllerMock(),
+                settings,
+                ...overrides
+            });
+        }
+
+        function flush() {
+            return new Promise((resolve) => setTimeout(resolve, 0));
+        }
+
+        function onEvent(event) {
+            const listener = vi.fn();
+            eventBus.on(event, listener);
+            return listener;
+        }
+
+        async function openMediaSource() {
+            mediaSource.listeners.sourceopen();
+            await flush();
+        }
+
+        // Composes the streams and starts playback of the first one, the way TIME_SYNCHRONIZATION_COMPLETED does
+        async function start() {
+            eventBus.trigger(Events.TIME_SYNCHRONIZATION_COMPLETED);
+            await flush();
+            await openMediaSource();
+        }
+
+        beforeEach(() => {
+            context = {};
+            eventBus = EventBus(context).getInstance();
+            settings = Settings(context).getInstance();
+            stubFactories();
+            streamController = StreamController(context).getInstance();
+
+            streamsInfo = [createStreamInfo('p0', 0, 10), createStreamInfo('p1', 10, 20, { isLast: true })];
+            adapter = {
+                getStreamsInfo: vi.fn(() => streamsInfo),
+                getIsDynamic: vi.fn().mockReturnValue(false),
+                getRegularPeriods: vi.fn().mockReturnValue([{}]),
+                getFragmentDurationForLiveDelayCalculation: vi.fn().mockReturnValue(2),
+                updatePeriods: vi.fn(),
+                getUTCTimingSources: vi.fn().mockReturnValue([{ scheme: 'manifest' }])
+            };
+            dvrRange = { start: 0, end: 30 };
+            dashMetrics = {
+                addDVRInfo: vi.fn(),
+                getCurrentDVRInfo: vi.fn(() => ({ range: dvrRange })),
+                updateManifestUpdateInfo: vi.fn(),
+                addManifestUpdateStreamInfo: vi.fn(),
+                addBufferLevel: vi.fn(),
+                addDroppedFrames: vi.fn(),
+                createPlaylistMetrics: vi.fn(),
+                addPlayList: vi.fn(),
+                clearAllCurrentMetrics: vi.fn()
+            };
+            time = 0;
+            playbackController = {
+                initialize: vi.fn(),
+                seek: vi.fn(),
+                play: vi.fn(),
+                getTime: vi.fn(() => time),
+                getTimeToStreamEnd: vi.fn().mockReturnValue(10),
+                isSeeking: vi.fn().mockReturnValue(false),
+                getBufferLevel: vi.fn().mockReturnValue(0),
+                getLiveDelay: vi.fn().mockReturnValue(10),
+                getOriginalLiveDelay: vi.fn().mockReturnValue(10),
+                computeAndSetLiveDelay: vi.fn(),
+                getPlaybackRate: vi.fn().mockReturnValue(1),
+                isProgressing: vi.fn().mockResolvedValue(true)
+            };
+            videoModel = new VideoModelMock();
+            vi.spyOn(videoModel, 'getPlaybackQuality').mockReturnValue({ droppedVideoFrames: 3 });
+            videoModel.getBufferRange = vi.fn().mockReturnValue(null);
+            timelineConverter = {
+                initialize: vi.fn(),
+                reset: vi.fn(),
+                getClientTimeOffset: vi.fn().mockReturnValue(0),
+                calcTimeShiftBufferWindow: vi.fn(() => dvrRange),
+                calcPresentationTimeFromWallTime: vi.fn((date) => date.getTime() / 1000 - 1000)
+            };
+            manifest = { url: 'https://cdn.example.com/manifest.mpd' };
+            errHandler = new ErrorHandlerMock();
+            baseURLController = { initialize: vi.fn(), update: vi.fn(), reset: vi.fn() };
+            capabilities = {
+                isProtectionCompatible: vi.fn().mockReturnValue(true),
+                supportsChangeType: vi.fn().mockReturnValue(true),
+                areKeyIdsUsable: vi.fn().mockReturnValue(true),
+                areKeyIdsExpired: vi.fn().mockReturnValue(false)
+            };
+            capabilitiesFilter = { filterUnsupportedFeatures: vi.fn().mockResolvedValue(undefined) };
+            contentSteeringController = {
+                shouldQueryBeforeStart: vi.fn().mockReturnValue(false),
+                loadSteeringData: vi.fn().mockResolvedValue(undefined),
+                stopSteeringRequestTimer: vi.fn()
+            };
+            serviceDescriptionController = {
+                applyServiceDescription: vi.fn(),
+                calculateProducerReferenceTimeOffsets: vi.fn()
+            };
+            mediaPlayerModel = { getInitialBufferLevel: vi.fn().mockReturnValue(NaN) };
+            uriFragmentModel = new URIFragmentModelMock();
+            mediaController = { setTrack: vi.fn() };
+            protectionController = {
+                setMediaElement: vi.fn(),
+                setProtectionData: vi.fn(),
+                getProtectionData: vi.fn().mockReturnValue({ 'com.widevine.alpha': {} }),
+                updateKeyStatusesMap: vi.fn()
+            };
+            configure();
+        });
+
+        afterEach(() => {
+            vi.useRealTimers();
+            streamController.reset();
+        });
+
+        describe('initialize', () => {
+            it('passes the protection data and the media element to the protection controller', () => {
+                const onProtectionCreated = onEvent(Events.PROTECTION_CREATED);
+                configure({ protectionController });
+                const protectionData = { 'com.widevine.alpha': { serverURL: 'https://license.example.com' } };
+
+                streamController.initialize(true, protectionData);
+
+                expect(onProtectionCreated)
+                    .toHaveBeenCalledWith(expect.objectContaining({ controller: protectionController }));
+                expect(protectionController.setMediaElement).toHaveBeenCalledWith(videoModel.getElement());
+                expect(protectionController.setProtectionData).toHaveBeenCalledWith(protectionData);
+                expect(streamController.getAutoPlay()).toBe(true);
+            });
+
+            it('starts the time sync, the event controller and the manifest updater', () => {
+                streamController.initialize(false);
+
+                expect(timeSyncController.initialize).toHaveBeenCalled();
+                expect(eventController.start).toHaveBeenCalled();
+                expect(manifestUpdater.initialize).toHaveBeenCalled();
+                expect(streamController.getAutoPlay()).toBe(false);
+            });
+
+            it('setProtectionData and getProtectionData go through the protection controller', () => {
+                streamController.initialize(false);
+                configure({ protectionController });
+                const protectionData = { 'com.microsoft.playready': {} };
+
+                streamController.setProtectionData(protectionData);
+
+                expect(protectionController.setProtectionData).toHaveBeenCalledWith(protectionData);
+                expect(streamController.getProtectionData()).toEqual({ 'com.widevine.alpha': {} });
+            });
+
+            it('getProtectionData returns null without a protection controller', () => {
+                streamController.initialize(false);
+
+                expect(streamController.getProtectionData()).toBeNull();
+            });
+        });
+
+        describe('after initialize', () => {
+            beforeEach(() => {
+                streamController.initialize(true);
+            });
+
+            describe('starting playback', () => {
+                it('creates a Stream per period and activates the first one once the MediaSource is open', async () => {
+                    const onSwitchStarted = onEvent(Events.PERIOD_SWITCH_STARTED);
+                    const onSwitchCompleted = onEvent(Events.PERIOD_SWITCH_COMPLETED);
+                    const onSeekTarget = onEvent(Events.SEEK_TARGET);
+
+                    await start();
+
+                    expect(streamStubs.map((stream) => stream.getId())).toEqual(['p0', 'p1']);
+                    expect(streamFor('p0').initialize).toHaveBeenCalled();
+                    expect(mediaSourceController.attachMediaSource).toHaveBeenCalledWith(videoModel);
+                    expect(mediaSourceController.setDuration).toHaveBeenCalledWith(30);
+                    expect(mediaSourceController.setSeekable).toHaveBeenCalledWith(0, 30);
+                    expect(streamFor('p0').activate).toHaveBeenCalledWith(mediaSource, new Map(), []);
+                    expect(playbackController.seek).toHaveBeenCalledWith(0, false, true);
+                    expect(onSeekTarget).toHaveBeenCalledWith(expect.objectContaining({ time: 0 }));
+                    expect(streamFor('p0').startScheduleControllers).toHaveBeenCalled();
+                    expect(onSwitchStarted).toHaveBeenCalledWith(expect.objectContaining({ fromStreamInfo: null }));
+                    expect(onSwitchCompleted).toHaveBeenCalledOnce();
+                    expect(streamController.getActiveStream()).toBe(streamFor('p0'));
+                    expect(streamController.getIsStreamSwitchInProgress()).toBe(false);
+                });
+
+                it('starts in the period that contains the start time provided by the application', async () => {
+                    streamController.loadWithManifest({}, 15);
+
+                    await start();
+
+                    expect(streamFor('p1').activate).toHaveBeenCalled();
+                    expect(playbackController.seek).toHaveBeenCalledWith(15, false, true);
+                });
+
+                it('activates the stream without a MediaSource when there is no video element', async () => {
+                    vi.spyOn(videoModel, 'getElement').mockReturnValue(null);
+
+                    eventBus.trigger(Events.TIME_SYNCHRONIZATION_COMPLETED);
+                    await flush();
+
+                    expect(mediaSourceController.createMediaSource).not.toHaveBeenCalled();
+                    expect(streamFor('p0').activate).toHaveBeenCalledWith(undefined, new Map(), []);
+                });
+
+                it('computes the live delay and applies the service description of a dynamic manifest', async () => {
+                    adapter.getIsDynamic.mockReturnValue(true);
+                    settings.update({ streaming: { applyProducerReferenceTime: true, applyServiceDescription: true } });
+
+                    await start();
+
+                    expect(adapter.getFragmentDurationForLiveDelayCalculation).toHaveBeenCalledWith(streamsInfo[1]);
+                    expect(playbackController.computeAndSetLiveDelay)
+                        .toHaveBeenCalledWith(2, streamsInfo[0].manifestInfo);
+                    expect(serviceDescriptionController.calculateProducerReferenceTimeOffsets)
+                        .toHaveBeenCalledWith(streamsInfo);
+                    expect(serviceDescriptionController.applyServiceDescription)
+                        .toHaveBeenCalledWith(streamsInfo[0].manifestInfo);
+                });
+
+                it('starts a dynamic stream at the provided posix time', async () => {
+                    adapter.getIsDynamic.mockReturnValue(true);
+                    streamController.loadWithManifest({}, 'posix:1012');
+
+                    await start();
+
+                    // calcPresentationTimeFromWallTime maps posix 1012 to presentation time 12
+                    expect(playbackController.seek).toHaveBeenCalledWith(12, false, true);
+                });
+
+                it('waits for an availability start time in the future', async () => {
+                    vi.useFakeTimers();
+                    dvrRange = { start: 10, end: 7 };
+                    const onAstInFuture = onEvent(Events.AST_IN_FUTURE);
+
+                    eventBus.trigger(Events.TIME_SYNCHRONIZATION_COMPLETED);
+                    await vi.advanceTimersByTimeAsync(0);
+
+                    // (10 - 7 + 2 s offset) * 1000
+                    expect(onAstInFuture).toHaveBeenCalledWith(expect.objectContaining({ delay: 5000 }));
+                    expect(mediaSourceController.createMediaSource).not.toHaveBeenCalled();
+
+                    dvrRange = { start: 10, end: 20 };
+                    await vi.advanceTimersByTimeAsync(5000);
+
+                    expect(mediaSourceController.createMediaSource).toHaveBeenCalled();
+                });
+
+                it('loads the steering data before the start when required', async () => {
+                    settings.update({ streaming: { applyContentSteering: true } });
+                    contentSteeringController.shouldQueryBeforeStart.mockReturnValue(true);
+
+                    await start();
+
+                    expect(contentSteeringController.loadSteeringData).toHaveBeenCalled();
+                    expect(baseURLController.update).toHaveBeenCalledWith(manifest);
+                });
+
+                it('starts anyway when loading the steering data fails', async () => {
+                    settings.update({ streaming: { applyContentSteering: true } });
+                    contentSteeringController.shouldQueryBeforeStart.mockReturnValue(true);
+                    contentSteeringController.loadSteeringData.mockRejectedValue(new Error('steering server down'));
+
+                    await start();
+
+                    expect(streamFor('p0').activate).toHaveBeenCalled();
+                });
+            });
+
+            describe('with an active stream', () => {
+                beforeEach(async () => {
+                    await start();
+                    playbackController.seek.mockClear();
+                });
+
+                describe('manifest update', () => {
+                    it('updates the existing streams and removes the ones that are no longer in the MPD', async () => {
+                        const onComposed = onEvent(Events.STREAMS_COMPOSED);
+                        streamsInfo = [streamsInfo[0], createStreamInfo('p2', 30, 10)];
+
+                        eventBus.trigger(Events.TIME_SYNCHRONIZATION_COMPLETED);
+                        await flush();
+
+                        expect(streamFor('p0').updateData).toHaveBeenCalledWith(streamsInfo[0]);
+                        expect(streamFor('p1').reset).toHaveBeenCalledWith(true);
+                        expect(streamController.getStreams().map((stream) => stream.getId())).toEqual(['p0', 'p2']);
+                        expect(dashMetrics.updateManifestUpdateInfo).toHaveBeenCalledWith(expect.objectContaining({
+                            currentTime: 0,
+                            presentationStartTime: 0
+                        }));
+                        expect(onComposed).toHaveBeenCalledOnce();
+                    });
+
+                    it('keeps the streams when the updated MPD has no periods', async () => {
+                        streamsInfo = [];
+
+                        eventBus.trigger(Events.TIME_SYNCHRONIZATION_COMPLETED);
+                        await flush();
+
+                        expect(streamController.getStreams()).toHaveLength(2);
+                    });
+
+                    it('updates duration and seekable range once a dynamic stream has become static', async () => {
+                        eventBus.trigger(MediaPlayerEvents.DYNAMIC_TO_STATIC);
+                        mediaSourceController.setDuration.mockClear();
+
+                        eventBus.trigger(Events.TIME_SYNCHRONIZATION_COMPLETED);
+                        await flush();
+
+                        expect(mediaSourceController.setDuration).toHaveBeenCalledWith(30);
+                        expect(dashMetrics.addDVRInfo).toHaveBeenCalled();
+                        expect(mediaSourceController.clearSeekableRange).toHaveBeenCalled();
+                    });
+
+                    it('keeps duration and seekable range when the final static manifest is ignored', async () => {
+                        settings.update({ streaming: { ignoreFinalStaticManifestOnDynamicToStaticTransition: true } });
+                        eventBus.trigger(MediaPlayerEvents.DYNAMIC_TO_STATIC);
+
+                        eventBus.trigger(Events.TIME_SYNCHRONIZATION_COMPLETED);
+                        await flush();
+
+                        expect(mediaSourceController.clearSeekableRange).not.toHaveBeenCalled();
+                    });
+                });
+
+                describe('seeking', () => {
+                    it('prepares the processors of the active stream for a seek inside the period', () => {
+                        eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { seekTime: 5 });
+
+                        streamFor('p0').getStreamProcessors().forEach((processor) => {
+                            expect(processor.prepareInnerPeriodPlaybackSeeking).toHaveBeenCalledWith(
+                                expect.objectContaining({ seekTime: 5 })
+                            );
+                        });
+                        expect(dashMetrics.createPlaylistMetrics).toHaveBeenCalledWith(0, PlayList.SEEK_START_REASON);
+                    });
+
+                    it('switches to the period of the seek target for a seek into another period', async () => {
+                        settings.update({ streaming: { buffer: { reuseExistingSourceBuffers: false } } });
+
+                        eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { seekTime: 15 });
+                        await flush();
+
+                        streamFor('p0').getStreamProcessors().forEach((processor) => {
+                            expect(processor.prepareOuterPeriodPlaybackSeeking).toHaveBeenCalled();
+                        });
+                        expect(streamFor('p0').deactivate).toHaveBeenCalledWith(false);
+                        expect(mediaSourceController.detachMediaSource).toHaveBeenCalledWith(videoModel);
+
+                        await openMediaSource();
+
+                        expect(streamFor('p1').activate).toHaveBeenCalled();
+                        expect(playbackController.seek).toHaveBeenCalledWith(15, false, true);
+                        expect(streamController.getActiveStream()).toBe(streamFor('p1'));
+                    });
+
+                    it('keeps the SourceBuffers for a seek into another period when they can be reused', async () => {
+                        eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { seekTime: 15 });
+                        await flush();
+
+                        expect(streamFor('p0').deactivate).toHaveBeenCalledWith(true);
+                        expect(mediaSourceController.detachMediaSource).not.toHaveBeenCalled();
+                        const [, sinks, representations] = streamFor('p1').activate.mock.calls[0];
+                        expect([...sinks.keys()]).toEqual(['video', 'audio']);
+                        expect(representations.map((rep) => rep.id)).toEqual(['p0-video-rep', 'p0-audio-rep']);
+                    });
+
+                    it('clamps a seek beyond the end of the content to the last period', async () => {
+                        const seekEvent = { seekTime: 100 };
+
+                        eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, seekEvent);
+                        await flush();
+
+                        expect(seekEvent.seekTime).toBe(30 - settings.get().streaming.seekDurationBackoff);
+                        expect(streamFor('p1').activate).toHaveBeenCalled();
+                    });
+                });
+
+                describe('end of a period', () => {
+                    it('signals the end of the stream when the last period is buffered', () => {
+                        eventBus.trigger(Events.STREAM_BUFFERING_COMPLETED, { streamInfo: streamsInfo[1] });
+
+                        expect(mediaSourceController.signalEndOfStream).toHaveBeenCalledWith(mediaSource);
+                    });
+
+                    it('preloads the next period once the active one is buffered', async () => {
+                        streamFor('p0').getHasFinishedBuffering.mockReturnValue(true);
+
+                        eventBus.trigger(Events.STREAM_BUFFERING_COMPLETED, { streamInfo: streamsInfo[0] });
+                        await flush();
+
+                        const [source, sinks] = streamFor('p1').startPreloading.mock.calls[0];
+                        expect(source).toBe(mediaSource);
+                        expect([...sinks.keys()]).toEqual(['video', 'audio']);
+                    });
+
+                    it('preloads a later period only once its predecessor is buffered', async () => {
+                        streamsInfo = [streamsInfo[0], createStreamInfo('p1', 10, 20), createStreamInfo('p2', 30, 10)];
+                        eventBus.trigger(Events.TIME_SYNCHRONIZATION_COMPLETED);
+                        await flush();
+                        streamFor('p0').getHasFinishedBuffering.mockReturnValue(true);
+
+                        eventBus.trigger(Events.STREAM_BUFFERING_COMPLETED, { streamInfo: streamsInfo[0] });
+                        await flush();
+
+                        expect(streamFor('p1').startPreloading).toHaveBeenCalled();
+                        expect(streamFor('p2').startPreloading).not.toHaveBeenCalled();
+                    });
+
+                    it('asks the active stream to check its buffering state while it is not finished', () => {
+                        eventBus.trigger(Events.STREAM_BUFFERING_COMPLETED, { streamInfo: streamsInfo[0] });
+
+                        expect(streamFor('p0').checkAndHandleCompletedBuffering).toHaveBeenCalled();
+                        expect(streamFor('p1').startPreloading).not.toHaveBeenCalled();
+                    });
+
+                    it('does not preload when the SourceBuffers can not be kept', () => {
+                        capabilities.supportsChangeType.mockReturnValue(false);
+                        streamFor('p0').getHasFinishedBuffering.mockReturnValue(true);
+
+                        eventBus.trigger(Events.STREAM_BUFFERING_COMPLETED, { streamInfo: streamsInfo[0] });
+
+                        expect(streamFor('p1').startPreloading).not.toHaveBeenCalled();
+                    });
+
+                    it('stops the preloading on a seek inside the active period', async () => {
+                        streamFor('p0').getHasFinishedBuffering.mockReturnValue(true);
+                        eventBus.trigger(Events.STREAM_BUFFERING_COMPLETED, { streamInfo: streamsInfo[0] });
+                        await flush();
+
+                        eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { seekTime: 5 });
+
+                        expect(streamFor('p1').deactivate).toHaveBeenCalledWith(true);
+                    });
+
+                    it('switches to the next period when playback of the active one has ended', async () => {
+                        eventBus.trigger(Events.PLAYBACK_ENDED, { isLast: false });
+                        await flush();
+
+                        expect(streamFor('p0').setIsEndedEventSignaled).toHaveBeenCalledWith(true);
+                        expect(streamFor('p1').activate).toHaveBeenCalled();
+                        expect(streamFor('p1').activate.mock.calls[0][2]).toHaveLength(2);
+                    });
+
+                    it('stops the content steering at the end of the last period', async () => {
+                        eventBus.trigger(Events.PLAYBACK_ENDED, { isLast: false });
+                        await flush();
+
+                        eventBus.trigger(Events.PLAYBACK_ENDED, { isLast: true });
+
+                        expect(streamFor('p1').setIsEndedEventSignaled).toHaveBeenLastCalledWith(false);
+                        expect(contentSteeringController.stopSteeringRequestTimer).toHaveBeenCalled();
+                        expect(dashMetrics.addPlayList).toHaveBeenCalled();
+                    });
+
+                    it('triggers PLAYBACK_ENDED when the playback reached the end of the period', async () => {
+                        vi.useFakeTimers();
+                        streamController.reset();
+                        configure();
+                        streamController.initialize(true);
+                        eventBus.trigger(Events.TIME_SYNCHRONIZATION_COMPLETED);
+                        await vi.advanceTimersByTimeAsync(0);
+                        mediaSource.listeners.sourceopen();
+                        await vi.advanceTimersByTimeAsync(0);
+                        const onEnded = onEvent(Events.PLAYBACK_ENDED);
+                        playbackController.getTimeToStreamEnd.mockReturnValue(0);
+
+                        await vi.advanceTimersByTimeAsync(200);
+
+                        expect(onEnded).toHaveBeenCalledWith(expect.objectContaining({ isLast: false }));
+                    });
+                });
+
+                describe('playback events', () => {
+                    it('starts playback once the initial buffer level is reached', () => {
+                        mediaPlayerModel.getInitialBufferLevel.mockReturnValue(4);
+                        playbackController.getBufferLevel.mockReturnValue(2);
+                        eventBus.trigger(MediaPlayerEvents.BUFFER_LEVEL_UPDATED, { mediaType: 'video', bufferLevel: 2 });
+                        expect(playbackController.play).not.toHaveBeenCalled();
+
+                        playbackController.getBufferLevel.mockReturnValue(5);
+                        eventBus.trigger(MediaPlayerEvents.BUFFER_LEVEL_UPDATED, { mediaType: 'video', bufferLevel: 5 });
+
+                        expect(playbackController.play).toHaveBeenCalledOnce();
+                        expect(playbackController.getBufferLevel).toHaveBeenCalledWith(['text']);
+                        expect(dashMetrics.addBufferLevel).toHaveBeenCalledWith('video', expect.any(Date), 5000);
+                        expect(streamController.getInitialPlayback()).toBe(false);
+                    });
+
+                    it('starts a live stream when the initial buffer level exceeds the live delay', () => {
+                        adapter.getIsDynamic.mockReturnValue(true);
+                        mediaPlayerModel.getInitialBufferLevel.mockReturnValue(20);
+
+                        eventBus.trigger(MediaPlayerEvents.BUFFER_LEVEL_UPDATED, {});
+
+                        expect(playbackController.play).toHaveBeenCalledOnce();
+                    });
+
+                    it('records a resume after pause and loads the steering data after the initial start', () => {
+                        settings.update({ streaming: { applyContentSteering: true } });
+                        eventBus.trigger(MediaPlayerEvents.PLAYBACK_STARTED);
+                        expect(contentSteeringController.loadSteeringData).toHaveBeenCalledOnce();
+
+                        eventBus.trigger(MediaPlayerEvents.PLAYBACK_PAUSED, { ended: false });
+                        eventBus.trigger(MediaPlayerEvents.PLAYBACK_STARTED);
+
+                        expect(dashMetrics.addPlayList).toHaveBeenCalled();
+                        expect(dashMetrics.createPlaylistMetrics)
+                            .toHaveBeenCalledWith(0, PlayList.RESUME_FROM_PAUSE_START_REASON);
+                        expect(contentSteeringController.loadSteeringData).toHaveBeenCalledOnce();
+                    });
+
+                    it('does not record a resume when playback was paused before it started for the first time', () => {
+                        eventBus.trigger(MediaPlayerEvents.PLAYBACK_PAUSED, { ended: false });
+
+                        eventBus.trigger(MediaPlayerEvents.PLAYBACK_STARTED);
+
+                        expect(dashMetrics.createPlaylistMetrics)
+                            .not.toHaveBeenCalledWith(expect.anything(), PlayList.RESUME_FROM_PAUSE_START_REASON);
+                    });
+
+                    it('adds the dropped frames on a time update', () => {
+                        eventBus.trigger(MediaPlayerEvents.PLAYBACK_TIME_UPDATED);
+
+                        expect(dashMetrics.addDroppedFrames).toHaveBeenCalledWith({ droppedVideoFrames: 3 });
+                    });
+
+                    it('recomputes the live delay when a live delay setting changes', () => {
+                        adapter.getIsDynamic.mockReturnValue(true);
+
+                        eventBus.trigger(Events.SETTING_UPDATED_LIVE_DELAY);
+
+                        expect(playbackController.computeAndSetLiveDelay)
+                            .toHaveBeenCalledWith(2, streamsInfo[0].manifestInfo);
+                    });
+
+                    it('passes a quality change to its stream', () => {
+                        const e = { streamInfo: streamsInfo[0], mediaType: 'video' };
+
+                        eventBus.trigger(MediaPlayerEvents.QUALITY_CHANGE_REQUESTED, e);
+
+                        expect(streamFor('p0').prepareQualityChange)
+                            .toHaveBeenCalledWith(expect.objectContaining({ mediaType: 'video' }));
+                    });
+
+                    it('sets the duration from a manifest validity change', () => {
+                        eventBus.trigger(MediaPlayerEvents.MANIFEST_VALIDITY_CHANGED, { newDuration: 45 });
+
+                        expect(mediaSourceController.setDuration).toHaveBeenLastCalledWith(45);
+                    });
+
+                    it('sets the seekable range from the DVR info of the main media type', () => {
+                        mediaSourceController.setSeekable.mockClear();
+
+                        eventBus.trigger(MediaPlayerEvents.METRIC_ADDED, {
+                            metric: MetricsConstants.DVR_INFO,
+                            mediaType: 'audio',
+                            value: { range: { start: 3, end: 33 } }
+                        });
+
+                        expect(mediaSourceController.setSeekable).toHaveBeenCalledWith(3, 33);
+                    });
+
+                    it('reinitializes the base URLs after a steering manifest update', () => {
+                        eventBus.trigger(MediaPlayerEvents.CONTENT_STEERING_REQUEST_COMPLETED);
+
+                        expect(baseURLController.initialize).toHaveBeenCalledWith(manifest);
+                    });
+                });
+
+                describe('track change', () => {
+                    function changeTrack(overrides = {}) {
+                        const e = {
+                            newMediaInfo: { streamInfo: { id: 'p0' }, codec: 'audio/mp4;codecs="ec-3"' },
+                            oldMediaInfo: { codec: 'audio/mp4;codecs="mp4a.40.2"' },
+                            ...overrides
+                        };
+                        eventBus.trigger(Events.CURRENT_TRACK_CHANGED, e);
+                        return e;
+                    }
+
+                    it('passes a track change in the active stream to the stream', () => {
+                        changeTrack();
+
+                        expect(streamFor('p0').prepareTrackChange).toHaveBeenCalled();
+                    });
+
+                    it('ignores a track change in another stream', () => {
+                        changeTrack({ newMediaInfo: { streamInfo: { id: 'p1' } } });
+
+                        expect(streamFor('p0').prepareTrackChange).not.toHaveBeenCalled();
+                    });
+
+                    it('recreates the MediaSource for a codec change when resetSourceBuffersForTrackSwitch is enabled', () => {
+                        settings.update({ streaming: { buffer: { resetSourceBuffersForTrackSwitch: true } } });
+                        time = 7;
+
+                        changeTrack();
+
+                        expect(streamFor('p0').deactivate).toHaveBeenCalledWith(false);
+                        expect(mediaSourceController.detachMediaSource).toHaveBeenCalledWith(videoModel);
+                        expect(streamFor('p0').prepareTrackChange).not.toHaveBeenCalled();
+                    });
+                });
+
+                describe('key status changes', () => {
+                    function changeKeyStatuses() {
+                        eventBus.trigger(Events.INTERNAL_KEY_STATUSES_CHANGED, { status: 'changed' });
+                    }
+
+                    beforeEach(() => {
+                        configure({ protectionController });
+                    });
+
+                    it('switches to a track with usable keys and seeks slightly ahead once a segment is loaded', () => {
+                        const videoProcessor = streamFor('p0').getStreamProcessors()[0];
+                        const usable = { id: 'usable', type: 'video' };
+                        videoProcessor.getAllMediaInfos.mockReturnValue([videoProcessor.getMediaInfo(), usable]);
+                        capabilities.areKeyIdsUsable.mockImplementation((mediaInfo) => mediaInfo.type !== 'video' || mediaInfo === usable);
+
+                        changeKeyStatuses();
+
+                        expect(protectionController.updateKeyStatusesMap).toHaveBeenCalled();
+                        expect(mediaController.setTrack).toHaveBeenCalledWith(usable, { replaceBuffer: true });
+                        expect(playbackController.seek).not.toHaveBeenCalled();
+
+                        eventBus.trigger(MediaPlayerEvents.FRAGMENT_LOADING_COMPLETED);
+
+                        expect(playbackController.seek).toHaveBeenCalledWith(0.01, false, false);
+                    });
+
+                    it('seeks slightly ahead when playback does not progress after the switch', async () => {
+                        time = 20;
+                        playbackController.isProgressing.mockResolvedValue(false);
+                        capabilities.areKeyIdsUsable.mockReturnValue(false);
+
+                        changeKeyStatuses();
+                        await flush();
+
+                        expect(playbackController.seek).toHaveBeenCalledWith(20.01, false, false);
+                    });
+
+                    it('reports an error when no track has usable keys', () => {
+                        capabilities.areKeyIdsUsable.mockReturnValue(false);
+
+                        changeKeyStatuses();
+
+                        expect(errHandler.errorCode).toBe(Errors.NO_SUPPORTED_KEY_IDS);
+                    });
+
+                    it('reports a protection error for expired keys', () => {
+                        capabilities.areKeyIdsExpired.mockReturnValue(true);
+
+                        changeKeyStatuses();
+
+                        expect(streamFor('p0').triggerProtectionError).toHaveBeenCalledWith({
+                            error: expect.objectContaining({
+                                code: ProtectionErrors.KEY_STATUS_CHANGED_EXPIRED_ERROR_CODE
+                            })
+                        });
+                    });
+                });
+
+                it('recreates the MediaSource and continues at the current time for a recoverable MEDIA_ERR_DECODE', async () => {
+                    time = 6;
+
+                    eventBus.trigger(MediaPlayerEvents.PLAYBACK_ERROR, { error: { code: 3 } });
+
+                    expect(errHandler.errorCode).toBeUndefined();
+                    expect(streamFor('p0').deactivate).toHaveBeenCalledWith(false);
+                    expect(mediaSourceController.detachMediaSource).toHaveBeenCalledWith(videoModel);
+
+                    await openMediaSource();
+
+                    expect(playbackController.seek).toHaveBeenCalledWith(6, false, true);
+                });
+
+                it('adds the message and the extended code to a playback error', () => {
+                    eventBus.trigger(MediaPlayerEvents.PLAYBACK_ERROR, {
+                        error: { code: 4, message: 'unsupported', msExtendedCode: -1072875851 }
+                    });
+
+                    expect(errHandler.errorValue).toBe('MEDIA_ERR_SRC_NOT_SUPPORTED (unsupported) (0xC00D36B5)');
+                    expect(streamController.getHasMediaOrInitialisationError()).toBe(false);
+                });
+
+                it('switchToVideoElement attaches a MediaSource and hands it to the active stream', async () => {
+                    streamController.switchToVideoElement(4);
+                    await openMediaSource();
+
+                    expect(playbackController.seek).toHaveBeenCalledWith(4, true, true);
+                    expect(streamFor('p0').setMediaSource).toHaveBeenCalledWith(mediaSource);
+                    expect(streamFor('p0').initializeForTextWithMediaSource).toHaveBeenCalledWith(mediaSource);
+                });
+
+                it('returns the time relative to the start of a period', () => {
+                    expect(streamController.getTimeRelativeToStreamId(14, 'p1')).toBe(4);
+                    expect(streamController.getTimeRelativeToStreamId(14, 'unknown')).toBeNull();
+                });
+
+                it('reset detaches the MediaSource and resets the streams', () => {
+                    const onTeardown = onEvent(Events.STREAM_TEARDOWN_COMPLETE);
+
+                    streamController.reset();
+                    configure();
+
+                    expect(mediaSourceController.detachMediaSource).toHaveBeenCalledWith(videoModel);
+                    expect(streamFor('p0').reset).toHaveBeenCalledWith(false);
+                    expect(dashMetrics.addPlayList).toHaveBeenCalled();
+                    expect(onTeardown).toHaveBeenCalledOnce();
+                    expect(streamController.getStreams()).toEqual([]);
+                });
+            });
+
+            describe('MANIFEST_UPDATED', () => {
+                it('updates the periods, filters unsupported features and starts the time sync', async () => {
+                    const updated = { url: 'https://cdn.example.com/manifest.mpd' };
+
+                    eventBus.trigger(Events.MANIFEST_UPDATED, { manifest: updated });
+                    await flush();
+
+                    expect(adapter.updatePeriods).toHaveBeenCalledWith(updated);
+                    expect(capabilitiesFilter.filterUnsupportedFeatures).toHaveBeenCalledWith(updated);
+                    expect(baseURLController.initialize).toHaveBeenCalledWith(updated);
+                    expect(timeSyncController.attemptSync).toHaveBeenCalledWith([{ scheme: 'manifest' }], false);
+                    expect(extUrlQueryInfoController.createFinalQueryStrings).toHaveBeenCalledWith(updated);
+                });
+
+                it('adds the custom UTC timing sources for a dynamic manifest', async () => {
+                    adapter.getIsDynamic.mockReturnValue(true);
+
+                    eventBus.trigger(Events.MANIFEST_UPDATED, { manifest: {} });
+                    await flush();
+
+                    expect(timeSyncController.attemptSync).toHaveBeenCalledWith(
+                        [{ scheme: 'manifest' }, { scheme: 'custom' }], true
+                    );
+                });
+
+                it('reports a conformance violation for a dynamic manifest without UTCTiming', async () => {
+                    adapter.getIsDynamic.mockReturnValue(true);
+                    adapter.getUTCTimingSources.mockReturnValue([]);
+                    const onViolation = onEvent(MediaPlayerEvents.CONFORMANCE_VIOLATION);
+
+                    eventBus.trigger(Events.MANIFEST_UPDATED, { manifest: {} });
+                    await flush();
+
+                    expect(onViolation).toHaveBeenCalledWith(expect.objectContaining({
+                        event: ConformanceViolationConstants.EVENTS.NO_UTC_TIMING_ELEMENT
+                    }));
+                });
+            });
         });
     });
 });
