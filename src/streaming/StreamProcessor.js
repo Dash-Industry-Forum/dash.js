@@ -37,7 +37,6 @@ import NotFragmentedTextBufferController from './text/NotFragmentedTextBufferCon
 import ScheduleController from './controllers/ScheduleController.js';
 import RepresentationController from '../dash/controllers/RepresentationController.js';
 import FactoryMaker from '../core/FactoryMaker.js';
-import {checkInteger} from './utils/SupervisorTools.js';
 import EventBus from '../core/EventBus.js';
 import Events from '../core/events/Events.js';
 import MediaPlayerEvents from './MediaPlayerEvents.js';
@@ -1380,23 +1379,19 @@ function StreamProcessor(config) {
     }
 
     /**
-     * Get a specific voRepresentation. If quality parameter is defined, this function will return the voRepresentation
-     * for this quality.<br>
-     * Otherwise, this function will return the current voRepresentation used by the representationController.
-     * @param {number} id - id of the voRepresentation.
+     * Get a specific voRepresentation. If an id is given, this function returns the voRepresentation with this id.<br>
+     * Otherwise, this function returns the current voRepresentation used by the representationController.
+     * @param {string} [id] - id of the voRepresentation. Representation ids are strings, not indices.
      * @return {object} voRepresentation
      */
-    function getRepresentation(id = NaN) {
-        let voRepresentation;
-
-        if (!isNaN(id)) {
-            checkInteger(id);
-            voRepresentation = representationController ? representationController.getRepresentationById(id) : null;
-        } else {
-            voRepresentation = representationController ? representationController.getCurrentRepresentation() : null;
+    function getRepresentation(id) {
+        if (!representationController) {
+            return null;
         }
 
-        return voRepresentation
+        return id !== undefined && id !== null
+            ? representationController.getRepresentationById(id)
+            : representationController.getCurrentRepresentation();
     }
 
     function isBufferingCompleted() {

@@ -60,6 +60,10 @@ describe('StreamProcessor', () => {
         it('selectMediaInfo resolves when the representation controller is not initialized', async () => {
             await expect(streamProcessor.selectMediaInfo({})).resolves.toBeUndefined();
         });
+
+        it('getRepresentation returns null when the representation controller is not initialized', () => {
+            expect(streamProcessor.getRepresentation('video=400000')).toBeNull();
+        });
     });
 
     describe('SegmentBase segment lists', () => {
@@ -1186,6 +1190,20 @@ describe('StreamProcessor', () => {
                 });
 
                 expect(representations[1].timescale).toBe(90000);
+            });
+
+            it('applies the timescale of an init segment to the representation with its non-numeric id', () => {
+                representations[0].id = 'video=1000';
+                representations[1].id = 'video=4000';
+                settings.update({ streaming: { enableManifestTimescaleMismatchFix: true } });
+                boxParser.getMediaTimescaleFromMoov.mockReturnValue(90000);
+
+                trigger(Events.INIT_FRAGMENT_LOADED, {
+                    chunk: { bytes: new ArrayBuffer(8), representation: { id: 'video=4000' } }
+                });
+
+                expect(representations[1].timescale).toBe(90000);
+                expect(representations[0].timescale).toBe(1);
             });
         });
 
