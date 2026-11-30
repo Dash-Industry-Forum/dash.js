@@ -28,6 +28,9 @@ class TextControllerMock {
     createTracks() {
     }
 
+    addMediaInfosToBuffer() {
+    }
+
     deactivateStream() {
 
     }
