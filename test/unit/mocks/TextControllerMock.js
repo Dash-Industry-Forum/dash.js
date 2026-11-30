@@ -25,6 +25,9 @@ class TextControllerMock {
     addEmbeddedTrack() {
     }
 
+    createTracks() {
+    }
+
     deactivateStream() {
 
     }

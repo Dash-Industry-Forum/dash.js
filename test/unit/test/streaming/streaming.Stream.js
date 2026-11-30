@@ -1,3 +1,4 @@
+import { describe, it, beforeEach, afterEach, expect, vi } from 'vite-plus/test';
 import Stream from '../../../../src/streaming/Stream.js';
 import Events from '../../../../src/core/events/Events.js';
 import ProtectionEvents from '../../../../src/streaming/protection/ProtectionEvents.js';
@@ -17,195 +18,213 @@ import MediaControllerMock from '../../mocks/MediaControllerMock.js';
 import DashMetricsMock from '../../mocks/DashMetricsMock.js';
 import TextControllerMock from '../../mocks/TextControllerMock.js';
 import VideoModelMock from '../../mocks/VideoModelMock.js';
-import ProtectionControllerMock from '../../mocks/ProtectionControllerMock.js';
 import ObjectsHelper from '../../helpers/ObjectsHelper.js';
+import MediaSourceMock from '../../mocks/MediaSourceMock.js';
+import VoHelper from '../../helpers/VOHelper.js';
 
-import {expect} from 'chai';
+Events.extend(ProtectionEvents);
 
-const context = {};
-const eventBus = EventBus(context).getInstance();
-let stream;
+describe('Stream', () => {
+    let context;
+    let eventBus;
+    let errHandlerMock;
+    let stream;
 
-describe('Stream', function () {
-    let settings = Settings(context).getInstance();
-    const objectsHelper = new ObjectsHelper();
-
-    const adapterMock = new AdapterMock();
-    const manifestModelMock = new ManifestModelMock();
-    const errHandlerMock = new ErrorHandlerMock();
-    const abrControllerMock = new AbrControllerMock();
-    const manifestUpdaterMock = new ManifestUpdaterMock();
-    const playbackControllerMock = new PlaybackControllerMock();
-    const capabilitiesMock = new CapabilitiesMock();
-    const mediaControllerMock = new MediaControllerMock();
-    const dashMetricsMock = new DashMetricsMock();
-    const textControllerMock = new TextControllerMock();
-    const videoModelMock = new VideoModelMock();
-    const protectionControllerMock = new ProtectionControllerMock();
-    const timelineConverter = objectsHelper.getDummyTimelineConverter();
-    const streamInfo = {
-        id: 'id',
-        index: 'index',
-        manifestInfo: {
-            isDynamic: false
-        }
-    };
-    Events.extend(ProtectionEvents);
-
-    describe('Well initialized', function () {
-        beforeEach(function () {
-            stream = Stream(context).create({
-                streamInfo: streamInfo,
-                errHandler: errHandlerMock,
-                manifestModel: manifestModelMock,
-                adapter: adapterMock,
-                abrController: abrControllerMock,
-                manifestUpdater: manifestUpdaterMock,
-                playbackController: playbackControllerMock,
-                capabilities: capabilitiesMock,
-                mediaController: mediaControllerMock,
-                timelineConverter: timelineConverter,
-                dashMetrics: dashMetricsMock,
-                textController: textControllerMock,
-                protectionController: protectionControllerMock,
-                videoModel: videoModelMock,
-                settings: settings
-            });
+    function createUnderTest(overrides = {}) {
+        return Stream(context).create({
+            streamInfo: {
+                id: 'id',
+                index: 'index',
+                manifestInfo: {
+                    isDynamic: false
+                }
+            },
+            errHandler: errHandlerMock,
+            manifestModel: new ManifestModelMock(),
+            adapter: new AdapterMock(),
+            abrController: new AbrControllerMock(),
+            manifestUpdater: new ManifestUpdaterMock(),
+            playbackController: new PlaybackControllerMock(),
+            capabilities: new CapabilitiesMock(),
+            mediaController: new MediaControllerMock(),
+            timelineConverter: new ObjectsHelper().getDummyTimelineConverter(),
+            dashMetrics: new DashMetricsMock(),
+            textController: new TextControllerMock(),
+            protectionController: {
+                clearMediaInfoArray: vi.fn(),
+                initializeForMedia: vi.fn(),
+                handleKeySystemFromManifest: vi.fn()
+            },
+            videoModel: new VideoModelMock(),
+            settings: Settings(context).getInstance(),
+            ...overrides
         });
+    }
 
-        afterEach(function () {
-            stream.reset();
+    beforeEach(() => {
+        context = {};
+        eventBus = EventBus(context).getInstance();
+        errHandlerMock = new ErrorHandlerMock();
+        stream = createUnderTest();
+    });
+
+    afterEach(() => {
+        stream.reset();
+        vi.useRealTimers();
+    });
+
+    describe('getIsActive', () => {
+        it('returns false when the stream has not been activated', () => {
+            expect(stream.getIsActive()).toBe(false);
         });
+    });
 
-        it('should return false when isActive is called', () => {
-            const isActive = stream.getIsActive();
-
-            expect(isActive).to.be.false; // jshint ignore:line
+    describe('getStreamProcessors', () => {
+        it('returns an empty array when no stream processor has been created', () => {
+            expect(stream.getStreamProcessors()).toEqual([]);
         });
+    });
 
-        it('should return an empty array when getStreamProcessors is called but streamProcessors attribute is an empty array', () => {
-            const processors = stream.getStreamProcessors();
-
-            expect(processors).to.be.instanceOf(Array); // jshint ignore:line
-            expect(processors).to.be.empty; // jshint ignore:line
-        });
-
-        it('should trigger MANIFEST_ERROR_ID_NOSTREAMS_CODE error when setMediaSource is called but streamProcessors array is empty', async () => {
+    describe('setMediaSource', () => {
+        it('reports MANIFEST_ERROR_ID_NOSTREAMS_CODE when there is no stream processor', async () => {
             await stream.setMediaSource();
-            expect(errHandlerMock.errorCode).to.be.equal(Errors.MANIFEST_ERROR_ID_NOSTREAMS_CODE); // jshint ignore:line
-        });
 
-        it('should return an null when getId is called but streamInfo attribute is null or undefined', () => {
+            expect(errHandlerMock.errorCode).toBe(Errors.MANIFEST_ERROR_ID_NOSTREAMS_CODE);
+        });
+    });
+
+    describe('after reset', () => {
+        beforeEach(() => {
             stream.reset();
-            const id = stream.getId();
-            expect(id).to.be.null; // jshint ignore:line
         });
 
-        it('should return an NaN when getStartTime is called but streamInfo attribute is null or undefined', () => {
-            stream.reset();
-            const startTime = stream.getStartTime();
-            expect(startTime).to.be.NaN; // jshint ignore:line
+        it('getId returns null', () => {
+            expect(stream.getId()).toBeNull();
         });
 
-        it('should return an NaN when getDuration is called but streamInfo attribute is null or undefined', () => {
-            stream.reset();
-            const duration = stream.getDuration();
-            expect(duration).to.be.NaN; // jshint ignore:line
+        it('getStartTime returns NaN', () => {
+            expect(stream.getStartTime()).toBeNaN();
         });
 
-        it('No Licenser server url defined behavior', function () {
+        it('getDuration returns NaN', () => {
+            expect(stream.getDuration()).toBeNaN();
+        });
+    });
+
+    describe('protection errors', () => {
+        [
+            {
+                event: 'LICENSE_REQUEST_COMPLETE',
+                code: ProtectionErrors.MEDIA_KEY_MESSAGE_NO_LICENSE_SERVER_URL_ERROR_CODE,
+                message: ProtectionErrors.MEDIA_KEY_MESSAGE_NO_LICENSE_SERVER_URL_ERROR_MESSAGE
+            },
+            {
+                event: 'LICENSE_REQUEST_COMPLETE',
+                code: ProtectionErrors.MEDIA_KEY_MESSAGE_LICENSER_ERROR_CODE,
+                message: ProtectionErrors.MEDIA_KEY_MESSAGE_LICENSER_ERROR_MESSAGE
+            },
+            {
+                event: 'KEY_SYSTEM_SELECTED',
+                code: ProtectionErrors.KEY_SYSTEM_ACCESS_DENIED_ERROR_CODE,
+                message: ProtectionErrors.KEY_SYSTEM_ACCESS_DENIED_ERROR_MESSAGE
+            },
+            {
+                event: 'KEY_SESSION_CREATED',
+                code: ProtectionErrors.KEY_SESSION_CREATED_ERROR_CODE,
+                message: ProtectionErrors.KEY_SESSION_CREATED_ERROR_MESSAGE
+            }
+        ].forEach(({ event, code, message }) => {
+            it(`reports error ${code} from ${event} to the error handler`, () => {
+                stream.initialize();
+
+                eventBus.trigger(Events[event], { data: null, error: new DashJSError(code, message) });
+
+                expect(errHandlerMock.errorCode).toBe(code);
+                expect(errHandlerMock.errorValue).toBe(message);
+            });
+        });
+    });
+
+    describe('startPreloading', () => {
+        let adapter;
+        let mediaController;
+        let textController;
+        let abrController;
+
+        beforeEach(() => {
+            adapter = new AdapterMock();
+            abrController = new AbrControllerMock();
+            mediaController = new MediaControllerMock();
+            textController = new TextControllerMock();
+            stream = createUnderTest({ adapter, mediaController, textController, abrController });
             stream.initialize();
+        });
 
-            eventBus.trigger(Events.LICENSE_REQUEST_COMPLETE, {
-                data: null,
-                error: new DashJSError(
-                    ProtectionErrors.MEDIA_KEY_MESSAGE_NO_LICENSE_SERVER_URL_ERROR_CODE,
-                    ProtectionErrors.MEDIA_KEY_MESSAGE_NO_LICENSE_SERVER_URL_ERROR_MESSAGE
-                )
+        it('marks the stream as preloaded when the media initialization completes', async () => {
+            vi.spyOn(adapter, 'getAllMediaInfoForType').mockReturnValue([]);
+            expect(stream.getPreloaded()).toBe(false);
+
+            await stream.startPreloading();
+
+            expect(stream.getPreloaded()).toBe(true);
+        });
+
+        it('creates a stream processor and a SourceBuffer per media type when preloading into a MediaSource', async () => {
+            const voHelper = new VoHelper();
+            const representations = {
+                video: voHelper.createRepresentation('video', 0),
+                audio: voHelper.createRepresentation('audio', 1)
+            };
+            const getMediaInfo = (type) => representations[type] ? representations[type].mediaInfo : undefined;
+            vi.spyOn(adapter, 'getAllMediaInfoForType').mockImplementation((info, type) => {
+                return representations[type] ? [getMediaInfo(type)] : [];
+            });
+            vi.spyOn(adapter, 'getVoRepresentations').mockImplementation((mediaInfo) => [representations[mediaInfo.type]]);
+            vi.spyOn(mediaController, 'getCurrentTrackFor').mockImplementation(getMediaInfo);
+            Object.assign(abrController, {
+                getOptimalRepresentationForBitrate: (mediaInfo) => representations[mediaInfo.type],
+                getPossibleVoRepresentations: (mediaInfo) => [representations[mediaInfo.type]]
+            });
+            const createTracks = vi.spyOn(textController, 'createTracks');
+            const mediaSource = new MediaSourceMock();
+            // Preloading starts the schedule timers; keep them from loading segments over the network.
+            // afterEach resets the stream, which stops the timers, before the real timers are back.
+            vi.useFakeTimers();
+
+            await stream.startPreloading(mediaSource);
+
+            expect(stream.getPreloaded()).toBe(true);
+            expect(stream.getStreamProcessors().map((streamProcessor) => streamProcessor.getType()))
+                .toEqual(['video', 'audio']);
+            expect(mediaSource.buffers).toHaveLength(2);
+            expect(stream.getHasVideoTrack()).toBe(true);
+            expect(stream.getHasAudioTrack()).toBe(true);
+            expect(createTracks).toHaveBeenCalledWith(expect.objectContaining({ id: 'id' }));
+        });
+
+        it('rejects when the stream is already preloaded', async () => {
+            vi.spyOn(adapter, 'getAllMediaInfoForType').mockReturnValue([]);
+            await stream.startPreloading();
+
+            await expect(stream.startPreloading()).rejects.toBeUndefined();
+        });
+
+        it('resets the preloaded flag when the media initialization fails', async () => {
+            vi.spyOn(adapter, 'getAllMediaInfoForType').mockImplementation(() => {
+                throw new Error('no media');
             });
 
-            expect(errHandlerMock.errorCode)
-                .to.be.equal(ProtectionErrors.MEDIA_KEY_MESSAGE_NO_LICENSE_SERVER_URL_ERROR_CODE);
-            expect(errHandlerMock.errorValue).to.be.equal(
-                ProtectionErrors.MEDIA_KEY_MESSAGE_NO_LICENSE_SERVER_URL_ERROR_MESSAGE
-            );
-        });
+            await expect(stream.startPreloading()).rejects.toBeUndefined();
 
-        it('Licenser request error behavior', function () {
+            expect(stream.getPreloaded()).toBe(false);
+        });
+    });
+
+    describe('getThumbnailController', () => {
+        it('returns undefined before the media has been initialized', () => {
             stream.initialize();
 
-            eventBus.trigger(Events.LICENSE_REQUEST_COMPLETE, {
-                data: null,
-                error: new DashJSError(
-                    ProtectionErrors.MEDIA_KEY_MESSAGE_LICENSER_ERROR_CODE,
-                    ProtectionErrors.MEDIA_KEY_MESSAGE_LICENSER_ERROR_MESSAGE
-                )
-            });
-
-            expect(errHandlerMock.errorCode)
-                .to.be.equal(ProtectionErrors.MEDIA_KEY_MESSAGE_LICENSER_ERROR_CODE);
-            expect(errHandlerMock.errorValue)
-                .to.be.equal(ProtectionErrors.MEDIA_KEY_MESSAGE_LICENSER_ERROR_MESSAGE);
-        });
-
-        it('CDM Access denied behavior', function () {
-            stream.initialize();
-
-            eventBus.trigger(Events.KEY_SYSTEM_SELECTED, {
-                data: null,
-                error: new DashJSError(
-                    ProtectionErrors.KEY_SYSTEM_ACCESS_DENIED_ERROR_CODE,
-                    ProtectionErrors.KEY_SYSTEM_ACCESS_DENIED_ERROR_MESSAGE
-                )
-            });
-
-            expect(errHandlerMock.errorCode)
-                .to.be.equal(ProtectionErrors.KEY_SYSTEM_ACCESS_DENIED_ERROR_CODE);
-            expect(errHandlerMock.errorValue)
-                .to.be.equal(ProtectionErrors.KEY_SYSTEM_ACCESS_DENIED_ERROR_MESSAGE);
-        });
-
-        it('Unable to create key session behavior', function () {
-            stream.initialize();
-
-            eventBus.trigger(Events.KEY_SESSION_CREATED, {
-                data: null,
-                error: new DashJSError(
-                    ProtectionErrors.KEY_SESSION_CREATED_ERROR_CODE,
-                    ProtectionErrors.KEY_SESSION_CREATED_ERROR_MESSAGE
-                )
-            });
-
-            expect(errHandlerMock.errorCode)
-                .to.be.equal(ProtectionErrors.KEY_SESSION_CREATED_ERROR_CODE);
-            expect(errHandlerMock.errorValue)
-                .to.be.equal(ProtectionErrors.KEY_SESSION_CREATED_ERROR_MESSAGE);
-        });
-
-        it('should return preloaded to true after a call to preload without parameters', (done) => {
-            stream.initialize();
-
-            let isPreloaded = stream.getPreloaded();
-
-            expect(isPreloaded).to.be.false; // jshint ignore:line
-
-            stream.startPreloading()
-                .then(() => {
-                    isPreloaded = stream.getPreloaded();
-                    expect(isPreloaded).to.be.true; // jshint ignore:line
-                    done();
-                })
-                .catch((e) => {
-                    done(e);
-                });
-        });
-
-        it('should return undefined when getThumbnailController is called without a call to initializeMediaForType', () => {
-            stream.initialize();
-
-            const thumbnailController = stream.getThumbnailController();
-
-            expect(thumbnailController).to.be.undefined; // jshint ignore:line
+            expect(stream.getThumbnailController()).toBeUndefined();
         });
     });
 });

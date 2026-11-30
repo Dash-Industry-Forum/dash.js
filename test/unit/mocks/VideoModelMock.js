@@ -1,3 +1,12 @@
+import Constants from '../../../src/streaming/constants/Constants.js';
+
+const READY_STATES_TO_EVENT_NAMES = {
+    [Constants.VIDEO_ELEMENT_READY_STATES.HAVE_METADATA]: 'loadedmetadata',
+    [Constants.VIDEO_ELEMENT_READY_STATES.HAVE_CURRENT_DATA]: 'loadeddata',
+    [Constants.VIDEO_ELEMENT_READY_STATES.HAVE_FUTURE_DATA]: 'canplay',
+    [Constants.VIDEO_ELEMENT_READY_STATES.HAVE_ENOUGH_DATA]: 'canplaythrough'
+};
+
 class VideoModelMock {
     constructor() {
         this.isplaying = false;
@@ -145,6 +154,23 @@ class VideoModelMock {
 
     getReadyState() {
         return this.state;
+    }
+
+    // Same contract as VideoModel.waitForReadyState: call back now when the ready state is reached,
+    // otherwise once the matching media event is fired through fireEvent
+    waitForReadyState(targetReadyState, callback) {
+        const { HAVE_NOTHING } = Constants.VIDEO_ELEMENT_READY_STATES;
+        if (targetReadyState === HAVE_NOTHING || this.getReadyState() >= targetReadyState) {
+            callback();
+            return null;
+        }
+        const event = READY_STATES_TO_EVENT_NAMES[targetReadyState];
+        const listener = () => {
+            this.removeEventListener(event, listener);
+            callback();
+        };
+        this.addEventListener(event, listener);
+        return listener;
     }
 
     getTextTracks() {
