@@ -107,7 +107,7 @@
     import { createBeaconTracker } from './svta-beaconing/BeaconTracker.js';
     import { showBeacon, showSlotStart, showSlotEnd, log, showMpdEvents } from './svta-beaconing/sample-ui.js';
 
-    const mpd = 'svta-beaconing/svta-beaconing.mpd';
+    const mpd = 'svta-beaconing/svta-beaconing-remoteFields.mpd';
 
     window.initSample = async function () {
         const video = document.querySelector('video');
@@ -142,8 +142,12 @@
         description: 'This sample shows how an application listens to SVTA 2053-1 ad creative signaling events ' +
             '(urn:svta:advertising-wg:ad-creative-signaling) dispatched by dash.js and sends the tracking beacons ' +
             'itself. The stream plays main content, a 20 s mid-roll ad at 12 s and main content again. The mid-roll ' +
-            'period carries one Event with the tracking URLs inline. Beacons go to httpbin.org; check them in the ' +
-            'network tab. Pause, resume, mute and unmute during the ad to trigger the corresponding beacons.',
+            'slot carries its tracking events in a separate resource: the Event declares features.remoteFields and ' +
+            '$remote.tracking, the client fetches that trackingEvent carriage envelope when the slot becomes active ' +
+            'and uses its payload. Beacons go to httpbin.org; check them in the network tab. Pause, resume, mute and ' +
+            'unmute during the ad to trigger the corresponding beacons. The $remote.tracking URI is relative to the ' +
+            'MPD, so the sample works wherever it is deployed and needs no external third party server. SVTA 2053-1 ' +
+            'does not define a base URI for $remote, so a real deployment should use an absolute URI instead.',
         category: 'Events and Monitoring',
         layout: 'custom',
         onInit: () => window.initSample()
