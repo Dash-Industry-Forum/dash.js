@@ -15,6 +15,7 @@ describe('InsufficientBufferRule', () => {
     let throughputInKbit;
     let lowLatencyMode;
     let representation;
+    let lowestRepresentation;
     let abrController;
     let rulesContext;
     let rule;
@@ -40,7 +41,12 @@ describe('InsufficientBufferRule', () => {
         throughputInKbit = 3000;
         lowLatencyMode = false;
         representation = { id: 1, fragmentDuration: 4 };
-        abrController = { getOptimalRepresentationForBitrate: vi.fn(() => representation) };
+        lowestRepresentation = { id: 0 };
+        // A target bitrate of 0 asks for the lowest Representation
+        abrController = {
+            getOptimalRepresentationForBitrate: vi.fn((info, bitrate) =>
+                (bitrate === 0 ? lowestRepresentation : representation))
+        };
         rulesContext = {
             getMediaInfo: () => ({}),
             getMediaType: () => 'video',
@@ -91,7 +97,8 @@ describe('InsufficientBufferRule', () => {
 
             const switchRequest = rule.getSwitchRequest(rulesContext);
 
-            expect(switchRequest.representation.id).toBe(1);
+            expect(switchRequest.representation).toBe(lowestRepresentation);
+            expect(switchRequest.reason.message).toContain('buffer is empty');
         });
 
         it('ignores an empty buffer until two fragments were appended', () => {
@@ -105,7 +112,7 @@ describe('InsufficientBufferRule', () => {
 
             expect(noneAppended.representation).toBe(SwitchRequest.NO_CHANGE);
             expect(oneAppended.representation).toBe(SwitchRequest.NO_CHANGE);
-            expect(twoAppended.representation.id).toBe(1);
+            expect(twoAppended.representation).toBe(lowestRepresentation);
         });
 
         describe('after two appended fragments', () => {

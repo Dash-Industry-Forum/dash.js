@@ -16,7 +16,7 @@ describe('LoLPRule', () => {
     let bufferState;
     let throughputInKbit;
     let latency;
-    let downloadTimeMs;
+    let timeToFirstByteMs;
     let abandonmentState;
     let learningController;
     let qoeEvaluator;
@@ -34,7 +34,8 @@ describe('LoLPRule', () => {
                 getCurrentBufferLevel: vi.fn(() => 6),
                 getCurrentHttpRequest: vi.fn(() => ({
                     trequest: new Date(0),
-                    tresponse: new Date(downloadTimeMs)
+                    tresponse: new Date(timeToFirstByteMs),
+                    _tfinish: new Date(6000)
                 }))
             }
         });
@@ -48,7 +49,7 @@ describe('LoLPRule', () => {
         bufferState = { state: MetricsConstants.BUFFER_LOADED };
         throughputInKbit = 3000;
         latency = 1.2;
-        downloadTimeMs = 500;
+        timeToFirstByteMs = 500;
         abandonmentState = MetricsConstants.ALLOW_LOAD;
         learningController = { getNextQuality: vi.fn(() => representations[2]), reset: vi.fn() };
         qoeEvaluator = { setupPerSegmentQoe: vi.fn(), logSegmentMetrics: vi.fn(), reset: vi.fn() };
@@ -136,8 +137,10 @@ describe('LoLPRule', () => {
             expect(qoeEvaluator.logSegmentMetrics).toHaveBeenCalledWith(2000, 0, 1.2, 1.05);
         });
 
-        it('logs the download time beyond the segment duration as rebuffering', () => {
-            downloadTimeMs = 3500;
+        // Current behaviour: the rule takes tresponse, the time of the first byte, as end of the download and ignores
+        // _tfinish (#5239)
+        it('logs the time to first byte beyond the segment duration as rebuffering', () => {
+            timeToFirstByteMs = 3500;
 
             loLPRule.getSwitchRequest(rulesContext);
 
