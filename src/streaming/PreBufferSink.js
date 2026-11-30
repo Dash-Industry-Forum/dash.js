@@ -39,7 +39,7 @@ import FactoryMaker from '../core/FactoryMaker.js';
  * @ignore
  * @implements FragmentSink
  */
-function PreBufferSink(onAppendedCallback) {
+function PreBufferSink() {
     const context = this.context;
 
     let instance,
@@ -48,7 +48,6 @@ function PreBufferSink(onAppendedCallback) {
 
     let initSegments = [];
     let chunks = [];
-    let onAppended = onAppendedCallback;
 
     function setup() {
         logger = Debug(context).getInstance().getLogger(instance);
@@ -58,7 +57,6 @@ function PreBufferSink(onAppendedCallback) {
         chunks = [];
         initSegments = [];
         outstandingInit = null;
-        onAppended = null;
     }
 
     function append(chunk) {
@@ -77,12 +75,8 @@ function PreBufferSink(onAppendedCallback) {
         }
 
         logger.debug('PreBufferSink appended chunk s: ' + chunk.start + '; e: ' + chunk.end);
-        if (onAppended) {
-            onAppended({
-                chunk: chunk
-            });
-        }
-        return Promise.resolve();
+        // Same contract as SourceBufferSink.append(): the caller handles the appended chunk
+        return Promise.resolve({ chunk });
     }
 
     function remove(start, end) {
