@@ -83,8 +83,8 @@ Utils.getTestvectorsForTestcase(TESTCASE).forEach((item) => {
                 // The content has no subtitles at this position, nothing to compare against
                 this.skip();
             }
-            const referenceCues = playerAdapter.getShowingTextTrackCueTimes().filter((cue) => {
-                return cue.start < referenceTime + cueRange && cue.end > referenceTime;
+            const referenceCues = playerAdapter.getShowingTextTrackCues().filter((cue) => {
+                return cue.startTime < referenceTime + cueRange && cue.endTime > referenceTime;
             });
 
             // Play until the buffer holding the reference range has been removed
@@ -93,9 +93,9 @@ Utils.getTestvectorsForTestcase(TESTCASE).forEach((item) => {
             // A removal deletes only the cues it fully contains, a cue that extends beyond it is kept
             const prunedReferenceCues = referenceCues.filter((cue) => {
                 return bufferClearedEvents.some((e) => {
-                    return e.mediaType === prunedMediaType && e.from <= cue.start && cue.end <= e.to;
+                    return e.mediaType === prunedMediaType && e.from <= cue.startTime && cue.endTime <= e.to;
                 });
-            });
+            }).map((cue) => ({ start: cue.startTime, end: cue.endTime }));
             if (prunedReferenceCues.length === 0) {
                 // Nothing to restore, e.g. the text of static streams is not pruned
                 this.skip();
@@ -108,11 +108,17 @@ Utils.getTestvectorsForTestcase(TESTCASE).forEach((item) => {
             checkTimeWithinThreshold(playerAdapter, referenceTime,
                 Constants.TEST_INPUTS.GENERAL.MAXIMUM_ALLOWED_SEEK_DIFFERENCE + cueRange);
 
-            // Only a pruned cue that is shown again proves that the range was restored
-            const hasReferenceCue = await playerAdapter.waitForShowingTextTrackCues(cueTimeout, prunedReferenceCues);
+            // Only a pruned cue that is shown again proves that the range was restored. Where the removal deletes
+            // the cues, it must be a new cue object: a cue that was not released would be shown again as the same
+            // object. Embedded captions of static streams are kept, a 608 caption is not rebuilt from video
+            // segments appended again.
+            const cuesAreDeleted = !currentTrack.isEmbedded || playerAdapter.isDynamic();
+            const hasReferenceCue = await playerAdapter.waitForShowingTextTrackCues(cueTimeout, prunedReferenceCues,
+                cuesAreDeleted ? referenceCues : []);
 
-            expect(hasReferenceCue, `expected one of the pruned cues ${JSON.stringify(prunedReferenceCues)} after ` +
-                `seeking back, currentTime is ${playerAdapter.getVideoElementTime()}`).to.be.true;
+            expect(hasReferenceCue, `expected one of the pruned cues ${JSON.stringify(prunedReferenceCues)}` +
+                `${cuesAreDeleted ? ', parsed again,' : ''} after seeking back, currentTime is ` +
+                `${playerAdapter.getVideoElementTime()}`).to.be.true;
         });
 
         it(`Expect no critical errors to be thrown`, () => {

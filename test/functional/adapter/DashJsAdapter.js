@@ -830,9 +830,17 @@ class DashJsAdapter {
      * @return {Array<{start: number, end: number}>}
      */
     getShowingTextTrackCueTimes() {
+        return this.getShowingTextTrackCues().map((cue) => ({ start: cue.startTime, end: cue.endTime }));
+    }
+
+    /**
+     * Returns the cue objects of all showing text tracks
+     * @return {Array<TextTrackCue>}
+     */
+    getShowingTextTrackCues() {
         return Array.from(this.videoElement.textTracks)
             .filter((track) => track.mode === 'showing' && track.cues)
-            .flatMap((track) => Array.from(track.cues).map((cue) => ({ start: cue.startTime, end: cue.endTime })));
+            .flatMap((track) => Array.from(track.cues));
     }
 
     /**
@@ -857,15 +865,17 @@ class DashJsAdapter {
      * Waits until a showing text track has a cue with the start and end time of one of the given cues
      * @param {number} timeoutValue
      * @param {Array<{start: number, end: number}>} expectedCues
+     * @param {Array<TextTrackCue>} ignoredCues cue objects that do not count, e.g. to require re-created cues
      * @return {Promise<boolean>}
      */
-    async waitForShowingTextTrackCues(timeoutValue, expectedCues) {
+    async waitForShowingTextTrackCues(timeoutValue, expectedCues, ignoredCues = []) {
         const pollInterval = 250;
         const tolerance = 0.001;
         for (let elapsed = 0; elapsed <= timeoutValue; elapsed += pollInterval) {
-            const showingCues = this.getShowingTextTrackCueTimes();
+            const showingCues = this.getShowingTextTrackCues().filter((cue) => !ignoredCues.includes(cue));
             const hasExpectedCue = expectedCues.some((expected) => showingCues.some((cue) => {
-                return Math.abs(cue.start - expected.start) < tolerance && Math.abs(cue.end - expected.end) < tolerance;
+                return Math.abs(cue.startTime - expected.start) < tolerance &&
+                    Math.abs(cue.endTime - expected.end) < tolerance;
             }));
             if (hasExpectedCue) {
                 return true;
