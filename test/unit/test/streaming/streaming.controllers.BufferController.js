@@ -382,6 +382,32 @@ describe('BufferController', () => {
         it('pruneBuffer does nothing', () => {
             expect(() => bufferController.pruneBuffer()).not.toThrow();
         });
+
+        describe('seek and switch preparation', () => {
+            const avc = { mimeType: 'video/mp4', codecFamily: 'avc1', codecs: 'avc1.64001f' };
+            const vp9 = { mimeType: 'video/webm', codecFamily: 'vp09', codecs: 'vp09.00.10.08' };
+
+            it('prepareForPlaybackSeek resolves', async () => {
+                expect(bufferController.getBuffer()).toBeUndefined();
+                await expect(bufferController.prepareForPlaybackSeek()).resolves.toBeUndefined();
+            });
+
+            it('prepareForForceReplacementQualitySwitch resolves', async () => {
+                const promise = bufferController.prepareForForceReplacementQualitySwitch(vp9, avc);
+
+                await expect(promise).resolves.toBeUndefined();
+            });
+
+            it('prepareForReplacementTrackSwitch resolves', async () => {
+                await expect(bufferController.prepareForReplacementTrackSwitch(vp9, avc)).resolves.toBeUndefined();
+            });
+
+            it('prepareForDefaultQualitySwitch does not reject', async () => {
+                const results = await bufferController.prepareForDefaultQualitySwitch(vp9, avc);
+
+                results.forEach((result) => expect(result.status).toBe('fulfilled'));
+            });
+        });
     });
 
     describe('with a SourceBuffer', () => {
