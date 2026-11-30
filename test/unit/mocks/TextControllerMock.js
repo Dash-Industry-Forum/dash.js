@@ -25,6 +25,12 @@ class TextControllerMock {
     addEmbeddedTrack() {
     }
 
+    createTracks() {
+    }
+
+    addMediaInfosToBuffer() {
+    }
+
     deactivateStream() {
 
     }
