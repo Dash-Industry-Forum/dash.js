@@ -174,6 +174,25 @@ describe('Utils', () => {
         })
     })
 
+    describe('bufferSourceToArrayBuffer', () => {
+        it('returns an ArrayBuffer unchanged', () => {
+            const buffer = new ArrayBuffer(4);
+            expect(Utils.bufferSourceToArrayBuffer(buffer)).to.equal(buffer);
+        });
+
+        it('copies only the bytes of a typed array that is a view on a part of its buffer', () => {
+            const view = new Uint8Array([1, 2, 3, 4, 5, 6]).subarray(2, 5);
+            const result = Utils.bufferSourceToArrayBuffer(view);
+            expect(result).to.be.instanceOf(ArrayBuffer);
+            expect(Array.from(new Uint8Array(result))).to.deep.equal([3, 4, 5]);
+        });
+
+        it('copies only the bytes of a DataView', () => {
+            const view = new DataView(new Uint8Array([1, 2, 3, 4]).buffer, 1, 2);
+            expect(Array.from(new Uint8Array(Utils.bufferSourceToArrayBuffer(view)))).to.deep.equal([2, 3]);
+        });
+    });
+
     describe('getCodecFamily', () => {
 
         it('should return AAC codec family', () => {

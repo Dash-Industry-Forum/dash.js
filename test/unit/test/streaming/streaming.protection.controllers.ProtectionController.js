@@ -7,6 +7,7 @@ import DebugMock from '../../mocks/DebugMock.js';
 import ProtectionKeyControllerMock from '../../mocks/ProtectionKeyControllerMock.js';
 import ProtectionModelMock from '../../mocks/ProtectionModelMock.js';
 import CommonEncryption from '../../../../src/streaming/protection/CommonEncryption.js';
+import NeedKey from '../../../../src/streaming/protection/vo/NeedKey.js';
 import Settings from '../../../../src/core/Settings.js';
 import CmcdController from '../../../../src/streaming/controllers/CmcdController.js';
 import CustomParametersModel from '../../../../src/streaming/models/CustomParametersModel.js';
@@ -220,6 +221,28 @@ describe('ProtectionController', function () {
             protectionController.createKeySession({ initData: new ArrayBuffer(24), keyId: 'session-3', sessionType: 'temporary' });
             expect(protectionModelMock.getSessionTokens().length).to.equal(3);
             expect(protectionModelMock.getSessionTokens().map(s => s.keyId)).to.deep.equal(['session-1', 'session-2', 'session-3']);
+        });
+
+        it('should pass only the bytes of a Uint8Array initData view to the key system lookup on a need key event', function () {
+            const keyController = { getSupportedKeySystemMetadataFromSegmentPssh: sinon.stub().returns([]) };
+            protectionController = ProtectionController(context).create({
+                protectionKeyController: Object.assign(new ProtectionKeyControllerMock(), keyController),
+                events: ProtectionEvents,
+                debug: new DebugMock(),
+                protectionModel: protectionModelMock,
+                eventBus: eventBus,
+                constants: Constants,
+                settings: settingsMock
+            });
+            protectionController.initializeForMedia({ type: 'video' });
+            protectionController.setMediaElement({});
+            const initData = new Uint8Array([1, 2, 3, 4, 5, 6]).subarray(2, 5);
+
+            eventBus.trigger(ProtectionEvents.NEED_KEY, { key: new NeedKey(initData, 'cenc') });
+
+            const passedInitData = keyController.getSupportedKeySystemMetadataFromSegmentPssh.firstCall.args[0];
+            expect(Array.from(new Uint8Array(passedInitData))).to.deep.equal([3, 4, 5]);
+            protectionController.setMediaElement(null);
         });
 
         describe('hasLicenseBeenApplied', function () {

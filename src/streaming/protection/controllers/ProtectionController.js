@@ -1502,11 +1502,8 @@ function ProtectionController(config) {
         }
 
         // Some browsers return initData as Uint8Array (IE), some as ArrayBuffer (Chrome).
-        // Convert to ArrayBuffer
-        let abInitData = event.key.initData;
-        if (ArrayBuffer.isView(abInitData)) {
-            abInitData = abInitData.buffer;
-        }
+        // Convert to ArrayBuffer; a typed array may be a view on a part of its buffer, so copy only its bytes
+        const abInitData = Utils.bufferSourceToArrayBuffer(event.key.initData);
 
         const isSinf = event.key.initDataType === ProtectionConstants.INITIALIZATION_DATA_TYPE_SINF;
 

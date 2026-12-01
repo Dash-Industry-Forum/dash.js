@@ -315,6 +315,20 @@ class Utils {
         }
     }
 
+    /**
+     * Returns the bytes of a BufferSource as an ArrayBuffer. A typed array or DataView may be a view on a part of
+     * its buffer, so only the bytes of the view are copied; an ArrayBuffer is returned unchanged.
+     * @param {ArrayBuffer|ArrayBufferView} bufferSource
+     * @returns {ArrayBuffer}
+     */
+    static bufferSourceToArrayBuffer(bufferSource) {
+        if (ArrayBuffer.isView(bufferSource)) {
+            const { buffer, byteOffset, byteLength } = bufferSource;
+            return buffer.slice(byteOffset, byteOffset + byteLength);
+        }
+        return bufferSource;
+    }
+
     static getCodecFamily(codecString) {
         const { base, profile } = Utils._getCodecParts(codecString)
 
