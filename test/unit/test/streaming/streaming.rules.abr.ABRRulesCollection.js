@@ -148,6 +148,92 @@ describe('ABRRulesCollection', () => {
                 .toEqual([BOLA_RULE, 'CustomQuality', THROUGHPUT_RULE].sort());
         });
 
+        it('replaces a custom rule that the app updates under the same name', () => {
+            activateRules('throughputRule');
+            const customParametersModel = CustomParametersModel(context).getInstance();
+            customParametersModel.addAbrCustomRule(Constants.RULES_TYPES.QUALITY_SWITCH_RULES, 'MyRule',
+                customRule('RuleA'));
+            abrRulesCollection = createUnderTest();
+
+            customParametersModel.addAbrCustomRule(Constants.RULES_TYPES.QUALITY_SWITCH_RULES, 'MyRule',
+                customRule('RuleB'));
+            activateRules('throughputRule', 'bolaRule');
+
+            expect(classNames(abrRulesCollection.getQualitySwitchRules()))
+                .toEqual([BOLA_RULE, 'RuleB', THROUGHPUT_RULE].sort());
+        });
+
+        it('moves a custom rule when the app changes its type under the same name', () => {
+            activateRules('throughputRule');
+            const customParametersModel = CustomParametersModel(context).getInstance();
+            const rule = customRule('MyRule');
+            customParametersModel.addAbrCustomRule(Constants.RULES_TYPES.ABANDON_FRAGMENT_RULES, 'MyRule', rule);
+            abrRulesCollection = createUnderTest();
+
+            customParametersModel.addAbrCustomRule(Constants.RULES_TYPES.QUALITY_SWITCH_RULES, 'MyRule', rule);
+            activateRules('throughputRule', 'bolaRule');
+
+            expect(classNames(abrRulesCollection.getQualitySwitchRules()))
+                .toEqual([BOLA_RULE, 'MyRule', THROUGHPUT_RULE].sort());
+            expect(classNames(abrRulesCollection.getAbandonFragmentRules())).toEqual([]);
+        });
+
+        it('keeps the instance of a custom rule that the app adds again unchanged', () => {
+            activateRules('throughputRule');
+            const customParametersModel = CustomParametersModel(context).getInstance();
+            const rule = () => ({ create: () => ({ getClassName: () => 'MyRule' }) });
+            customParametersModel.addAbrCustomRule(Constants.RULES_TYPES.QUALITY_SWITCH_RULES, 'MyRule', rule);
+            abrRulesCollection = createUnderTest();
+            const before = ruleNamed(abrRulesCollection.getQualitySwitchRules(), 'MyRule');
+
+            customParametersModel.addAbrCustomRule(Constants.RULES_TYPES.QUALITY_SWITCH_RULES, 'MyRule', rule);
+            activateRules('throughputRule', 'bolaRule');
+
+            expect(ruleNamed(abrRulesCollection.getQualitySwitchRules(), 'MyRule')).toBe(before);
+        });
+
+        it('drops a custom rule that the app removes', () => {
+            activateRules('throughputRule');
+            const customParametersModel = CustomParametersModel(context).getInstance();
+            customParametersModel.addAbrCustomRule(Constants.RULES_TYPES.QUALITY_SWITCH_RULES, 'CustomQuality',
+                customRule('CustomQuality'));
+            customParametersModel.addAbrCustomRule(Constants.RULES_TYPES.ABANDON_FRAGMENT_RULES, 'CustomAbandon',
+                customRule('CustomAbandon'));
+            abrRulesCollection = createUnderTest();
+
+            customParametersModel.removeAllAbrCustomRule();
+            activateRules('throughputRule', 'bolaRule');
+
+            expect(classNames(abrRulesCollection.getQualitySwitchRules())).toEqual([BOLA_RULE, THROUGHPUT_RULE]);
+            expect(classNames(abrRulesCollection.getAbandonFragmentRules())).toEqual([]);
+        });
+
+        it('adds a custom rule again after the app removed and re-added it', () => {
+            activateRules('throughputRule');
+            const customParametersModel = CustomParametersModel(context).getInstance();
+            const rule = customRule('MyRule');
+            customParametersModel.addAbrCustomRule(Constants.RULES_TYPES.QUALITY_SWITCH_RULES, 'MyRule', rule);
+            abrRulesCollection = createUnderTest();
+
+            customParametersModel.removeAbrCustomRule('MyRule');
+            activateRules('throughputRule', 'bolaRule');
+            customParametersModel.addAbrCustomRule(Constants.RULES_TYPES.QUALITY_SWITCH_RULES, 'MyRule', rule);
+            activateRules('throughputRule');
+
+            expect(classNames(abrRulesCollection.getQualitySwitchRules())).toEqual(['MyRule', THROUGHPUT_RULE]);
+        });
+
+        it('keeps a custom rule that shares its class name with a deactivated built-in rule', () => {
+            activateRules('throughputRule', 'bolaRule');
+            CustomParametersModel(context).getInstance().addAbrCustomRule(Constants.RULES_TYPES.QUALITY_SWITCH_RULES,
+                'MyThroughputRule', customRule(THROUGHPUT_RULE));
+            abrRulesCollection = createUnderTest();
+
+            activateRules('bolaRule');
+
+            expect(classNames(abrRulesCollection.getQualitySwitchRules())).toEqual([BOLA_RULE, THROUGHPUT_RULE]);
+        });
+
         it('updates the quality switch rules when the active rules change', () => {
             activateRules('insufficientBufferRule', 'switchHistoryRule', 'abandonRequestsRule');
             abrRulesCollection = createUnderTest();
