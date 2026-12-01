@@ -109,6 +109,10 @@ function BolaRule(config) {
             const bolaState = streamBolaStates[type];
             if (bolaState && bolaState.state === BOLA_STATE_STEADY) {
                 bolaState.placeholderBuffer = 0;
+                // Drop the time references as well, otherwise the next call adds the time before the buffer ran
+                // empty back to the placeholder buffer
+                bolaState.lastCallTimeMs = NaN;
+                bolaState.lastSegmentFinishTimeMs = NaN;
             }
         }
     }
