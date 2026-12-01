@@ -109,6 +109,14 @@ export default [{
             // JSDoc cannot parse [name=default] split across lines
             ignorePattern: '^\\s*\\* @property ',
         }],
+        // A typed array may be a view on a part of its buffer, so its .buffer can hold bytes outside the view
+        'no-restricted-syntax': ['error', {
+            selector: 'ConditionalExpression[test.callee.object.name="ArrayBuffer"][test.callee.property.name="isView"] > MemberExpression.consequent[property.name="buffer"]',
+            message: 'A view can cover only a part of its buffer. Use Utils.bufferSourceToArrayBuffer() to copy only its bytes.'
+        }, {
+            selector: 'IfStatement[test.callee.object.name="ArrayBuffer"][test.callee.property.name="isView"] AssignmentExpression > MemberExpression.right[property.name="buffer"]',
+            message: 'A view can cover only a part of its buffer. Use Utils.bufferSourceToArrayBuffer() to copy only its bytes.'
+        }],
     },
 }, {
     // Unit test conventions, see test/unit/README.md
