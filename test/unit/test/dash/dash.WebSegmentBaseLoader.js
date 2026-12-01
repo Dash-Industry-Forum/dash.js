@@ -96,12 +96,26 @@ describe('WebmSegmentBaseLoader', function () {
 
         const duration = [0x44, 0x89, 0x84, 0x47, 0x1c, 0x40, 0x00]; // 40000 ticks
         const timecodeScale = [0x2a, 0xd7, 0xb1, 0x83, 0x01, 0x86, 0xa0]; // 100000 ns
-        // Void element of the given total length (two byte size)
-        function padding(length) {
-            const size = length - 3;
-            return [0xec, 0x40 | (size >> 8), size & 0xff, ...new Array(size).fill(0)];
+        const muxingApp = [0x4d, 0x80, 0x81, 0x78];
+
+        // Size field of an EBML element: one byte below 127, two bytes up to 16382, four bytes above
+        function sizeField(size) {
+            if (size < 0x7f) {
+                return [0x80 | size];
+            }
+            if (size < 0x3fff) {
+                return [0x40 | (size >> 8), size & 0xff];
+            }
+            return [0x10 | (size >>> 24), (size >> 16) & 0xff, (size >> 8) & 0xff, size & 0xff];
         }
-        // Info data starts at byte 17 of the header, so this Void runs Info past the first 8193 byte header response
+
+        // Void element of the given total length (length 3 to 16385 or above 16388)
+        function padding(length) {
+            const size = length <= 0x3fff + 2 ? length - 3 : length - 5;
+            return [0xec, ...sizeField(size), ...new Array(size).fill(0)];
+        }
+        // Info data starts at byte 17 of the header (byte 19 for Info above 16382 bytes), so this Void runs
+        // Info past the first 8193 byte header response
         const largeVoid = padding(9003);
         const cues = new Uint8Array([
             0x1c, 0x53, 0xbb, 0x6b, 0x9c, // Cues
@@ -111,13 +125,10 @@ describe('WebmSegmentBaseLoader', function () {
 
         // EBML header, then a Segment of 1024 bytes starting at byte 11, holding Info and Tracks
         function buildHeader(info) {
-            const infoSize = info.length < 0x7f
-                ? [0x80 | info.length]
-                : [0x40 | (info.length >> 8), info.length & 0xff];
             return new Uint8Array([
                 0x1a, 0x45, 0xdf, 0xa3, 0x80, // EBML header
                 0x18, 0x53, 0x80, 0x67, 0x44, 0x00, // Segment
-                0x15, 0x49, 0xa9, 0x66, ...infoSize, ...info,
+                0x15, 0x49, 0xa9, 0x66, ...sizeField(info.length), ...info,
                 0x16, 0x54, 0xae, 0x6b, 0x80 // Tracks, outside Info
             ]);
         }
@@ -129,6 +140,21 @@ describe('WebmSegmentBaseLoader', function () {
                 setTimeout(() => {
                     ranges.push(xhr.requestHeaders.Range);
                     xhr.respond(200, {}, responses.shift());
+                }, 0);
+            };
+            return ranges;
+        }
+
+        // Answers each request from the header bytes in its Range, and the Cues range with the Cues.
+        // Records the Range header of each request.
+        function serve(header) {
+            const ranges = [];
+            XMLHttpRequest.onCreate = (xhr) => {
+                setTimeout(() => {
+                    const range = xhr.requestHeaders.Range;
+                    const [start, end] = range.replace('bytes=', '').split('-').map(Number);
+                    ranges.push(range);
+                    xhr.respond(200, {}, range === 'bytes=900-932' ? cues : header.slice(start, end + 1).buffer);
                 }, 0);
             };
             return ranges;
@@ -151,29 +177,29 @@ describe('WebmSegmentBaseLoader', function () {
             { name: 'after Duration', info: [...duration, ...timecodeScale], timescale: 10000 },
             // Padding after both values is not loaded
             { name: 'before padding beyond the first header response', info: [...timecodeScale, ...duration, ...largeVoid], timescale: 10000 },
-            { name: 'beyond the first header response', info: [...duration, ...largeVoid, ...timecodeScale], timescale: 10000, loadsRestOfInfo: true },
+            // Only the TimecodeScale element after the padding is loaded, from its start at byte 9027
+            { name: 'beyond the first header response', info: [...duration, ...largeVoid, ...timecodeScale], timescale: 10000, windows: ['9027-9033'] },
             // The size of the padding tells that Info ends after it, without loading it
             { name: 'omitted, with padding beyond the first header response', info: [...duration, ...largeVoid], timescale: 1000 },
-            // The first response ends after the first byte of the TimecodeScale ID (byte 8192)
-            { name: 'with its ID cut off by the first header response', info: [...duration, ...padding(8168), ...timecodeScale], timescale: 10000, loadsRestOfInfo: true },
-            // The first response ends after the first byte of the TimecodeScale value (byte 8192)
-            { name: 'with its value cut off by the first header response', info: [...duration, ...padding(8164), ...timecodeScale], timescale: 10000, loadsRestOfInfo: true }
-        ].forEach(({ name, info, timescale, loadsRestOfInfo }) => {
+            // The first response ends after the first byte of the TimecodeScale ID, which starts at byte 8192
+            { name: 'with its ID cut off by the first header response', info: [...duration, ...padding(8168), ...timecodeScale], timescale: 10000, windows: ['8192-8198'] },
+            // The first response ends after the first byte of the TimecodeScale value, the element starts at byte 8188
+            { name: 'with its value cut off by the first header response', info: [...duration, ...padding(8164), ...timecodeScale], timescale: 10000, windows: ['8188-8194'] },
+            // After each padding the next 8192 bytes are loaded: the second padding from byte 10026, which
+            // does not hold all of it, then TimecodeScale from byte 20026
+            { name: 'after two paddings', info: [...duration, ...padding(10000), ...padding(10000), ...timecodeScale], timescale: 10000, windows: ['10026-18217', '20026-20032'] },
+            // A padding of 1 MB is not loaded, only the element after it from byte 1000026 on
+            { name: 'omitted, with an element after 1 MB of padding', info: [...duration, ...padding(1000000), ...muxingApp], timescale: 1000, windows: ['1000026-1000029'] }
+        ].forEach(({ name, info, timescale, windows = [] }) => {
             it(`should use the TimecodeScale ${name} in Info for cue timestamps and durations`, async function () {
-                const header = buildHeader(info);
-                const infoEnd = header.length - 5; // Tracks follows Info
-                const ranges = respondWith([
-                    header.slice(0, 8193).buffer,
-                    ...(loadsRestOfInfo ? [header.slice(0, infoEnd).buffer] : []),
-                    cues
-                ]);
+                const ranges = serve(buildHeader(info));
 
                 const result = await loadSegments();
 
                 expect(result.error).to.equal(undefined);
                 expect(ranges).to.deep.equal([
                     'bytes=0-8192',
-                    ...(loadsRestOfInfo ? [`bytes=0-${infoEnd - 1}`] : []),
+                    ...windows.map((window) => `bytes=${window}`),
                     'bytes=900-932'
                 ]);
                 expect(result.segments).to.have.lengthOf(2);
@@ -186,14 +212,14 @@ describe('WebmSegmentBaseLoader', function () {
             });
         });
 
-        it('should resolve with a loader error when Info is still incomplete after loading the header again', async function () {
+        it('should resolve with a loader error when a loaded part of Info does not hold the element it was loaded for', async function () {
             const header = buildHeader([...duration, ...largeVoid, ...timecodeScale]);
-            const ranges = respondWith([header.slice(0, 8193).buffer, header.slice(0, 8193).buffer]);
+            const ranges = respondWith([header.slice(0, 8193).buffer, new ArrayBuffer(0)]);
 
             const result = await loadSegments();
 
             expectLoaderError(result);
-            expect(ranges).to.deep.equal(['bytes=0-8192', `bytes=0-${header.length - 6}`]);
+            expect(ranges).to.deep.equal(['bytes=0-8192', 'bytes=9027-9033']);
         });
 
         [
