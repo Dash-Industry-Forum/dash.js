@@ -1,335 +1,272 @@
+import { describe, it, beforeEach, expect, vi } from 'vite-plus/test';
 import ProtectionController from '../../../../src/streaming/protection/controllers/ProtectionController.js';
 import ProtectionEvents from '../../../../src/streaming/protection/ProtectionEvents.js';
 import ProtectionErrors from '../../../../src/streaming/protection/errors/ProtectionErrors.js';
+import CommonEncryption from '../../../../src/streaming/protection/CommonEncryption.js';
 import Constants from '../../../../src/streaming/constants/Constants.js';
 import EventBus from '../../../../src/core/EventBus.js';
-import DebugMock from '../../mocks/DebugMock.js';
-import ProtectionKeyControllerMock from '../../mocks/ProtectionKeyControllerMock.js';
-import ProtectionModelMock from '../../mocks/ProtectionModelMock.js';
-import CommonEncryption from '../../../../src/streaming/protection/CommonEncryption.js';
-import Settings from '../../../../src/core/Settings.js';
 import CmcdController from '../../../../src/streaming/controllers/CmcdController.js';
-import CustomParametersModel from '../../../../src/streaming/models/CustomParametersModel.js';
-import {HTTPRequest} from '../../../../src/streaming/vo/metrics/HTTPRequest.js';
+import { HTTPRequest } from '../../../../src/streaming/vo/metrics/HTTPRequest.js';
+import ProtectionModelMock from '../../mocks/ProtectionModelMock.js';
 
-import {expect} from 'chai';
-import sinon from 'sinon';
-import {fakeXhr} from 'nise';
+describe('ProtectionController', () => {
+    let context;
+    let eventBus;
 
-const context = {};
-const eventBus = EventBus(context).getInstance();
-let protectionController;
+    function createDebug() {
+        const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn() };
+        return { getLogger: () => logger };
+    }
 
-describe('ProtectionController', function () {
-    describe('Not well initialized', function () {
-        beforeEach(function () {
-            protectionController = ProtectionController(context).create({
-                debug: new DebugMock(),
+    beforeEach(() => {
+        context = {};
+        eventBus = EventBus(context).getInstance();
+    });
+
+    describe('without protectionKeyController in the config', () => {
+        let protectionController;
+
+        function createUnderTest() {
+            return ProtectionController(context).create({
+                debug: createDebug(),
                 events: ProtectionEvents,
                 eventBus
             });
+        }
+
+        beforeEach(() => {
+            protectionController = createUnderTest();
         });
 
-        afterEach(function () {
-            expect(protectionController.reset.bind(protectionController)).to.throw('Missing config parameter(s)');
-        });
-        it('should throw an exception when attempting to call initializeForMedia function without mediaInfo parameter', function () {
-            expect(protectionController.initializeForMedia.bind(protectionController)).to.throw('mediaInfo can not be null or undefined');
+        it('throws from initializeForMedia when no mediaInfo is given', () => {
+            expect(() => protectionController.initializeForMedia()).toThrow('mediaInfo can not be null or undefined');
         });
 
-        it('should throw an error when initializeForMedia is called and config object has not been set properly', function () {
-            expect(protectionController.initializeForMedia.bind(protectionController, {})).to.throw('Missing config parameter(s)');
+        [
+            { method: 'initializeForMedia', args: [{}] },
+            { method: 'getSupportedKeySystemMetadataFromContentProtection', args: [] },
+            { method: 'loadKeySession', args: [] },
+            { method: 'removeKeySession', args: [] },
+            { method: 'closeKeySession', args: [] },
+            { method: 'setServerCertificate', args: [] },
+            { method: 'setMediaElement', args: [] },
+            { method: 'reset', args: [] }
+        ].forEach(({ method, args }) => {
+            it(`throws from ${method} because the config is incomplete`, () => {
+                expect(() => protectionController[method](...args)).toThrow('Missing config parameter(s)');
+            });
         });
 
-        it('should throw an error when getSupportedKeySystemMetadataFromContentProtection is called and config object has not been set properly', function () {
-            expect(protectionController.getSupportedKeySystemMetadataFromContentProtection.bind(protectionController)).to.throw('Missing config parameter(s)');
-        });
-
-        it('should throw an error when loadKeySession is called and config object has not been set properly', function () {
-            expect(protectionController.loadKeySession.bind(protectionController)).to.throw('Missing config parameter(s)');
-        });
-
-        it('should throw an error when removeKeySession is called and config object has not been set properly', function () {
-            expect(protectionController.removeKeySession.bind(protectionController)).to.throw('Missing config parameter(s)');
-        });
-
-        it('should throw an error when closeKeySession is called and config object has not been set properly', function () {
-            expect(protectionController.closeKeySession.bind(protectionController)).to.throw('Missing config parameter(s)');
-        });
-
-        it('should throw an error when setServerCertificate is called and config object has not been set properly', function () {
-            expect(protectionController.setServerCertificate.bind(protectionController)).to.throw('Missing config parameter(s)');
-        });
-
-        it('should throw an error when setMediaElement is called and config object has not been set properly', function () {
-            expect(protectionController.setMediaElement.bind(protectionController)).to.throw('Missing config parameter(s)');
-        });
-
-        it('should return empty array when getKeySystems is called and config object has not been set properly', function () {
-            const keySystemsArray = protectionController.getKeySystems();
-
-            expect(keySystemsArray).to.be.instanceOf(Array);
-            expect(keySystemsArray).to.be.empty;
+        it('returns an empty array from getKeySystems', () => {
+            expect(protectionController.getKeySystems()).toEqual([]);
         });
     });
 
-    describe('Well initialized', function () {
-        let protectionModelMock, settingsMock;
+    describe('with config', () => {
+        let protectionSettings;
+        let protectionKeyController;
+        let protectionModel;
+        let protectionController;
 
-        beforeEach(function () {
-            const protectionKeyControllerMock = new ProtectionKeyControllerMock();
-            settingsMock = { get: () => ({ streaming: { protection: {} } }) };
-            protectionModelMock = new ProtectionModelMock({ events: ProtectionEvents, eventBus: eventBus });
-            protectionController = ProtectionController(context).create({
-                protectionKeyController: protectionKeyControllerMock,
+        function createUnderTest() {
+            return ProtectionController(context).create({
+                protectionKeyController,
                 events: ProtectionEvents,
-                debug: new DebugMock(),
-                protectionModel: protectionModelMock,
-                eventBus: eventBus,
+                debug: createDebug(),
+                protectionModel,
+                eventBus,
                 constants: Constants,
-                settings: settingsMock
+                settings: { get: () => ({ streaming: { protection: protectionSettings } }) }
+            });
+        }
+
+        beforeEach(() => {
+            protectionSettings = {};
+            protectionKeyController = {
+                getSupportedKeySystemMetadataFromContentProtection: vi.fn(() => [{}]),
+                getLicenseServerModelInstance: vi.fn(() => ({})),
+                setProtectionData: vi.fn()
+            };
+            protectionModel = new ProtectionModelMock({ events: ProtectionEvents, eventBus });
+            protectionController = createUnderTest();
+        });
+
+        describe('setServerCertificate', () => {
+            it('passes the certificate to the protection model, which reports the result', () => {
+                const certificate = new ArrayBuffer(8);
+                const onCertificateUpdated = vi.fn();
+                eventBus.on(ProtectionEvents.SERVER_CERTIFICATE_UPDATED, onCertificateUpdated);
+                vi.spyOn(protectionModel, 'setServerCertificate');
+
+                protectionController.setServerCertificate(certificate);
+
+                expect(protectionModel.setServerCertificate).toHaveBeenCalledWith(certificate);
+                expect(onCertificateUpdated).toHaveBeenCalledWith(expect.objectContaining({
+                    error: expect.objectContaining({
+                        code: ProtectionErrors.SERVER_CERTIFICATE_UPDATED_ERROR_CODE,
+                        message: ProtectionErrors.SERVER_CERTIFICATE_UPDATED_ERROR_MESSAGE
+                    })
+                }));
             });
         });
 
-        afterEach(function () {
-            protectionController.reset();
+        describe('setProtectionData', () => {
+            it('normalizes and dedupes string-form certUrls', () => {
+                const protectionData = {
+                    'com.apple.fps': {
+                        certUrls: [
+                            'https://example.com/cert.cer',
+                            'https://example.com/cert.cer',
+                            { url: 'https://example.com/other.cer', certType: 'primary' }
+                        ]
+                    }
+                };
+
+                protectionController.setProtectionData(protectionData);
+
+                const protData = protectionController.getProtectionData();
+                expect(protData['com.apple.fps'].certUrls).toEqual([
+                    { url: 'https://example.com/cert.cer', certType: null },
+                    { url: 'https://example.com/other.cer', certType: 'primary' }
+                ]);
+                expect(protectionKeyController.setProtectionData).toHaveBeenCalledWith(protData);
+            });
         });
 
-        it('setServerCertificate behavior', function (done) {
+        describe('on a key message', () => {
+            it('dispatches LICENSE_REQUEST_COMPLETE with a no-challenge error when the message is empty', () => {
+                const onLicenseRequestComplete = vi.fn();
+                eventBus.on(ProtectionEvents.LICENSE_REQUEST_COMPLETE, onLicenseRequestComplete);
+                protectionController.initializeForMedia({ type: 'VIDEO' });
 
-            let onDRMError = function (data) {
-                eventBus.off(ProtectionEvents.SERVER_CERTIFICATE_UPDATED, onDRMError);
-                expect(data.error.code).to.be.equal(ProtectionErrors.SERVER_CERTIFICATE_UPDATED_ERROR_CODE);
-                expect(data.error.message).to.be.equal(ProtectionErrors.SERVER_CERTIFICATE_UPDATED_ERROR_MESSAGE);
-                done();
-            };
+                eventBus.trigger(ProtectionEvents.INTERNAL_KEY_MESSAGE, { data: {} });
 
-            eventBus.on(ProtectionEvents.SERVER_CERTIFICATE_UPDATED, onDRMError, this);
-
-            protectionController.setServerCertificate();
+                expect(onLicenseRequestComplete).toHaveBeenCalledOnce();
+                expect(onLicenseRequestComplete).toHaveBeenCalledWith(expect.objectContaining({
+                    error: expect.objectContaining({
+                        code: ProtectionErrors.MEDIA_KEY_MESSAGE_NO_CHALLENGE_ERROR_CODE,
+                        message: ProtectionErrors.MEDIA_KEY_MESSAGE_NO_CHALLENGE_ERROR_MESSAGE
+                    })
+                }));
+            });
         });
 
-        it('should normalize and dedupe string-form certUrls when setProtectionData is called', function () {
-            protectionController.setProtectionData({
-                'com.apple.fps': {
-                    certUrls: [
-                        'https://example.com/cert.cer',
-                        'https://example.com/cert.cer',
-                        { url: 'https://example.com/other.cer', certType: 'primary' }
-                    ]
-                }
+        describe('getSupportedKeySystemMetadataFromContentProtection', () => {
+            it('returns the key system metadata of the ProtectionKeyController', () => {
+                const contentProtection = [{ schemeIdUri: 'urn:mpeg:dash:mp4protection:2011' }];
+
+                const keySystemsMetadata = protectionController
+                    .getSupportedKeySystemMetadataFromContentProtection(contentProtection);
+
+                expect(keySystemsMetadata).toEqual([{}]);
+                expect(protectionKeyController.getSupportedKeySystemMetadataFromContentProtection)
+                    .toHaveBeenCalledWith(contentProtection, undefined, 'temporary');
+            });
+        });
+
+        describe('createKeySession', () => {
+            it('dispatches KEY_SESSION_CREATED with an error when no key system metadata is given', () => {
+                const onKeySessionCreated = vi.fn();
+                eventBus.on(ProtectionEvents.KEY_SESSION_CREATED, onKeySessionCreated);
+
+                protectionController.createKeySession();
+
+                expect(onKeySessionCreated).toHaveBeenCalledWith(expect.objectContaining({
+                    data: null,
+                    error: expect.objectContaining({ code: ProtectionErrors.KEY_SESSION_CREATED_ERROR_CODE })
+                }));
             });
 
-            const protData = protectionController.getProtectionData();
-            expect(protData['com.apple.fps'].certUrls).to.deep.equal([
-                { url: 'https://example.com/cert.cer', certType: null },
-                { url: 'https://example.com/other.cer', certType: 'primary' }
-            ]);
-        });
-
-        it('onKeyMessage behavior', function (done) {
-            let onDRMError = function (data) {
-                eventBus.off(ProtectionEvents.LICENSE_REQUEST_COMPLETE, onDRMError);
-                expect(data.error.code).to.be.equal(ProtectionErrors.MEDIA_KEY_MESSAGE_NO_CHALLENGE_ERROR_CODE);
-                expect(data.error.message).to.be.equal(ProtectionErrors.MEDIA_KEY_MESSAGE_NO_CHALLENGE_ERROR_MESSAGE);
-                done();
-            };
-
-            eventBus.on(ProtectionEvents.LICENSE_REQUEST_COMPLETE, onDRMError, this);
-
-            protectionController.initializeForMedia({ type: 'VIDEO' });
-
-            eventBus.trigger(ProtectionEvents.INTERNAL_KEY_MESSAGE, { data: {} });
-        });
-
-        it('should trigger KEY_SESSION_CREATED event with an error when createKeySession is called without parameter', function (done) {
-            let onSessionCreated = function (data) {
-                eventBus.off(ProtectionEvents.KEY_SESSION_CREATED, onSessionCreated);
-                expect(data.error.code).to.be.equal(ProtectionErrors.KEY_SESSION_CREATED_ERROR_CODE);
-                done();
-            };
-
-            eventBus.on(ProtectionEvents.KEY_SESSION_CREATED, onSessionCreated, this);
-            protectionController.createKeySession();
-        });
-
-        it('should return the mocked array of ProtectionKeyControllerMock when getSupportedKeySystemMetadataFromContentProtection is called', function () {
-            const keySystems = protectionController.getSupportedKeySystemMetadataFromContentProtection();
-
-            expect(keySystems).to.be.instanceOf(Array);
-            expect(keySystems).not.to.be.empty;
-        });
-
-        // tests for keepProtectionMediaKeysMaximumOpenSessions feature
-        it('should close the oldest session when the maximum is reached and keepProtectionMediaKeys is true', function () {
-            settingsMock.get = () => ({
-                streaming: {
-                    protection: {
-                        keepProtectionMediaKeys: true,
-                        keepProtectionMediaKeysMaximumOpenSessions: 2
+            describe('with a limit of open sessions', () => {
+                function createKeySessions(count) {
+                    for (let i = 1; i <= count; i++) {
+                        protectionController.createKeySession({
+                            initData: new ArrayBuffer(8 * i),
+                            keyId: `session-${i}`,
+                            sessionType: 'temporary'
+                        });
                     }
                 }
-            });
-            CommonEncryption.getPSSHForKeySystem = (selectedKeySystem, initData) => initData;
-            protectionController.selectedKeySystem = { systemString: 'mock-system' };
 
-            protectionController.createKeySession({ initData: new ArrayBuffer(8), keyId: 'session-1', sessionType: 'temporary' });
-            protectionController.createKeySession({ initData: new ArrayBuffer(16), keyId: 'session-2', sessionType: 'temporary' });
-            // add third session, should close the first one
-            protectionController.createKeySession({ initData: new ArrayBuffer(24), keyId: 'session-3', sessionType: 'temporary' });
+                beforeEach(() => {
+                    // Use the initData as PSSH of the selected key system
+                    vi.spyOn(CommonEncryption, 'getPSSHForKeySystem')
+                        .mockImplementation((keySystem, initData) => initData);
+                });
 
-            expect(protectionModelMock.getSessionTokens().length, 'Session count should still be 2').to.equal(2);
-            expect(protectionModelMock.getSessionTokens().map(s => s.keyId)).to.deep.equal(['session-2', 'session-3']);
-        });
-
-        it('should add a session if keepProtectionMediaKeys is false', function () {
-            settingsMock.get = () => ({
-                streaming: {
-                    protection: {
-                        keepProtectionMediaKeys: false,
-                        keepProtectionMediaKeysMaximumOpenSessions: 2
+                [
+                    {
+                        title: 'closes the oldest session when the maximum number of open sessions is reached ' +
+                            'and keepProtectionMediaKeys is enabled',
+                        settings: { keepProtectionMediaKeys: true, keepProtectionMediaKeysMaximumOpenSessions: 2 },
+                        expectedKeyIds: ['session-2', 'session-3']
+                    },
+                    {
+                        title: 'keeps all sessions open when keepProtectionMediaKeys is disabled',
+                        settings: { keepProtectionMediaKeys: false, keepProtectionMediaKeysMaximumOpenSessions: 2 },
+                        expectedKeyIds: ['session-1', 'session-2', 'session-3']
+                    },
+                    {
+                        title: 'keeps all sessions open when keepProtectionMediaKeys is enabled without a maximum',
+                        settings: { keepProtectionMediaKeys: true },
+                        expectedKeyIds: ['session-1', 'session-2', 'session-3']
                     }
-                }
-            });
-            CommonEncryption.getPSSHForKeySystem = (selectedKeySystem, initData) => initData;
-            protectionController.selectedKeySystem = { systemString: 'mock-system' };
+                ].forEach(({ title, settings, expectedKeyIds }) => {
+                    it(title, () => {
+                        protectionSettings = settings;
 
-            expect(protectionModelMock.getSessionTokens().length).to.equal(0);
-            protectionController.createKeySession({ initData: new ArrayBuffer(8), keyId: 'session-1', sessionType: 'temporary' });
-            protectionController.createKeySession({ initData: new ArrayBuffer(16), keyId: 'session-2', sessionType: 'temporary' });
-            protectionController.createKeySession({ initData: new ArrayBuffer(24), keyId: 'session-3', sessionType: 'temporary' });
-            expect(protectionModelMock.getSessionTokens().length).to.equal(3);
-            expect(protectionModelMock.getSessionTokens().map(s => s.keyId)).to.deep.equal(['session-1', 'session-2', 'session-3']);
-        });
+                        createKeySessions(3);
 
-        it('should not close any session if keepProtectionMediaKeys is true, but keepProtectionMediaKeysMaximumOpenSessions is not set', function () {
-            settingsMock.get = () => ({
-                streaming: {
-                    protection: {
-                        keepProtectionMediaKeys: true
-                        // keepProtectionMediaKeysMaximumOpenSessions is undefined
-                    }
-                }
-            });
-            CommonEncryption.getPSSHForKeySystem = (selectedKeySystem, initData) => initData;
-            protectionController.selectedKeySystem = { systemString: 'mock-system' };
-
-            expect(protectionModelMock.getSessionTokens().length).to.equal(0);
-            protectionController.createKeySession({ initData: new ArrayBuffer(8), keyId: 'session-1', sessionType: 'temporary' });
-            protectionController.createKeySession({ initData: new ArrayBuffer(16), keyId: 'session-2', sessionType: 'temporary' });
-            protectionController.createKeySession({ initData: new ArrayBuffer(24), keyId: 'session-3', sessionType: 'temporary' });
-            expect(protectionModelMock.getSessionTokens().length).to.equal(3);
-            expect(protectionModelMock.getSessionTokens().map(s => s.keyId)).to.deep.equal(['session-1', 'session-2', 'session-3']);
-        });
-
-        describe('hasLicenseBeenApplied', function () {
-
-            it('should return false if no license has been applied', function () {
-                expect(protectionController.hasLicenseBeenApplied()).to.be.false;
-            });
-
-            it('should return true once a license has been applied to a key session', function () {
-                eventBus.trigger(ProtectionEvents.KEY_SESSION_UPDATED);
-
-                expect(protectionController.hasLicenseBeenApplied()).to.be.true;
-            });
-
-            it('should keep the state when playback is stopped', function () {
-                eventBus.trigger(ProtectionEvents.KEY_SESSION_UPDATED);
-                protectionController.stop();
-
-                expect(protectionController.hasLicenseBeenApplied()).to.be.true;
-            });
-
-            describe('reset', function () {
-                let controller;
-
-                // reset() can only be called once per instance, the shared instance is reset after each test
-                beforeEach(function () {
-                    controller = ProtectionController(context).create({
-                        protectionKeyController: new ProtectionKeyControllerMock(),
-                        events: ProtectionEvents,
-                        debug: new DebugMock(),
-                        protectionModel: new ProtectionModelMock({ events: ProtectionEvents, eventBus: eventBus }),
-                        eventBus: eventBus,
-                        constants: Constants,
-                        settings: settingsMock
+                        expect(protectionModel.getSessionTokens().map(session => session.keyId))
+                            .toEqual(expectedKeyIds);
                     });
                 });
-
-                it('should clear the state on reset', function () {
-                    eventBus.trigger(ProtectionEvents.KEY_SESSION_UPDATED);
-                    expect(controller.hasLicenseBeenApplied()).to.be.true;
-                    controller.reset();
-
-                    expect(controller.hasLicenseBeenApplied()).to.be.false;
-                });
-
-                it('should ignore a license that is applied after reset', function () {
-                    controller.reset();
-                    eventBus.trigger(ProtectionEvents.KEY_SESSION_UPDATED);
-
-                    expect(controller.hasLicenseBeenApplied()).to.be.false;
-                });
             });
         });
 
+        describe('hasLicenseBeenApplied', () => {
+            it('returns false when no license has been applied', () => {
+                expect(protectionController.hasLicenseBeenApplied()).toBe(false);
+            });
+
+            it('returns true once a license has been applied to a key session', () => {
+                eventBus.trigger(ProtectionEvents.KEY_SESSION_UPDATED);
+
+                expect(protectionController.hasLicenseBeenApplied()).toBe(true);
+            });
+
+            it('keeps the state when playback is stopped', () => {
+                eventBus.trigger(ProtectionEvents.KEY_SESSION_UPDATED);
+
+                protectionController.stop();
+
+                expect(protectionController.hasLicenseBeenApplied()).toBe(true);
+            });
+
+            it('clears the state on reset', () => {
+                eventBus.trigger(ProtectionEvents.KEY_SESSION_UPDATED);
+                expect(protectionController.hasLicenseBeenApplied()).toBe(true);
+
+                protectionController.reset();
+
+                expect(protectionController.hasLicenseBeenApplied()).toBe(false);
+            });
+
+            it('ignores a license that is applied after reset', () => {
+                protectionController.reset();
+
+                eventBus.trigger(ProtectionEvents.KEY_SESSION_UPDATED);
+
+                expect(protectionController.hasLicenseBeenApplied()).toBe(false);
+            });
+        });
     });
 
-    describe('CMCD integration', function () {
-        let protectionModelMock, settingsMock, cmcdControllerMock, customParametersModelMock,
-            protectionKeyControllerMock;
-        let xhrMock, requests;
-
-        beforeEach(function () {
-            requests = [];
-            xhrMock = fakeXhr.useFakeXMLHttpRequest();
-            xhrMock.onCreate = function (xhr) {
-                requests.push(xhr);
-            };
-
-            protectionKeyControllerMock = new ProtectionKeyControllerMock();
-            settingsMock = Settings(context).getInstance();
-            protectionModelMock = new ProtectionModelMock({ events: ProtectionEvents, eventBus: eventBus });
-            cmcdControllerMock = CmcdController(context).getInstance();
-            customParametersModelMock = CustomParametersModel(context).getInstance();
-
-            protectionKeyControllerMock.getLicenseServerModelInstance = () => ({
-                getHTTPMethod: () => 'POST',
-                getResponseType: () => 'arraybuffer',
-                getLicenseMessage: (data) => data,
-                getServerURLFromMessage: (url) => url
-            });
-
-            protectionKeyControllerMock.isClearKey = () => false;
-            protectionKeyControllerMock.setProtectionData = () => {};
-
-            protectionController = ProtectionController(context).create({
-                protectionKeyController: protectionKeyControllerMock,
-                events: ProtectionEvents,
-                debug: new DebugMock(),
-                protectionModel: protectionModelMock,
-                eventBus: eventBus,
-                constants: Constants,
-                settings: settingsMock,
-                cmcdController: cmcdControllerMock,
-                customParametersModel: customParametersModelMock
-            });
-        });
-
-        afterEach(function () {
-            xhrMock.restore();
-            protectionController.reset();
-            settingsMock.reset();
-            sinon.restore();
-        });
-
-        it('should have applyCmcdToRequest available for license request integration', function () {
-            // ProtectionController calls cmcdController.applyCmcdToRequest in _doLicenseRequest
-            // to apply CMCD data to license requests. Verify the integration contract:
-            // applyCmcdToRequest exists and can be called with a license-type request.
-            expect(cmcdControllerMock.applyCmcdToRequest).to.be.a('function');
-
+    describe('CMCD integration', () => {
+        // ProtectionController passes each license request to CmcdController.applyCmcdToRequest in
+        // _doLicenseRequest. This checks the contract of that call for a license request.
+        it('leaves a license request unchanged in CmcdController.applyCmcdToRequest before CMCD is initialized', () => {
+            const cmcdController = CmcdController(context).getInstance();
             const request = {
                 url: 'http://license-server.com',
                 type: HTTPRequest.LICENSE,
@@ -337,9 +274,15 @@ describe('ProtectionController', function () {
                 headers: {}
             };
 
-            // Should not throw when called with a license request
-            expect(() => cmcdControllerMock.applyCmcdToRequest(request)).to.not.throw();
-        });
+            const applied = cmcdController.applyCmcdToRequest(request);
 
+            expect(applied).toBe(false);
+            expect(request).toEqual({
+                url: 'http://license-server.com',
+                type: HTTPRequest.LICENSE,
+                method: 'POST',
+                headers: {}
+            });
+        });
     });
 });

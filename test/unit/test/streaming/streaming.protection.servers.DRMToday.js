@@ -1,12 +1,22 @@
+import { describe, it, beforeEach, expect } from 'vite-plus/test';
 import DRMToday from '../../../../src/streaming/protection/servers/DRMToday.js';
-import {expect} from 'chai';
 
-const context = {};
-let drmToday;
+describe('DRMToday', () => {
+    let context;
 
-describe('DRMToday', function () {
-    it('should throw an exception when attempting to call getLicenseMessage While the config attribute has not been set properly', function () {
-        drmToday = DRMToday(context).getInstance();
-        expect(drmToday.getLicenseMessage.bind(drmToday)).to.throw('Missing config parameter(s)');
+    function createUnderTest(config) {
+        return DRMToday(context).getInstance(config);
+    }
+
+    beforeEach(() => {
+        context = {};
+    });
+
+    describe('getLicenseMessage', () => {
+        it('throws when BASE64 is missing in the config', () => {
+            const drmToday = createUnderTest();
+
+            expect(() => drmToday.getLicenseMessage()).toThrow('Missing config parameter(s)');
+        });
     });
 });

@@ -1,139 +1,102 @@
+import { describe, it, beforeEach, expect } from 'vite-plus/test';
 import CommonEncryption from '../../../../src/streaming/protection/CommonEncryption.js';
 import Base64 from '../../../../externals/base64.js';
 
-import {expect} from 'chai';
-
-let cpData;
-
 describe('CommonEncryption', () => {
-
-    beforeEach(() => {
-        cpData = {
-            'pssh': {
-                '__text': 'AAAANHBzc2gAAAAA7e+LqXnWSs6jyCfc1R0h7QAAABQIARABGgZlbHV2aW8iBmVsdXZpbw=='
-            },
-            'value': 'Widevine',
-            'schemeIdUri': 'urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed',
-            'KID': null
-        };
-    });
+    const PSSH = 'AAAANHBzc2gAAAAA7e+LqXnWSs6jyCfc1R0h7QAAABQIARABGgZlbHV2aW8iBmVsdXZpbw==';
 
     describe('parseInitDataFromContentProtection', () => {
+        function createContentProtection(psshText) {
+            return {
+                pssh: { __text: psshText },
+                value: 'Widevine',
+                schemeIdUri: 'urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed',
+                KID: null
+            };
+        }
 
-        it('should return null if no init data is available in the ContentProtection element', () => {
-            cpData = {};
-            const result = CommonEncryption.parseInitDataFromContentProtection(cpData, Base64);
+        it('returns null when the ContentProtection element has no pssh', () => {
+            const result = CommonEncryption.parseInitDataFromContentProtection({}, Base64);
 
-            expect(result).to.be.null; // jshint ignore:line
+            expect(result).toBeNull();
         });
 
-        it('should return base64 decoded string if init data is available in the ContentProtection element', () => {
-            const result = CommonEncryption.parseInitDataFromContentProtection(cpData, Base64);
-            const expectedByteLength = Base64.decodeArray(cpData.pssh.__text).buffer.byteLength;
+        [
+            { title: 'the plain base64 pssh', psshText: PSSH },
+            { title: 'the pssh without newlines', psshText: `\n${PSSH}\n` },
+            {
+                title: 'the pssh without whitespace',
+                psshText: 'AAAANHBzc2gAAAAA7e+LqXnWSs6jy          Cfc1R0h7QAAABQIARABGgZlbHV2aW8iBmVsdXZpbw=='
+            },
+            {
+                title: 'the pssh without whitespace and newlines',
+                psshText: '\n\n\nAAAANHBzc2gAAAAA7e+LqXnWSs6jy          Cfc1R0h7QAAABQIARABGgZlbHV2aW8iBmVsdXZpbw==\n\n'
+            }
+        ].forEach(({ title, psshText }) => {
+            it(`returns the decoded bytes of ${title}`, () => {
+                const cpData = createContentProtection(psshText);
 
-            expect(result.byteLength).to.equal(expectedByteLength);
+                const result = CommonEncryption.parseInitDataFromContentProtection(cpData, Base64);
+
+                expect(new Uint8Array(result)).toEqual(Base64.decodeArray(PSSH));
+            });
         });
-
-        it('should remove newlines and return base64 decoded string if init data is available in the ContentProtection element', () => {
-            const expectedByteLength = Base64.decodeArray(cpData.pssh.__text).buffer.byteLength;
-            cpData.pssh.__text = '\nAAAANHBzc2gAAAAA7e+LqXnWSs6jyCfc1R0h7QAAABQIARABGgZlbHV2aW8iBmVsdXZpbw==\n';
-            const originalByteLength = Base64.decodeArray(cpData.pssh.__text).buffer.byteLength;
-            const result = CommonEncryption.parseInitDataFromContentProtection(cpData, Base64);
-
-            expect(originalByteLength).to.not.equal(result.byteLength);
-            expect(result.byteLength).to.equal(expectedByteLength);
-        });
-
-        it('should remove whitespaces and return base64 decoded string if init data is available in the ContentProtection element', () => {
-            const expectedByteLength = Base64.decodeArray(cpData.pssh.__text).buffer.byteLength;
-            cpData.pssh.__text = 'AAAANHBzc2gAAAAA7e+LqXnWSs6jy          Cfc1R0h7QAAABQIARABGgZlbHV2aW8iBmVsdXZpbw==';
-            const originalByteLength = Base64.decodeArray(cpData.pssh.__text).buffer.byteLength;
-            const result = CommonEncryption.parseInitDataFromContentProtection(cpData, Base64);
-
-            expect(originalByteLength).to.not.equal(result.byteLength);
-            expect(result.byteLength).to.equal(expectedByteLength);
-        });
-
-        it('should remove whitespaces and newlines and return base64 decoded string if init data is available in the ContentProtection element', () => {
-            const expectedByteLength = Base64.decodeArray(cpData.pssh.__text).buffer.byteLength;
-            cpData.pssh.__text = '\n\n\nAAAANHBzc2gAAAAA7e+LqXnWSs6jy          Cfc1R0h7QAAABQIARABGgZlbHV2aW8iBmVsdXZpbw==\n\n';
-            const originalByteLength = Base64.decodeArray(cpData.pssh.__text).buffer.byteLength;
-            const result = CommonEncryption.parseInitDataFromContentProtection(cpData, Base64);
-
-            expect(originalByteLength).to.not.equal(result.byteLength);
-            expect(result.byteLength).to.equal(expectedByteLength);
-        });
-
     });
 
     describe('getLicenseServerUrlFromMediaInfo', () => {
+        const SCHEME_ID_URI = 'abcd-efgh';
         let mediaInfo;
-        let schemeIdUri = 'abcd-efgh';
 
         beforeEach(() => {
             mediaInfo = [{
-                contentProtection: [
-                    {
-                        schemeIdUri: schemeIdUri,
-                        laUrl: {
-                            __prefix: 'dashif',
-                            __text: 'license-server-url'
-                        }
+                contentProtection: [{
+                    schemeIdUri: SCHEME_ID_URI,
+                    laUrl: {
+                        __prefix: 'dashif',
+                        __text: 'license-server-url'
                     }
-                ]
-            }]
+                }]
+            }];
         });
 
-        afterEach(() => {
-            mediaInfo = null;
-        })
-
-        it('should return null in case the schemeIdUri does not match', () => {
+        it('returns null when no ContentProtection element matches the schemeIdUri', () => {
             const result = CommonEncryption.getLicenseServerUrlFromMediaInfo(mediaInfo, 'nomatch');
 
-            expect(result).to.be.null;
+            expect(result).toBeNull();
         });
 
-        it('should return null if license server url is empty', () => {
+        it('returns null when the license server URL is empty', () => {
             mediaInfo[0].contentProtection[0].laUrl.__text = '';
-            const result = CommonEncryption.getLicenseServerUrlFromMediaInfo(mediaInfo, schemeIdUri);
 
-            expect(result).to.be.null;
-        })
+            const result = CommonEncryption.getLicenseServerUrlFromMediaInfo(mediaInfo, SCHEME_ID_URI);
 
-        it('should return null if wrong prefix', () => {
+            expect(result).toBeNull();
+        });
+
+        it('returns null when the laUrl element has an unknown prefix', () => {
             mediaInfo[0].contentProtection[0].laUrl.__prefix = 'wrongprefix';
-            const result = CommonEncryption.getLicenseServerUrlFromMediaInfo(mediaInfo, schemeIdUri);
 
-            expect(result).to.be.null;
-        })
+            const result = CommonEncryption.getLicenseServerUrlFromMediaInfo(mediaInfo, SCHEME_ID_URI);
 
-        it('should return null if wrong attribute', () => {
+            expect(result).toBeNull();
+        });
+
+        it('returns null when the ContentProtection element has no laUrl element', () => {
             delete mediaInfo[0].contentProtection[0].laUrl;
-            const result = CommonEncryption.getLicenseServerUrlFromMediaInfo(mediaInfo, schemeIdUri);
 
-            expect(result).to.be.null;
-        })
+            const result = CommonEncryption.getLicenseServerUrlFromMediaInfo(mediaInfo, SCHEME_ID_URI);
 
-        it('should return valid license server for dashif:laurl', () => {
-            const result = CommonEncryption.getLicenseServerUrlFromMediaInfo(mediaInfo, schemeIdUri);
+            expect(result).toBeNull();
+        });
 
-            expect(result).to.be.equal('license-server-url');
-        })
+        ['dashif', 'clearkey', 'ck'].forEach((prefix) => {
+            it(`returns the license server URL of a ${prefix}:laurl element`, () => {
+                mediaInfo[0].contentProtection[0].laUrl.__prefix = prefix;
 
-        it('should return valid license server for clearkey:laurl', () => {
-            mediaInfo[0].contentProtection[0].__prefix = 'clearkey'
-            const result = CommonEncryption.getLicenseServerUrlFromMediaInfo(mediaInfo, schemeIdUri);
+                const result = CommonEncryption.getLicenseServerUrlFromMediaInfo(mediaInfo, SCHEME_ID_URI);
 
-            expect(result).to.be.equal('license-server-url');
-        })
-
-        it('should return valid license server for ck:laurl', () => {
-            mediaInfo[0].contentProtection[0].__prefix = 'ck'
-            const result = CommonEncryption.getLicenseServerUrlFromMediaInfo(mediaInfo, schemeIdUri);
-
-            expect(result).to.be.equal('license-server-url');
-        })
-
+                expect(result).toBe('license-server-url');
+            });
+        });
     });
-})
+});

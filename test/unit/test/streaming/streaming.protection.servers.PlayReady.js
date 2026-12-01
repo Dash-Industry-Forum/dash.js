@@ -1,43 +1,47 @@
+import { describe, it, beforeEach, expect } from 'vite-plus/test';
 import PlayReady from '../../../../src/streaming/protection/servers/PlayReady.js';
 import FileLoader from '../../helpers/FileLoader.js';
-import {expect} from 'chai';
 
-describe('PlayReady', function () {
-
+describe('PlayReady', () => {
+    let context;
     let licenseServerData;
-    const context = {};
 
-    it('PlayReady should exist', () => {
-        expect(PlayReady).to.exist; // jshint ignore:line
+    function createUnderTest() {
+        return PlayReady(context).getInstance();
+    }
+
+    beforeEach(() => {
+        context = {};
+        licenseServerData = createUnderTest();
     });
 
-    describe('Response', function () {
-        beforeEach(function () {
-            licenseServerData = PlayReady(context).getInstance();
-        });
+    it('returns the same instance for the same context', () => {
+        expect(PlayReady(context).getInstance()).toBe(licenseServerData);
+    });
 
-        afterEach(function () {
-            licenseServerData = null;
-        });
+    describe('getLicenseMessage', () => {
+        [
+            { title: 'a SOAP license response', file: 'playreadySoapOKLicence.txt' },
+            { title: 'an invalid SOAP license response', file: 'playreadyInvalidLicence.txt' }
+        ].forEach(({ title, file }) => {
+            it(`returns ${title} unchanged`, async () => {
+                const response = await FileLoader.loadArrayBufferFile(`/data/licence/${file}`);
 
-        it('should return the SOAP licenser response message', async () => {
-            const buf = await FileLoader.loadArrayBufferFile('/data/licence/playreadySoapOKLicence.txt')
-            const response = licenseServerData.getLicenseMessage(buf);
-            expect(response).to.be.equal(buf);
-        });
+                const licenseMessage = licenseServerData.getLicenseMessage(response);
 
-        it('should return an error object from the SOAP licenser error messsage', async () => {
-            const buf = await FileLoader.loadArrayBufferFile('/data/licence/playreadySoapErrorLicence.txt')
-            const response = licenseServerData.getErrorResponse(buf);
-            expect(response).to.be.equal('code: 0x8004C600, name: PFS_LICENSE_CREATION_FAILURE, message: Problème lors de l\'acquisition de la licence. Merci de réessayer ultérieurement.');
-        });
-
-        it('should return the response unchanged when the SOAP licenser response is incorrect', async () => {
-            const buf = await FileLoader.loadArrayBufferFile('/data/licence/playreadyInvalidLicence.txt')
-            const response = licenseServerData.getLicenseMessage(buf);
-            expect(response).to.be.equal(buf);
+                expect(licenseMessage).toBe(response);
+            });
         });
     });
 
-})
-;
+    describe('getErrorResponse', () => {
+        it('returns code, name and message of a SOAP fault', async () => {
+            const response = await FileLoader.loadArrayBufferFile('/data/licence/playreadySoapErrorLicence.txt');
+
+            const errorResponse = licenseServerData.getErrorResponse(response);
+
+            expect(errorResponse).toBe('code: 0x8004C600, name: PFS_LICENSE_CREATION_FAILURE, message: Problème lors ' +
+                'de l\'acquisition de la licence. Merci de réessayer ultérieurement.');
+        });
+    });
+});

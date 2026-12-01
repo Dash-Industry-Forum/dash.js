@@ -1,77 +1,71 @@
+import { describe, it, beforeEach, expect } from 'vite-plus/test';
 import FairPlay from '../../../../src/streaming/protection/servers/FairPlay.js';
-import {expect} from 'chai';
 
-describe('FairPlay', function () {
-
+describe('FairPlay', () => {
+    let context;
     let licenseServerData;
-    const context = {};
 
-    it('FairPlay should exist', () => {
-        expect(FairPlay).to.exist;
+    function createUnderTest() {
+        return FairPlay(context).getInstance();
+    }
+
+    function toArrayBuffer(text) {
+        return new TextEncoder().encode(text).buffer;
+    }
+
+    function toText(arrayBuffer) {
+        return String.fromCharCode.apply(null, new Uint8Array(arrayBuffer));
+    }
+
+    beforeEach(() => {
+        context = {};
+        licenseServerData = createUnderTest();
     });
 
-    describe('Methods', function () {
-        beforeEach(function () {
-            licenseServerData = FairPlay(context).getInstance();
-        });
+    it('returns the same instance for the same context', () => {
+        expect(FairPlay(context).getInstance()).toBe(licenseServerData);
+    });
 
-        afterEach(function () {
-            licenseServerData = null;
-        });
+    it('returns POST as HTTP method', () => {
+        expect(licenseServerData.getHTTPMethod()).toBe('POST');
+    });
 
-        it('should return POST as HTTP method', () => {
-            expect(licenseServerData.getHTTPMethod()).to.equal('POST');
-        });
+    it('returns arraybuffer as response type', () => {
+        expect(licenseServerData.getResponseType()).toBe('arraybuffer');
+    });
 
-        it('should return arraybuffer as response type', () => {
-            expect(licenseServerData.getResponseType()).to.equal('arraybuffer');
-        });
-
-        it('should pass through raw binary CKC unchanged', () => {
-            // Binary data that is NOT valid UTF-8 text or base64
+    describe('getLicenseMessage', () => {
+        it('returns a raw binary CKC unchanged', () => {
+            // Binary data that is neither UTF-8 text nor base64
             const binaryData = new Uint8Array([0x00, 0x01, 0xFF, 0xFE, 0x80, 0x90]);
+
             const result = licenseServerData.getLicenseMessage(binaryData.buffer);
-            expect(result).to.equal(binaryData.buffer);
+
+            expect(result).toBe(binaryData.buffer);
         });
 
-        it('should decode base64-encoded CKC response', () => {
-            // "Hello" base64-encoded is "SGVsbG8="
-            const base64Text = 'SGVsbG8=';
-            const encoder = new TextEncoder();
-            const response = encoder.encode(base64Text).buffer;
-            const result = licenseServerData.getLicenseMessage(response);
-            const decoded = new Uint8Array(result);
-            expect(String.fromCharCode.apply(null, decoded)).to.equal('Hello');
-        });
+        [
+            { title: 'a base64 encoded CKC', response: 'SGVsbG8=' },
+            { title: 'a base64 CKC wrapped in <ckc>', response: '<ckc>SGVsbG8=</ckc>' },
+            { title: 'a base64 CKC wrapped in JSON', response: '{"ckc": "SGVsbG8="}' }
+        ].forEach(({ title, response }) => {
+            it(`decodes ${title}`, () => {
+                const result = licenseServerData.getLicenseMessage(toArrayBuffer(response));
 
-        it('should decode <ckc> wrapped base64 response', () => {
-            const wrappedText = '<ckc>SGVsbG8=</ckc>';
-            const encoder = new TextEncoder();
-            const response = encoder.encode(wrappedText).buffer;
-            const result = licenseServerData.getLicenseMessage(response);
-            const decoded = new Uint8Array(result);
-            expect(String.fromCharCode.apply(null, decoded)).to.equal('Hello');
+                expect(toText(result)).toBe('Hello');
+            });
         });
+    });
 
-        it('should decode JSON wrapped CKC response', () => {
-            const jsonText = '{"ckc": "SGVsbG8="}';
-            const encoder = new TextEncoder();
-            const response = encoder.encode(jsonText).buffer;
-            const result = licenseServerData.getLicenseMessage(response);
-            const decoded = new Uint8Array(result);
-            expect(String.fromCharCode.apply(null, decoded)).to.equal('Hello');
-        });
+    it('returns the URL unchanged from getServerURLFromMessage', () => {
+        const url = 'https://fps.example.com/license';
 
-        it('should return the url unchanged from getServerURLFromMessage', () => {
-            const url = 'https://fps.example.com/license';
-            const result = licenseServerData.getServerURLFromMessage(url);
-            expect(result).to.equal(url);
-        });
+        expect(licenseServerData.getServerURLFromMessage(url)).toBe(url);
+    });
 
-        it('should convert error response to string', () => {
-            const errorBytes = new Uint8Array([72, 101, 108, 108, 111]); // "Hello"
-            const result = licenseServerData.getErrorResponse(errorBytes.buffer);
-            expect(result).to.equal('Hello');
-        });
+    it('converts the error response to a string', () => {
+        const errorResponse = new Uint8Array([72, 101, 108, 108, 111]).buffer;
+
+        expect(licenseServerData.getErrorResponse(errorResponse)).toBe('Hello');
     });
 });
