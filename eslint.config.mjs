@@ -18,7 +18,6 @@ const DONE_CALLBACK_FILES = [
     'test/unit/test/streaming/streaming.controllers.XLinkController.js',
     'test/unit/test/streaming/streaming.models.MetricsModel.js',
     'test/unit/test/streaming/streaming.models.VideoModel.js',
-    'test/unit/test/streaming/streaming.protection.controllers.ProtectionController.js',
     'test/unit/test/streaming/streaming.text.NotFragmentedTextBufferController.js',
     'test/unit/test/streaming/streaming.utils.CapabilitiesFilter.js'
 ];
