@@ -68,6 +68,8 @@ describe('LearningAbrController', () => {
         });
 
         it('builds the neurons once from the Representations of the MediaInfo', () => {
+            // Current behaviour (#5246): the neurons stay from the first Representations until reset, also after a
+            // period or track change
             nextQuality({ throughput: 3000000 });
             nextQuality({ throughput: 3000000 });
 

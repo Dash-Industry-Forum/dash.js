@@ -1219,6 +1219,7 @@ describe('AbrController', () => {
             abrController.manuallySetPlaybackQuality(Constants.VIDEO, STREAM_INFO, representations[1]);
             abrController.unRegisterStreamType(STREAM_INFO.id, Constants.VIDEO);
 
+            // Current behaviour (#5248): the switch stays queued and only a caught TypeError makes this undefined
             expect(abrController.handlePendingManualQualitySwitch(STREAM_INFO.id, Constants.VIDEO)).toBeUndefined();
         });
     });

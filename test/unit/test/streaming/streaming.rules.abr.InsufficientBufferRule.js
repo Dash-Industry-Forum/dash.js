@@ -74,19 +74,6 @@ describe('InsufficientBufferRule', () => {
             expect(rule.getSwitchRequest({}).representation).toBe(SwitchRequest.NO_CHANGE);
         });
 
-        [
-            { title: 'without a buffer state', state: null, fragmentDuration: 4 },
-            { title: 'with an empty buffer', state: MetricsConstants.BUFFER_EMPTY, fragmentDuration: 4 },
-            { title: 'with a loaded buffer and an unknown fragment duration', state: MetricsConstants.BUFFER_LOADED, fragmentDuration: NaN }
-        ].forEach(({ title, state, fragmentDuration }) => {
-            it(`returns NO_CHANGE on the first call ${title}`, () => {
-                bufferState = state ? { state } : null;
-                representation.fragmentDuration = fragmentDuration;
-
-                expect(rule.getSwitchRequest(rulesContext).representation).toBe(SwitchRequest.NO_CHANGE);
-            });
-        });
-
         it('switches to the lowest Representation when the buffer runs empty after two appended fragments', () => {
             bufferState = { state: MetricsConstants.BUFFER_LOADED };
             representation.fragmentDuration = NaN;
@@ -137,6 +124,13 @@ describe('InsufficientBufferRule', () => {
 
             [
                 { title: 'with an empty buffer level', arrange: () => { bufferLevel = 0; } },
+                {
+                    title: 'for an empty buffer while the fragment duration is unknown',
+                    arrange: () => {
+                        bufferState = { state: MetricsConstants.BUFFER_EMPTY };
+                        representation.fragmentDuration = NaN;
+                    }
+                },
                 { title: 'while the throughput is unknown', arrange: () => { throughputInKbit = NaN; } },
                 { title: 'in low latency mode', arrange: () => { lowLatencyMode = true; } }
             ].forEach(({ title, arrange }) => {

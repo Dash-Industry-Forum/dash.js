@@ -87,11 +87,14 @@ describe('DroppedFramesRule', () => {
         });
 
         it('ignores dropped frames of the lowest Representation', () => {
-            frameHistory = { r0: { droppedVideoFrames: 400, totalVideoFrames: 400 } };
+            frameHistory = {
+                r0: { droppedVideoFrames: 400, totalVideoFrames: 400 },
+                r2: { droppedVideoFrames: 80, totalVideoFrames: 400 }
+            };
 
             const switchRequest = droppedFramesRule.getSwitchRequest(rulesContext);
 
-            expect(switchRequest.representation).toBe(SwitchRequest.NO_CHANGE);
+            expect(switchRequest.representation).toBe(representations[1]);
         });
     });
 });

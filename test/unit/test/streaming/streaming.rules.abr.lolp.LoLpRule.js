@@ -77,6 +77,8 @@ describe('LoLPRule', () => {
 
     describe('getSwitchRequest', () => {
         it('throws without a rules context', () => {
+            // Current behaviour (#5247): the rule throws its errors again, and the rules collection does not catch
+            // them, so the other rules of that check are lost
             expect(() => loLPRule.getSwitchRequest()).toThrow();
         });
 
