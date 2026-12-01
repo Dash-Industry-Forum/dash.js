@@ -533,29 +533,49 @@ export function createBeaconTracker(config) {
             });
     }
 
-    /** Replaces the inline tracking events of a container with the remotely resolved ones. */
+    /**
+     * Replaces the inline tracking events of a container with the remotely resolved ones. Beacons whose time has
+     * already passed are not moved: the next _process() call fires those played since entry.playedFrom (reported as
+     * late) and skips those before it, e.g. after a seek into the middle of the slot.
+     */
     function _applyTracking(container, payload, uri) {
         if (Array.isArray(container.data.tracking)) {
             onLog('info', `${container.label}: inline tracking events replaced by $remote.tracking`);
         }
+        const previous = container.schedule;
         container.data.tracking = payload;
         _buildSchedule(container, payload);
-        _requeuePassedBeacons(container);
+        _carryOverFiredUrls(container, previous);
         onLog('info', `${container.label}: tracking resolved from ${uri} (${container.schedule.length} events)`);
     }
 
     /**
-     * The schedule is built once, so beacons whose time has already passed when the remote payload arrives (the
-     * resolution is deferred until shortly before the start) are moved onto the current playback position instead
-     * of being dropped. They are dispatched on the next _process() call.
+     * A time-based beacon of the inline schedule may have fired before the remote payload arrived. Its URLs are not
+     * requested a second time for the same type and time; URLs only the remote payload carries are still requested.
      */
-    function _requeuePassedBeacons(container) {
-        const now = _currentTime();
+    function _carryOverFiredUrls(container, previous) {
         container.schedule.forEach(function (item) {
-            if (item.trigger === 'time' && item.time < now - TIME_EPSILON) {
-                item.plannedTime = item.time;
-                item.time = now;
+            if (item.trigger !== 'time') {
+                return;
             }
+            const sentUrls = [];
+            previous.forEach(function (old) {
+                if (old.fired && old.trigger === 'time' && old.type === item.type &&
+                    Math.abs(old.time - item.time) <= TIME_EPSILON) {
+                    Array.prototype.push.apply(sentUrls, old.urls);
+                }
+            });
+            if (sentUrls.length === 0) {
+                return;
+            }
+            item.urls = item.urls.filter(function (url) {
+                return sentUrls.indexOf(url) === -1;
+            });
+            if (item.urls.length === 0) {
+                item.fired = true;
+            }
+            onLog('info', `${container.label}: ${item.type} already sent from the inline tracking events, ` +
+                `${item.urls.length ? 'only new URLs are requested' : 'not sent again'}`);
         });
     }
 
@@ -603,13 +623,15 @@ export function createBeaconTracker(config) {
     // ---------------------------------------------------------------------------------------------------------------
 
     function _process(now) {
-        // Resolution starts before the container is active, i.e. also for events that are still pending
+        // Resolution starts before the container is active, i.e. also for events that are still pending. A container
+        // the playback position is already past is not resolved; a later seek back into it resolves it then.
         getEntries().forEach(function (entry) {
             if (entry.state !== 'active' && entry.state !== 'pending') {
                 return;
             }
             entry.containers.forEach(function (container) {
-                if (!container.remoteRequested && !container.ended && container.start - now <= REMOTE_LEAD_TIME) {
+                if (!container.remoteRequested && !container.ended && now < container.end &&
+                    container.start - now <= REMOTE_LEAD_TIME) {
                     container.remoteRequested = true;
                     _resolveRemote(container);
                 }
@@ -681,8 +703,7 @@ export function createBeaconTracker(config) {
 
     function _fire(container, item, now) {
         item.fired = true;
-        // A beacon whose time was moved by _requeuePassedBeacons still reports its original scheduled time
-        const scheduledTime = item.plannedTime !== undefined ? item.plannedTime : item.time;
+        const scheduledTime = item.time;
         const late = scheduledTime !== null && now - scheduledTime > LATE_THRESHOLD;
         item.urls.forEach(function (rawUrl) {
             const url = _replaceMacros(rawUrl, container, now);
