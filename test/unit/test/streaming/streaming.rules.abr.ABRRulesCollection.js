@@ -257,6 +257,76 @@ describe('ABRRulesCollection', () => {
         });
     });
 
+    describe('custom rules invariant', () => {
+        const RULE_NAMES = ['RuleA', 'RuleB', 'RuleC'];
+        const TYPES = [Constants.RULES_TYPES.QUALITY_SWITCH_RULES, Constants.RULES_TYPES.ABANDON_FRAGMENT_RULES];
+
+        // Seeded pseudo random numbers (mulberry32), so a failing sequence can be reproduced
+        function seededRandom(seed) {
+            return () => {
+                seed = (seed + 0x6D2B79F5) | 0;
+                let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+                t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+                return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+            };
+        }
+
+        // A custom rule factory whose instances remember the factory that created them
+        function trackedFactory(className) {
+            const factory = () => ({ create: () => ({ getClassName: () => className, createdBy: factory }) });
+            return factory;
+        }
+
+        // Every custom rule of the app has exactly one instance, in the list of its type, created by its current
+        // factory, and the collection holds no other custom instance
+        function expectCustomRulesInSync(customParametersModel, step) {
+            const lists = {
+                [Constants.RULES_TYPES.QUALITY_SWITCH_RULES]: abrRulesCollection.getQualitySwitchRules(),
+                [Constants.RULES_TYPES.ABANDON_FRAGMENT_RULES]: abrRulesCollection.getAbandonFragmentRules()
+            };
+            const appRules = customParametersModel.getAbrCustomRules();
+            appRules.forEach((rule) => {
+                TYPES.forEach((type) => {
+                    const count = lists[type].filter(instance => instance.createdBy === rule.rule).length;
+                    expect(count, `step ${step}: instances of ${rule.rulename} in ${type}`)
+                        .toBe(type === rule.type ? 1 : 0);
+                });
+            });
+            const customInstances = TYPES.flatMap(type => lists[type].filter(instance => instance.createdBy));
+            expect(customInstances.length, `step ${step}: custom instances in the collection`).toBe(appRules.length);
+        }
+
+        [1, 2, 3].forEach((seed) => {
+            it(`stays in sync with the custom rules of the app over a random sequence (seed ${seed})`, () => {
+                const random = seededRandom(seed);
+                const pick = (items) => items[Math.floor(random() * items.length)];
+                // Two factories per name, so an update can swap the factory; a factory is never shared between names,
+                // so each instance belongs to exactly one name. RuleC shares its class name with a built-in rule.
+                const classNameOf = name => (name === 'RuleC' ? THROUGHPUT_RULE : name);
+                const factoriesByName = Object.fromEntries(RULE_NAMES.map(name =>
+                    [name, [trackedFactory(classNameOf(name)), trackedFactory(classNameOf(name))]]));
+                const customParametersModel = CustomParametersModel(context).getInstance();
+                activateRules('throughputRule');
+                abrRulesCollection = createUnderTest();
+                expectCustomRulesInSync(customParametersModel, 0);
+
+                for (let step = 1; step <= 50; step++) {
+                    const action = random();
+                    if (action < 0.5) {
+                        const name = pick(RULE_NAMES);
+                        customParametersModel.addAbrCustomRule(pick(TYPES), name, pick(factoriesByName[name]));
+                    } else if (action < 0.8) {
+                        customParametersModel.removeAbrCustomRule(pick(RULE_NAMES));
+                    } else if (action < 0.85) {
+                        customParametersModel.removeAllAbrCustomRule();
+                    }
+                    activateRules(...SETTINGS_KEYS.filter(() => random() < 0.3));
+                    expectCustomRulesInSync(customParametersModel, step);
+                }
+            });
+        });
+    });
+
     describe('getBestPossibleSwitchRequest', () => {
         let rulesContext;
 
