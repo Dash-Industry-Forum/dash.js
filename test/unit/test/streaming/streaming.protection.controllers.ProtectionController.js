@@ -75,10 +75,10 @@ describe('ProtectionController', function () {
     });
 
     describe('Well initialized', function () {
-        let protectionModelMock, settingsMock;
+        let protectionKeyControllerMock, protectionModelMock, settingsMock;
 
         beforeEach(function () {
-            const protectionKeyControllerMock = new ProtectionKeyControllerMock();
+            protectionKeyControllerMock = new ProtectionKeyControllerMock();
             settingsMock = { get: () => ({ streaming: { protection: {} } }) };
             protectionModelMock = new ProtectionModelMock({ events: ProtectionEvents, eventBus: eventBus });
             protectionController = ProtectionController(context).create({
@@ -224,25 +224,16 @@ describe('ProtectionController', function () {
         });
 
         it('should pass only the bytes of a Uint8Array initData view to the key system lookup on a need key event', function () {
-            const keyController = { getSupportedKeySystemMetadataFromSegmentPssh: sinon.stub().returns([]) };
-            protectionController = ProtectionController(context).create({
-                protectionKeyController: Object.assign(new ProtectionKeyControllerMock(), keyController),
-                events: ProtectionEvents,
-                debug: new DebugMock(),
-                protectionModel: protectionModelMock,
-                eventBus: eventBus,
-                constants: Constants,
-                settings: settingsMock
-            });
+            const lookup = sinon.stub().returns([]);
+            protectionKeyControllerMock.getSupportedKeySystemMetadataFromSegmentPssh = lookup;
             protectionController.initializeForMedia({ type: 'video' });
             protectionController.setMediaElement({});
             const initData = new Uint8Array([1, 2, 3, 4, 5, 6]).subarray(2, 5);
 
             eventBus.trigger(ProtectionEvents.NEED_KEY, { key: new NeedKey(initData, 'cenc') });
 
-            const passedInitData = keyController.getSupportedKeySystemMetadataFromSegmentPssh.firstCall.args[0];
+            const passedInitData = lookup.firstCall.args[0];
             expect(Array.from(new Uint8Array(passedInitData))).to.deep.equal([3, 4, 5]);
-            protectionController.setMediaElement(null);
         });
 
         describe('hasLicenseBeenApplied', function () {
