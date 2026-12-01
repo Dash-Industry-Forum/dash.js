@@ -3,6 +3,24 @@ import KeySystemMetadata from '../../../../src/streaming/protection/vo/KeySystem
 import ProtectionConstants from '../../../../src/streaming/constants/ProtectionConstants.js';
 
 describe('KeySystemMetadata', () => {
+    describe('constructor', () => {
+        it('takes the key system, key ID, init data, protection data, CDM data and session of the config', () => {
+            const config = {
+                ks: { systemString: ProtectionConstants.WIDEVINE_KEYSTEM_STRING },
+                keyId: 'key-id',
+                initData: new ArrayBuffer(4),
+                protData: { serverURL: 'https://license.example.com/' },
+                cdmData: 'cdm-data',
+                sessionId: 'session-id',
+                sessionType: 'persistent-license'
+            };
+
+            const metadata = new KeySystemMetadata({ ...config, ignored: true });
+
+            expect({ ...metadata }).toEqual(config);
+        });
+    });
+
     describe('getSystemStringsToApply', () => {
         const playReady = { systemString: ProtectionConstants.PLAYREADY_KEYSTEM_STRING };
 

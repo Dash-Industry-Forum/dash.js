@@ -1,7 +1,57 @@
 import { describe, it, beforeEach, expect } from 'vite-plus/test';
 import KeySystemPlayReady from '../../../../src/streaming/protection/drm/KeySystemPlayReady.js';
+import ProtectionConstants from '../../../../src/streaming/constants/ProtectionConstants.js';
 import BASE64 from '../../../../externals/base64.js';
 import Settings from '../../../../src/core/Settings.js';
+
+const PLAYREADY_SYSTEM_ID = [0x9a, 0x04, 0xf0, 0x79, 0x98, 0x40, 0x42, 0x86,
+    0xab, 0x92, 0xe6, 0x5b, 0xe0, 0x88, 0x5f, 0x95];
+const SOAP_ACTION = '"http://schemas.microsoft.com/DRM/2007/03/protocols/AcquireLicense"';
+const CHALLENGE = 'license-challenge';
+
+// One UTF-16 code unit per character, as the PlayReady CDM sends its messages
+function toUtf16(text) {
+    return Uint16Array.from(text, (c) => c.charCodeAt(0)).buffer;
+}
+
+// UTF-8 bytes with an odd length, which the format detection takes for an unwrapped CDM message
+function toOddUtf8(text) {
+    const bytes = new TextEncoder().encode(text);
+    return (bytes.length % 2 === 1 ? bytes : new TextEncoder().encode(`${text} `)).buffer;
+}
+
+function createKeyMessage(headers, challenge = btoa(CHALLENGE)) {
+    const httpHeaders = headers
+        .map(([name, value]) => `<HttpHeader><name>${name}</name><value>${value}</value></HttpHeader>`)
+        .join('');
+    return '<PlayReadyKeyMessage type="LicenseAcquisition"><LicenseAcquisition Version="1">' +
+        `<Challenge encoding="base64encoded">${challenge}</Challenge>` +
+        `<HttpHeaders>${httpHeaders}</HttpHeaders></LicenseAcquisition></PlayReadyKeyMessage>`;
+}
+
+function createWrmHeader(data) {
+    return '<WRMHEADER xmlns="http://schemas.microsoft.com/DRM/2007/03/PlayReadyHeader" version="4.0.0.0">' +
+        `<DATA>${data}</DATA></WRMHEADER>`;
+}
+
+// PlayReady Object: length (4), record count (2), then per record type (2), length (2) and value, all little
+// endian. Record type 1 holds the PlayReady Header as UTF-16LE XML, type 3 an embedded license store.
+function createPlayReadyObject(records) {
+    const values = records.map(({ value }) => new Uint8Array(typeof value === 'string' ? toUtf16(value) : value));
+    const length = 6 + values.reduce((sum, value) => sum + 4 + value.length, 0);
+    const pro = new Uint8Array(length);
+    const view = new DataView(pro.buffer);
+    view.setUint32(0, length, true);
+    view.setUint16(4, records.length, true);
+    let offset = 6;
+    records.forEach(({ type }, i) => {
+        view.setUint16(offset, type, true);
+        view.setUint16(offset + 2, values[i].length, true);
+        pro.set(values[i], offset + 4);
+        offset += 4 + values[i].length;
+    });
+    return pro.buffer;
+}
 
 describe('KeySystemPlayReady', () => {
     const CDM_DATA = '2lfuDn3JoEo0dM324cA5tSv1gNNw65mgysBqNJqtxGUk7ShUOE03N6LK0cryu2roCQtDghmF7cC6xyt1WTA86CmrUNFRjo1tcxQ' +
@@ -44,15 +94,43 @@ describe('KeySystemPlayReady', () => {
         });
     });
 
+    describe('with an incomplete BASE64', () => {
+        it('throws from getInitData when BASE64 has no decodeArray', () => {
+            const keySystem = KeySystemPlayReady(context).getInstance({ BASE64: { decode: BASE64.decode } });
+
+            expect(() => keySystem.getInitData({})).toThrow('Missing config parameter(s)');
+        });
+
+        it('throws a TypeError from getCDMData when BASE64 has decodeArray but no encode', () => {
+            const keySystem = KeySystemPlayReady(context).getInstance({ BASE64: { decodeArray: BASE64.decodeArray } });
+
+            // Current behaviour, not the intended one (#5257): checkConfig tests decodeArray twice, so a BASE64
+            // without encode or decode passes the check and the call fails later with a TypeError
+            expect(() => keySystem.getCDMData(CDM_DATA)).toThrow(TypeError);
+        });
+    });
+
     describe('with config', () => {
+        let settings;
         let keySystem;
 
         function createUnderTest() {
-            return KeySystemPlayReady(context).getInstance({ BASE64, settings: Settings(context).getInstance() });
+            settings = Settings(context).getInstance();
+            return KeySystemPlayReady(context).getInstance({ BASE64, settings });
+        }
+
+        function disableMessageFormatDetection() {
+            settings.update({ streaming: { protection: { detectPlayreadyMessageFormat: false } } });
         }
 
         beforeEach(() => {
             keySystem = createUnderTest();
+        });
+
+        it('exposes the PlayReady UUID, schemeIdURI and system string', () => {
+            expect(keySystem.uuid).toBe(ProtectionConstants.PLAYREADY_UUID);
+            expect(keySystem.schemeIdURI).toBe(`urn:uuid:${ProtectionConstants.PLAYREADY_UUID}`);
+            expect(keySystem.systemString).toBe(ProtectionConstants.PLAYREADY_KEYSTEM_STRING);
         });
 
         it('throws when the message format is neither utf-8 nor utf-16', () => {
@@ -91,6 +169,184 @@ describe('KeySystemPlayReady', () => {
 
             expect(cdmData).toBeInstanceOf(ArrayBuffer);
             expect(String.fromCharCode.apply(null, new Uint16Array(cdmData))).toBe(EXPECTED_CDM_DATA);
+        });
+
+        describe('getInitData', () => {
+            const PRO = [0x01, 0x02, 0x03, 0x04, 0x05];
+            // pssh box: size (4), 'pssh' (4), version and flags (4), PlayReady SystemID (16), data size (4), PRO
+            const EXPECTED_PSSH = new Uint8Array([0, 0, 0, 37, 0x70, 0x73, 0x73, 0x68, 0, 0, 0, 0,
+                ...PLAYREADY_SYSTEM_ID, 0, 0, 0, PRO.length, ...PRO]);
+
+            it('returns the decoded cenc:pssh element', () => {
+                const pssh = btoa(String.fromCharCode(...EXPECTED_PSSH));
+
+                const initData = keySystem.getInitData({ pssh: { __text: pssh }, pro: { __text: 'ignored' } });
+
+                expect(new Uint8Array(initData)).toEqual(EXPECTED_PSSH);
+            });
+
+            ['pro', 'prheader'].forEach((element) => {
+                it(`wraps the decoded ${element} element in a PlayReady pssh box`, () => {
+                    const cpData = { [element]: { __text: btoa(String.fromCharCode(...PRO)) } };
+
+                    const initData = keySystem.getInitData(cpData);
+
+                    expect(initData).toBeInstanceOf(ArrayBuffer);
+                    expect(new Uint8Array(initData)).toEqual(EXPECTED_PSSH);
+                });
+            });
+
+            it('returns null when the ContentProtection element has no pssh, pro or prheader element', () => {
+                expect(keySystem.getInitData({ pssh: null, pro: null, prheader: null })).toBeNull();
+            });
+        });
+
+        describe('getRequestHeadersFromMessage', () => {
+            it('returns the HTTP headers of a UTF-16 PlayReadyKeyMessage', () => {
+                const message = toUtf16(createKeyMessage([['Content-Type', 'application/custom'],
+                    ['SOAPAction', SOAP_ACTION]]));
+
+                const headers = keySystem.getRequestHeadersFromMessage(message);
+
+                expect(headers).toEqual({ 'Content-Type': 'application/custom', SOAPAction: SOAP_ACTION });
+            });
+
+            it('renames a Content header to Content-Type', () => {
+                const message = toUtf16(createKeyMessage([['Content', 'application/custom']]));
+
+                const headers = keySystem.getRequestHeadersFromMessage(message);
+
+                expect(headers).toEqual({ 'Content-Type': 'application/custom' });
+            });
+
+            it('adds the text/xml Content-Type when the message has no Content-Type header', () => {
+                const message = toUtf16(createKeyMessage([['SOAPAction', SOAP_ACTION]]));
+
+                const headers = keySystem.getRequestHeadersFromMessage(message);
+
+                expect(headers).toEqual({ 'Content-Type': 'text/xml; charset=utf-8', SOAPAction: SOAP_ACTION });
+            });
+
+            it('returns only the text/xml Content-Type for a message with an odd number of bytes', () => {
+                const message = toOddUtf8(createKeyMessage([['SOAPAction', SOAP_ACTION]]));
+
+                const headers = keySystem.getRequestHeadersFromMessage(message);
+
+                expect(headers).toEqual({ 'Content-Type': 'text/xml; charset=utf-8' });
+            });
+
+            it('parses a UTF-8 message with an odd number of bytes when the format detection is disabled', () => {
+                disableMessageFormatDetection();
+                keySystem.setPlayReadyMessageFormat('utf-8');
+                const message = toOddUtf8(createKeyMessage([['SOAPAction', SOAP_ACTION]]));
+
+                const headers = keySystem.getRequestHeadersFromMessage(message);
+
+                expect(headers).toEqual({ 'Content-Type': 'text/xml; charset=utf-8', SOAPAction: SOAP_ACTION });
+            });
+        });
+
+        describe('getLicenseRequestFromMessage', () => {
+            it('returns the decoded challenge of a UTF-16 PlayReadyKeyMessage', () => {
+                const message = toUtf16(createKeyMessage([]));
+
+                expect(keySystem.getLicenseRequestFromMessage(message)).toBe(CHALLENGE);
+            });
+
+            it('returns a message that is not a PlayReadyKeyMessage unchanged', () => {
+                // A raw challenge, as sent by CDMs that do not wrap it (e.g. LG smart TVs)
+                const message = toUtf16('<soap:Envelope></soap:Envelope>');
+
+                expect(keySystem.getLicenseRequestFromMessage(message)).toBe(message);
+            });
+
+            it('returns a message with an odd number of bytes unchanged', () => {
+                const message = toOddUtf8(createKeyMessage([]));
+
+                expect(keySystem.getLicenseRequestFromMessage(message)).toBe(message);
+            });
+
+            it('decodes the challenge of a UTF-8 message when the format detection is disabled', () => {
+                disableMessageFormatDetection();
+                keySystem.setPlayReadyMessageFormat('utf-8');
+                const message = toOddUtf8(createKeyMessage([]));
+
+                expect(keySystem.getLicenseRequestFromMessage(message)).toBe(CHALLENGE);
+            });
+
+            it('returns null when the challenge is empty', () => {
+                // An empty CDATA section is a child node with an empty value
+                const message = toUtf16(createKeyMessage([], '<![CDATA[]]>'));
+
+                expect(keySystem.getLicenseRequestFromMessage(message)).toBeNull();
+            });
+        });
+
+        describe('getLicenseServerURLFromInitData', () => {
+            [
+                {
+                    title: 'the LA_URL',
+                    data: '<LA_URL>https://la.example.com/</LA_URL><LUI_URL>https://lui.example.com/</LUI_URL>',
+                    url: 'https://la.example.com/'
+                },
+                {
+                    title: 'the LUI_URL when there is no LA_URL',
+                    data: '<LUI_URL>https://lui.example.com/</LUI_URL>',
+                    url: 'https://lui.example.com/'
+                }
+            ].forEach(({ title, data, url }) => {
+                it(`returns ${title} of the PlayReady Header`, () => {
+                    const initData = createPlayReadyObject([{ type: 1, value: createWrmHeader(data) }]);
+
+                    expect(keySystem.getLicenseServerURLFromInitData(initData)).toBe(url);
+                });
+            });
+
+            it('skips records that are not a PlayReady Header', () => {
+                const initData = createPlayReadyObject([
+                    { type: 3, value: [0x01, 0x02, 0x03, 0x04] },
+                    { type: 1, value: createWrmHeader('<LA_URL>https://la.example.com/</LA_URL>') }
+                ]);
+
+                expect(keySystem.getLicenseServerURLFromInitData(initData)).toBe('https://la.example.com/');
+            });
+
+            [
+                {
+                    title: 'the LUI_URL when the LA_URL is empty',
+                    data: '<LA_URL><![CDATA[]]></LA_URL><LUI_URL>https://lui.example.com/</LUI_URL>',
+                    url: 'https://lui.example.com/'
+                },
+                {
+                    title: 'null when LA_URL and LUI_URL are empty',
+                    data: '<LA_URL><![CDATA[]]></LA_URL><LUI_URL><![CDATA[]]></LUI_URL>',
+                    url: null
+                }
+            ].forEach(({ title, data, url }) => {
+                // An empty CDATA section is a child node with an empty value
+                it(`returns ${title} in a CDATA section`, () => {
+                    const initData = createPlayReadyObject([{ type: 1, value: createWrmHeader(data) }]);
+
+                    expect(keySystem.getLicenseServerURLFromInitData(initData)).toBe(url);
+                });
+            });
+
+            it('returns null when the PlayReady Header has no URL', () => {
+                const initData = createPlayReadyObject([{ type: 1, value: createWrmHeader('<KID>a2lk</KID>') }]);
+
+                expect(keySystem.getLicenseServerURLFromInitData(initData)).toBeNull();
+            });
+
+            it('throws a TypeError when the LA_URL element is empty', () => {
+                const initData = createPlayReadyObject([{
+                    type: 1,
+                    value: createWrmHeader('<LA_URL></LA_URL><LUI_URL>https://lui.example.com/</LUI_URL>')
+                }]);
+
+                // Current behaviour, not the intended one (#5257): childNodes[0] of an empty LA_URL is undefined,
+                // so reading nodeValue throws before the LUI_URL fallback is tried
+                expect(() => keySystem.getLicenseServerURLFromInitData(initData)).toThrow(TypeError);
+            });
         });
     });
 });

@@ -1,4 +1,4 @@
-import { describe, it, beforeEach, expect } from 'vite-plus/test';
+import { describe, it, beforeEach, expect, vi } from 'vite-plus/test';
 import FairPlay from '../../../../src/streaming/protection/servers/FairPlay.js';
 
 describe('FairPlay', () => {
@@ -54,6 +54,48 @@ describe('FairPlay', () => {
 
                 expect(toText(result)).toBe('Hello');
             });
+        });
+
+        [
+            { title: 'a CkcMessage', response: '{"CkcMessage": "SGVsbG8="}' },
+            { title: 'a License', response: '{"License": "SGVsbG8="}' },
+            { title: 'a <ckc> wrapper surrounded by whitespace', response: '\n  <ckc>SGVsbG8=</ckc>\r\n' },
+            { title: 'a base64 CKC split into lines', response: 'SGVs\r\nbG8=' }
+        ].forEach(({ title, response }) => {
+            it(`decodes ${title}`, () => {
+                const result = licenseServerData.getLicenseMessage(toArrayBuffer(response));
+
+                expect(toText(result)).toBe('Hello');
+            });
+        });
+
+        [null, new ArrayBuffer(0)].forEach((response) => {
+            it(`returns ${response ? 'an empty response' : 'null'} unchanged`, () => {
+                expect(licenseServerData.getLicenseMessage(response)).toBe(response);
+            });
+        });
+
+        [
+            { title: 'JSON without a CKC property', response: '{"status": "ok"}' },
+            { title: 'only whitespace', response: ' \n ' }
+        ].forEach(({ title, response }) => {
+            it(`returns a response with ${title} unchanged`, () => {
+                const serverResponse = toArrayBuffer(response);
+
+                expect(licenseServerData.getLicenseMessage(serverResponse)).toBe(serverResponse);
+            });
+        });
+
+        it('decodes the response byte by byte when converting it in one call fails', () => {
+            // String.fromCharCode.apply throws a RangeError for very large responses
+            const fromCharCode = vi.spyOn(String, 'fromCharCode').mockImplementationOnce(() => {
+                throw new RangeError('Maximum call stack size exceeded');
+            });
+
+            const result = licenseServerData.getLicenseMessage(toArrayBuffer('<ckc>SGVsbG8=</ckc>'));
+
+            expect(toText(result)).toBe('Hello');
+            expect(fromCharCode).toHaveBeenCalledWith('<'.charCodeAt(0));
         });
     });
 
