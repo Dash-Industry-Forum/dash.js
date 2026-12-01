@@ -465,7 +465,7 @@ function TextController(config) {
                 (mediaInfo.id ? currentTrackInfo.id === mediaInfo.id : currentTrackInfo.index === mediaInfo.index)) {
                 let currentFragTrack = mediaController.getCurrentTrackFor(Constants.TEXT, streamId);
                 if (mediaInfo.id ? currentFragTrack.id !== mediaInfo.id : currentFragTrack.index !== mediaInfo.index) {
-                    textTracks[streamId].deleteCuesFromTrackIdx(oldTrackIdx);
+                    // Also deletes the cues of the previously loaded fragmented track
                     textSourceBuffers[streamId].setCurrentFragmentedTrackIdx(i);
                 } else if (oldTrackIdx === -1) {
                     // in fragmented use case, if the user selects the older track (the one selected before disabled

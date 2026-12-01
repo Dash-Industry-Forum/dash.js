@@ -291,6 +291,15 @@ describe('IntervalTree', function () {
             expect(intervalTree.getSize()).to.equal(4);
         });
 
+        it('should return false and keep all cues when removing a non-existent cue before all cues', function () {
+            const cuesBefore = intervalTree.getAllCues();
+            const result = intervalTree.removeCue({ startTime: -2, endTime: -1, text: 'Non-existent' });
+
+            expect(result).to.be.false;
+            expect(intervalTree.getSize()).to.equal(4);
+            expect(intervalTree.getAllCues()).to.deep.equal(cuesBefore);
+        });
+
         it('should remove leaf node correctly', function () {
             const leafCue = { startTime: 6, endTime: 8, text: 'Fourth cue' };
 
@@ -363,6 +372,114 @@ describe('IntervalTree', function () {
             const remainingCues = intervalTree.getAllCues();
             expect(remainingCues.some(c => c.text === 'Different text')).to.be.true;
             expect(remainingCues.some(c => c.text === 'Second cue')).to.be.false;
+        });
+    });
+
+    describe('balance after adding and removing cues', function () {
+        // Checks the AVL and interval invariants of a subtree and returns its height
+        function checkNode(node) {
+            if (!node) {
+                return 0;
+            }
+            const leftHeight = checkNode(node.left);
+            const rightHeight = checkNode(node.right);
+            expect(Math.abs(leftHeight - rightHeight), `balance of [${node.start}-${node.end}]`).to.be.at.most(1);
+            expect(node.height, `height of [${node.start}-${node.end}]`).to.equal(1 + Math.max(leftHeight, rightHeight));
+            const leftMaxEnd = node.left ? node.left.maxEnd : 0;
+            const rightMaxEnd = node.right ? node.right.maxEnd : 0;
+            const expectedMaxEnd = Math.max(node.end, leftMaxEnd, rightMaxEnd);
+            expect(node.maxEnd, `maxEnd of [${node.start}-${node.end}]`).to.equal(expectedMaxEnd);
+            return node.height;
+        }
+
+        function checkTree(tree, expectedCues) {
+            checkNode(tree.root);
+            const sortedCues = [...expectedCues].sort((a, b) => a.startTime - b.startTime || a.endTime - b.endTime);
+            expect(tree.getAllCues()).to.deep.equal(sortedCues);
+            expect(tree.getSize()).to.equal(expectedCues.length);
+        }
+
+        function createCue(startTime) {
+            return { startTime, endTime: startTime + 1, text: '' };
+        }
+
+        it('should not throw when a cue is added to a subtree that a removal left unbalanced', function () {
+            const tree = new CueIntervalTree();
+            const cues = new Map();
+            const add = (start) => {
+                const cue = createCue(start);
+                tree.addCue(cue);
+                if (!cues.has(start)) {
+                    cues.set(start, cue);
+                }
+            };
+            const remove = (start) => {
+                expect(tree.removeCue(cues.get(start))).to.be.true;
+                cues.delete(start);
+            };
+
+            [5, 20, 21, 9].forEach(add);
+            remove(5);
+            [10, 24, 13, 15].forEach(add);
+            remove(9);
+            add(13);
+            add(12);
+
+            checkTree(tree, Array.from(cues.values()));
+        });
+
+        it('should stay balanced when old cues are pruned and earlier cues are added again', function () {
+            const tree = new CueIntervalTree();
+            let cues = [];
+            for (let start = 0; start < 200; start += 2) {
+                const cue = createCue(start);
+                tree.addCue(cue);
+                cues.push(cue);
+                // Live pruning: remove the cues more than 20 s behind the newest one
+                cues.filter(c => c.startTime < start - 20).forEach(c => expect(tree.removeCue(c)).to.be.true);
+                cues = cues.filter(c => c.startTime >= start - 20);
+                checkTree(tree, cues);
+            }
+            // Seek back: the cues of the pruned range are added again
+            for (let start = 1; start < 100; start += 2) {
+                const cue = createCue(start);
+                tree.addCue(cue);
+                cues.push(cue);
+                checkTree(tree, cues);
+            }
+        });
+
+        it('should keep its invariants and find the right cues for random additions and removals', function () {
+            let seed = 7;
+            const random = () => {
+                seed = (seed * 1103515245 + 12345) % 2147483648;
+                return seed / 2147483648;
+            };
+
+            for (let run = 0; run < 50; run++) {
+                const tree = new CueIntervalTree();
+                const cues = new Map();
+                for (let i = 0; i < 60; i++) {
+                    if (cues.size > 0 && random() < 0.4) {
+                        const oldest = Math.min(...cues.keys());
+                        expect(tree.removeCue(cues.get(oldest))).to.be.true;
+                        cues.delete(oldest);
+                    } else {
+                        const start = Math.floor(random() * 40);
+                        const cue = createCue(start);
+                        tree.addCue(cue);
+                        if (!cues.has(start)) {
+                            cues.set(start, cue);
+                        }
+                    }
+                    checkTree(tree, Array.from(cues.values()));
+
+                    const queryStart = Math.floor(random() * 40);
+                    const expectedInRange = Array.from(cues.values())
+                        .filter(c => c.startTime < queryStart + 5 && queryStart < c.endTime);
+                    expect(tree.findCuesInRange(queryStart, queryStart + 5)).to.have.deep.members(expectedInRange);
+                }
+            }
         });
     });
 });

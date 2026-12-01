@@ -1,530 +1,317 @@
+import { describe, it, beforeEach, afterEach, expect, vi } from 'vite-plus/test';
 import ABRRulesCollection from '../../../../src/streaming/rules/abr/ABRRulesCollection.js';
 import Settings from '../../../../src/core/Settings.js';
 import SwitchRequest from '../../../../src/streaming/rules/SwitchRequest.js';
 import Constants from '../../../../src/streaming/constants/Constants.js';
+import CustomParametersModel from '../../../../src/streaming/models/CustomParametersModel.js';
 import DashMetricsMock from '../../mocks/DashMetricsMock.js';
 import MediaPlayerModelMock from '../../mocks/MediaPlayerModelMock.js';
-import CustomParametersModel from '../../../../src/streaming/models/CustomParametersModel.js';
-import {expect} from 'chai';
 
-const context = {};
-let abrRulesCollection;
+const {
+    BOLA_RULE, THROUGHPUT_RULE, INSUFFICIENT_BUFFER_RULE, SWITCH_HISTORY_RULE, DROPPED_FRAMES_RULE,
+    LEARN_TO_ADAPT_RULE, LOL_PLUS_RULE
+} = Constants.QUALITY_SWITCH_RULES;
+const { ABANDON_REQUEST_RULE } = Constants.ABANDON_FRAGMENT_RULES;
+const SETTINGS_KEYS = [
+    'throughputRule', 'bolaRule', 'insufficientBufferRule', 'switchHistoryRule', 'droppedFramesRule',
+    'abandonRequestsRule', 'l2ARule', 'loLPRule'
+];
 
-describe('ABRRulesCollection', function () {
+describe('ABRRulesCollection', () => {
+    let context;
+    let settings;
+    let abrRulesCollection;
 
-    let settings = Settings(context).getInstance();
-    let customParametersModel = CustomParametersModel(context).getInstance();
+    // Activates exactly the given rules, by their settings key
+    function activateRules(...activeKeys) {
+        const rules = {};
+        SETTINGS_KEYS.forEach((key) => {
+            rules[key] = { active: activeKeys.includes(key) };
+        });
+        settings.update({ streaming: { abr: { rules } } });
+    }
+
+    function createUnderTest() {
+        const collection = ABRRulesCollection(context).create({
+            dashMetrics: new DashMetricsMock(),
+            mediaPlayerModel: new MediaPlayerModelMock(),
+            settings,
+            customParametersModel: CustomParametersModel(context).getInstance()
+        });
+        collection.initialize();
+        return collection;
+    }
+
+    function ruleNamed(rules, name) {
+        return rules.find((rule) => rule.getClassName() === name);
+    }
+
+    // A custom rule as the app passes it: a factory whose create() returns the rule
+    function customRule(className, methods) {
+        const rule = { getClassName: () => className, ...methods };
+        return () => ({ create: () => rule });
+    }
+
+    function classNames(rules) {
+        return rules.map((rule) => rule.getClassName()).sort();
+    }
 
     beforeEach(() => {
-        settings.reset();
+        context = {};
+        settings = Settings(context).getInstance();
     });
 
-
-    describe('should initialize correctly', function () {
-        it('should contain all quality switch rules that are enabled', function () {
-            settings.update({
-                streaming: {
-                    abr: {
-                        rules: {
-                            throughputRule: {
-                                active: true
-                            },
-                            bolaRule: {
-                                active: true
-                            },
-                            insufficientBufferRule: {
-                                active: true
-                            },
-                            switchHistoryRule: {
-                                active: true
-                            },
-                            droppedFramesRule: {
-                                active: true
-                            },
-                            abandonRequestsRule: {
-                                active: true
-                            },
-                            l2ARule: {
-                                active: false
-                            },
-                            loLPRule: {
-                                active: false
-                            }
-                        }
-                    }
-                }
-            });
-
-            abrRulesCollection = ABRRulesCollection(context).create({
-                dashMetrics: new DashMetricsMock(),
-                mediaPlayerModel: new MediaPlayerModelMock(),
-                settings: Settings(context).getInstance(),
-                customParametersModel
-            });
-            abrRulesCollection.initialize();
-
-            const qualitySwitchRules = abrRulesCollection.getQualitySwitchRules();
-            expect(qualitySwitchRules).to.have.lengthOf(5);
-
-            const expectedRules = [
-                Constants.QUALITY_SWITCH_RULES.BOLA_RULE,
-                Constants.QUALITY_SWITCH_RULES.THROUGHPUT_RULE,
-                Constants.QUALITY_SWITCH_RULES.INSUFFICIENT_BUFFER_RULE,
-                Constants.QUALITY_SWITCH_RULES.SWITCH_HISTORY_RULE,
-                Constants.QUALITY_SWITCH_RULES.DROPPED_FRAMES_RULE]
-            qualitySwitchRules.forEach((rule) => {
-                expect(rule.getClassName()).to.be.oneOf(expectedRules)
-            })
-        });
-
-        it('should contain all abandon fragment rules that are enabled', function () {
-            settings.update({
-                streaming: {
-                    abr: {
-                        rules: {
-                            throughputRule: {
-                                active: true
-                            },
-                            bolaRule: {
-                                active: true
-                            },
-                            insufficientBufferRule: {
-                                active: true
-                            },
-                            switchHistoryRule: {
-                                active: true
-                            },
-                            droppedFramesRule: {
-                                active: true
-                            },
-                            abandonRequestsRule: {
-                                active: true
-                            },
-                            l2ARule: {
-                                active: false
-                            },
-                            loLPRule: {
-                                active: false
-                            }
-                        }
-                    }
-                }
-            });
-
-            abrRulesCollection = ABRRulesCollection(context).create({
-                dashMetrics: new DashMetricsMock(),
-                mediaPlayerModel: new MediaPlayerModelMock(),
-                settings: Settings(context).getInstance(),
-                customParametersModel
-            });
-            abrRulesCollection.initialize();
-
-            const abandonFragmentRules = abrRulesCollection.getAbandonFragmentRules();
-            expect(abandonFragmentRules).to.have.lengthOf(1);
-
-            const expectedRules = [
-                Constants.ABANDON_FRAGMENT_RULES.ABANDON_REQUEST_RULE]
-            abandonFragmentRules.forEach((rule) => {
-                expect(rule.getClassName()).to.be.oneOf(expectedRules)
-            })
-
-        });
-
-        it('should contain BOLA and Throughput rule if no rules are selected', function () {
-            settings.update({
-                streaming: {
-                    abr: {
-                        rules: {
-                            throughputRule: {
-                                active: false
-                            },
-                            bolaRule: {
-                                active: false
-                            },
-                            insufficientBufferRule: {
-                                active: false
-                            },
-                            switchHistoryRule: {
-                                active: false
-                            },
-                            droppedFramesRule: {
-                                active: false
-                            },
-                            abandonRequestsRule: {
-                                active: true
-                            },
-                            l2ARule: {
-                                active: false
-                            },
-                            loLPRule: {
-                                active: false
-                            }
-                        }
-                    }
-                }
-            });
-            abrRulesCollection = ABRRulesCollection(context).create({
-                dashMetrics: new DashMetricsMock(),
-                mediaPlayerModel: new MediaPlayerModelMock(),
-                settings: Settings(context).getInstance(),
-                customParametersModel
-            });
-            abrRulesCollection.initialize();
-            const qualitySwitchRules = abrRulesCollection.getQualitySwitchRules();
-            const expectedRules = [
-                Constants.QUALITY_SWITCH_RULES.BOLA_RULE,
-                Constants.QUALITY_SWITCH_RULES.THROUGHPUT_RULE]
-            qualitySwitchRules.forEach((rule) => {
-                expect(rule.getClassName()).to.be.oneOf(expectedRules)
-            })
-
-        });
-
+    afterEach(() => {
+        abrRulesCollection?.reset();
+        abrRulesCollection = null;
     });
 
-    describe('should update the rules ones settings object is changed', function () {
+    describe('initialize', () => {
+        it('creates the active quality switch rules', () => {
+            activateRules('throughputRule', 'bolaRule', 'insufficientBufferRule', 'switchHistoryRule',
+                'droppedFramesRule', 'abandonRequestsRule');
 
-        it('should update quality switch rules once settings object is changed', function () {
-            settings.update({
-                streaming: {
-                    abr: {
-                        rules: {
-                            throughputRule: {
-                                active: false
-                            },
-                            bolaRule: {
-                                active: false
-                            },
-                            insufficientBufferRule: {
-                                active: true
-                            },
-                            switchHistoryRule: {
-                                active: true
-                            },
-                            droppedFramesRule: {
-                                active: false
-                            },
-                            abandonRequestsRule: {
-                                active: true
-                            },
-                            l2ARule: {
-                                active: false
-                            },
-                            loLPRule: {
-                                active: false
-                            }
-                        }
-                    }
-                }
-            });
+            abrRulesCollection = createUnderTest();
 
-            abrRulesCollection = ABRRulesCollection(context).create({
-                dashMetrics: new DashMetricsMock(),
-                mediaPlayerModel: new MediaPlayerModelMock(),
-                settings,
-                customParametersModel
-            });
-            abrRulesCollection.initialize();
-
-            let qualitySwitchRules = abrRulesCollection.getQualitySwitchRules();
-            let expectedRules = [
-                Constants.QUALITY_SWITCH_RULES.INSUFFICIENT_BUFFER_RULE,
-                Constants.QUALITY_SWITCH_RULES.SWITCH_HISTORY_RULE]
-
-            qualitySwitchRules.forEach((rule) => {
-                expect(rule.getClassName()).to.be.oneOf(expectedRules)
-            })
-
-            settings.update({
-                streaming: {
-                    abr: {
-                        rules: {
-                            throughputRule: {
-                                active: true
-                            },
-                            bolaRule: {
-                                active: true
-                            },
-                            insufficientBufferRule: {
-                                active: false
-                            },
-                            switchHistoryRule: {
-                                active: false
-                            },
-                            droppedFramesRule: {
-                                active: false
-                            },
-                            abandonRequestsRule: {
-                                active: false
-                            },
-                            l2ARule: {
-                                active: false
-                            },
-                            loLPRule: {
-                                active: false
-                            }
-                        }
-                    }
-                }
-            });
-
-            qualitySwitchRules = abrRulesCollection.getQualitySwitchRules();
-            expect(qualitySwitchRules).to.have.lengthOf(2);
-            expectedRules = [
-                Constants.QUALITY_SWITCH_RULES.BOLA_RULE,
-                Constants.QUALITY_SWITCH_RULES.THROUGHPUT_RULE]
-
-            qualitySwitchRules.forEach((rule) => {
-                expect(rule.getClassName()).to.be.oneOf(expectedRules)
-            })
-
-
+            expect(classNames(abrRulesCollection.getQualitySwitchRules())).toEqual([
+                BOLA_RULE, DROPPED_FRAMES_RULE, INSUFFICIENT_BUFFER_RULE, SWITCH_HISTORY_RULE, THROUGHPUT_RULE
+            ].sort());
         });
 
-        it('should update abandon fragment rules once settings object is changed', function () {
-            settings.update({
-                streaming: {
-                    abr: {
-                        rules: {
-                            throughputRule: {
-                                active: true
-                            },
-                            bolaRule: {
-                                active: true
-                            },
-                            insufficientBufferRule: {
-                                active: false
-                            },
-                            switchHistoryRule: {
-                                active: false
-                            },
-                            droppedFramesRule: {
-                                active: false
-                            },
-                            abandonRequestsRule: {
-                                active: false
-                            },
-                            l2ARule: {
-                                active: false
-                            },
-                            loLPRule: {
-                                active: false
-                            }
-                        }
-                    }
-                }
-            });
+        it('creates the active abandon fragment rules', () => {
+            activateRules('throughputRule', 'bolaRule', 'insufficientBufferRule', 'switchHistoryRule',
+                'droppedFramesRule', 'abandonRequestsRule');
 
-            abrRulesCollection = ABRRulesCollection(context).create({
-                dashMetrics: new DashMetricsMock(),
-                mediaPlayerModel: new MediaPlayerModelMock(),
-                settings,
-                customParametersModel
-            });
-            abrRulesCollection.initialize();
+            abrRulesCollection = createUnderTest();
 
-            let rules = abrRulesCollection.getAbandonFragmentRules();
-            expect(rules).to.have.lengthOf(0);
-
-            settings.update({
-                streaming: {
-                    abr: {
-                        rules: {
-                            throughputRule: {
-                                active: true
-                            },
-                            bolaRule: {
-                                active: true
-                            },
-                            insufficientBufferRule: {
-                                active: false
-                            },
-                            switchHistoryRule: {
-                                active: false
-                            },
-                            droppedFramesRule: {
-                                active: false
-                            },
-                            abandonRequestsRule: {
-                                active: true
-                            },
-                            l2ARule: {
-                                active: false
-                            },
-                            loLPRule: {
-                                active: false
-                            }
-                        }
-                    }
-                }
-            });
-
-            rules = abrRulesCollection.getAbandonFragmentRules();
-            expect(rules).to.have.lengthOf(1);
-            const expectedRules = [
-                Constants.ABANDON_FRAGMENT_RULES.ABANDON_REQUEST_RULE]
-
-            rules.forEach((rule) => {
-                expect(rule.getClassName()).to.be.oneOf(expectedRules)
-            })
-
-
-        });
-    })
-
-
-    describe('should return correct switch requests', function () {
-        let customParametersModel = CustomParametersModel(context).getInstance();
-
-        beforeEach(function () {
-            abrRulesCollection = ABRRulesCollection(context).create({
-                dashMetrics: new DashMetricsMock(),
-                mediaPlayerModel: new MediaPlayerModelMock(),
-                settings: Settings(context).getInstance(),
-                customParametersModel
-            });
-            abrRulesCollection.initialize();
+            expect(classNames(abrRulesCollection.getAbandonFragmentRules())).toEqual([ABANDON_REQUEST_RULE]);
         });
 
-        afterEach(function () {
+        it('falls back to BOLA and the throughput rule when no quality switch rule is active', () => {
+            activateRules('abandonRequestsRule');
+
+            abrRulesCollection = createUnderTest();
+
+            expect(classNames(abrRulesCollection.getQualitySwitchRules())).toEqual([BOLA_RULE, THROUGHPUT_RULE]);
+        });
+    });
+
+    it('creates L2A and LoL+ when they are active', () => {
+        activateRules('l2ARule', 'loLPRule');
+
+        abrRulesCollection = createUnderTest();
+
+        expect(classNames(abrRulesCollection.getQualitySwitchRules()))
+            .toEqual([LEARN_TO_ADAPT_RULE, LOL_PLUS_RULE].sort());
+    });
+
+    it('adds the custom rules of the app', () => {
+        activateRules('throughputRule');
+        const customParametersModel = CustomParametersModel(context).getInstance();
+        customParametersModel.addAbrCustomRule(Constants.RULES_TYPES.QUALITY_SWITCH_RULES, 'CustomQuality',
+            customRule('CustomQuality'));
+        customParametersModel.addAbrCustomRule(Constants.RULES_TYPES.ABANDON_FRAGMENT_RULES, 'CustomAbandon',
+            customRule('CustomAbandon'));
+
+        abrRulesCollection = createUnderTest();
+
+        expect(classNames(abrRulesCollection.getQualitySwitchRules())).toEqual(['CustomQuality', THROUGHPUT_RULE]);
+        expect(classNames(abrRulesCollection.getAbandonFragmentRules())).toEqual(['CustomAbandon']);
+    });
+
+    describe('settings updates', () => {
+        it('updates the quality switch rules when the active rules change', () => {
+            activateRules('insufficientBufferRule', 'switchHistoryRule', 'abandonRequestsRule');
+            abrRulesCollection = createUnderTest();
+            const before = classNames(abrRulesCollection.getQualitySwitchRules());
+
+            activateRules('throughputRule', 'bolaRule');
+
+            expect(before).toEqual([INSUFFICIENT_BUFFER_RULE, SWITCH_HISTORY_RULE]);
+            expect(classNames(abrRulesCollection.getQualitySwitchRules())).toEqual([BOLA_RULE, THROUGHPUT_RULE]);
+        });
+
+        it('updates the abandon fragment rules when the active rules change', () => {
+            activateRules('throughputRule', 'bolaRule');
+            abrRulesCollection = createUnderTest();
+            const before = classNames(abrRulesCollection.getAbandonFragmentRules());
+
+            activateRules('throughputRule', 'bolaRule', 'abandonRequestsRule');
+
+            expect(before).toEqual([]);
+            expect(classNames(abrRulesCollection.getAbandonFragmentRules())).toEqual([ABANDON_REQUEST_RULE]);
+        });
+    });
+
+    describe('getBestPossibleSwitchRequest', () => {
+        let rulesContext;
+
+        function stubSwitchRequest(name, switchRequest) {
+            return vi.spyOn(ruleNamed(abrRulesCollection.getQualitySwitchRules(), name), 'getSwitchRequest')
+                .mockReturnValue(switchRequest);
+        }
+
+        beforeEach(() => {
+            activateRules('throughputRule', 'bolaRule', 'insufficientBufferRule');
+            abrRulesCollection = createUnderTest();
+            rulesContext = { getMediaType: () => 'video' };
+        });
+
+        [
+            { bolaState: true, asked: BOLA_RULE, skipped: THROUGHPUT_RULE },
+            { bolaState: false, asked: THROUGHPUT_RULE, skipped: BOLA_RULE }
+        ].forEach(({ bolaState, asked, skipped }) => {
+            it(`asks ${asked} but not ${skipped} when the BOLA state is ${bolaState}`, () => {
+                abrRulesCollection.setBolaState('video', bolaState);
+                const noChange = { representation: SwitchRequest.NO_CHANGE };
+                const askedRule = stubSwitchRequest(asked, noChange);
+                const skippedRule = stubSwitchRequest(skipped, noChange);
+                const otherRule = stubSwitchRequest(INSUFFICIENT_BUFFER_RULE, noChange);
+
+                abrRulesCollection.getBestPossibleSwitchRequest(rulesContext);
+
+                expect(abrRulesCollection.getBolaState('video')).toBe(bolaState);
+                expect(askedRule).toHaveBeenCalledWith(rulesContext);
+                expect(skippedRule).not.toHaveBeenCalled();
+                expect(otherRule).toHaveBeenCalledWith(rulesContext);
+            });
+        });
+
+        it('returns the lowest bitrate among the rules that ask for a change', () => {
+            const low = { representation: { bitrateInKbit: 1000 }, priority: SwitchRequest.PRIORITY.DEFAULT };
+            const high = { representation: { bitrateInKbit: 3000 }, priority: SwitchRequest.PRIORITY.DEFAULT };
+            stubSwitchRequest(THROUGHPUT_RULE, high);
+            stubSwitchRequest(INSUFFICIENT_BUFFER_RULE, low);
+
+            expect(abrRulesCollection.getBestPossibleSwitchRequest(rulesContext)).toBe(low);
+        });
+
+        it('returns NO_CHANGE when no rule asks for a change', () => {
+            stubSwitchRequest(THROUGHPUT_RULE, { representation: SwitchRequest.NO_CHANGE });
+            stubSwitchRequest(INSUFFICIENT_BUFFER_RULE, { representation: SwitchRequest.NO_CHANGE });
+
+            expect(abrRulesCollection.getBestPossibleSwitchRequest(rulesContext).representation)
+                .toBe(SwitchRequest.NO_CHANGE);
+        });
+    });
+
+    describe('shouldAbandonFragment', () => {
+        it('returns the abandon request of a rule and forces the abandonment', () => {
+            activateRules('throughputRule', 'abandonRequestsRule');
+            abrRulesCollection = createUnderTest();
+            const abandonRequest = {
+                representation: { bitrateInKbit: 1000 },
+                priority: SwitchRequest.PRIORITY.DEFAULT,
+                reason: {}
+            };
+            vi.spyOn(abrRulesCollection.getAbandonFragmentRules()[0], 'shouldAbandon').mockReturnValue(abandonRequest);
+
+            const switchRequest = abrRulesCollection.shouldAbandonFragment({});
+
+            expect(switchRequest).toBe(abandonRequest);
+            expect(switchRequest.reason.forceAbandon).toBe(true);
+        });
+    });
+
+    describe('rule lifecycle', () => {
+        it('passes clearDataForStream and handleNewMediaInfo to the rules that support them', () => {
+            const clearDataForStream = vi.fn();
+            const handleNewMediaInfo = vi.fn();
+            CustomParametersModel(context).getInstance().addAbrCustomRule(Constants.RULES_TYPES.QUALITY_SWITCH_RULES,
+                'Custom', customRule('Custom', { clearDataForStream, handleNewMediaInfo }));
+            CustomParametersModel(context).getInstance().addAbrCustomRule(Constants.RULES_TYPES.ABANDON_FRAGMENT_RULES,
+                'CustomAbandon', customRule('CustomAbandon', { handleNewMediaInfo }));
+            abrRulesCollection = createUnderTest();
+            const mediaInfo = { type: 'video' };
+
+            abrRulesCollection.clearDataForStream('streamId');
+            abrRulesCollection.handleNewMediaInfo(mediaInfo);
+
+            expect(clearDataForStream).toHaveBeenCalledWith('streamId');
+            expect(handleNewMediaInfo).toHaveBeenCalledTimes(2);
+            expect(handleNewMediaInfo).toHaveBeenCalledWith(mediaInfo);
+        });
+
+        it('resets the rules and stops following the settings on reset', () => {
+            const reset = vi.fn();
+            CustomParametersModel(context).getInstance().addAbrCustomRule(Constants.RULES_TYPES.QUALITY_SWITCH_RULES,
+                'Custom', customRule('Custom', { reset }));
+            abrRulesCollection = createUnderTest();
+
             abrRulesCollection.reset();
+            activateRules('throughputRule');
+
+            expect(reset).toHaveBeenCalledOnce();
+            expect(abrRulesCollection.getQualitySwitchRules()).toEqual([]);
         });
-
-        it('should return an empty SwitchRequest when getMaxQuality function is called and rulesContext is undefined', function () {
-            const maxQuality = abrRulesCollection.getBestPossibleSwitchRequest();
-
-            expect(maxQuality.representation).to.be.equal(SwitchRequest.NO_CHANGE);
-        });
-
-        it('should return an empty SwitchRequest when shouldAbandonFragment function is called and rulesContext is undefined', function () {
-            const shouldAbandonFragment = abrRulesCollection.shouldAbandonFragment();
-
-            expect(shouldAbandonFragment.representation).to.be.equal(SwitchRequest.NO_CHANGE);
-        });
-
-        it('should return correct switch request for a single item', () => {
-            const srArray = [{
-                quality: 5,
-                priority: SwitchRequest.PRIORITY.WEAK,
-                reason: {
-                    throughput: 1000
-                }
-            }];
-
-            const sr = abrRulesCollection.getMinSwitchRequest(srArray);
-
-            expect(sr.quality).to.be.equal(5);
-            expect(sr.reason.throughput).to.be.equal(1000);
-        });
-
-        it('should return correct switch request in getMinSwitchRequest for multiple items with similar priorities', () => {
-            const srArray = [
-                {
-                    quality: 6,
-                    representation: { bitrateInKbit: 60 },
-                    priority: SwitchRequest.PRIORITY.WEAK,
-                    reason: {
-                        throughput: 60
-                    }
-                },
-                {
-                    quality: 4,
-                    representation: { bitrateInKbit: 40 },
-                    priority: SwitchRequest.PRIORITY.WEAK,
-                    reason: {
-                        throughput: 40
-                    }
-                },
-                {
-                    quality: 5,
-                    representation: { bitrateInKbit: 50 },
-                    priority: SwitchRequest.PRIORITY.WEAK,
-                    reason: {
-                        throughput: 50
-                    }
-                }
-            ];
-
-            const sr = abrRulesCollection.getMinSwitchRequest(srArray);
-
-            expect(sr.quality).to.be.equal(4);
-            expect(sr.reason.throughput).to.be.equal(40);
-        });
-
-        it('should return correct switch request in getMinSwitchRequest for multiple items with different priorities', () => {
-            const srArray = [
-                {
-                    quality: 6,
-                    priority: SwitchRequest.PRIORITY.DEFAULT,
-                    reason: {
-                        throughput: 60
-                    }
-                },
-                {
-                    quality: 5,
-                    priority: SwitchRequest.PRIORITY.STRONG,
-                    reason: {
-                        throughput: 50
-                    }
-                },
-                {
-                    quality: 7,
-                    priority: SwitchRequest.PRIORITY.WEAK,
-                    reason: {
-                        throughput: 70
-                    }
-                }
-            ];
-
-            const sr = abrRulesCollection.getMinSwitchRequest(srArray);
-
-            expect(sr.quality).to.be.equal(5);
-            expect(sr.reason.throughput).to.be.equal(50);
-        });
-
-        it('should return correct switch request in getMinSwitchRequest for multiple items with different and similar priorities', () => {
-            const srArray = [
-                {
-                    quality: 6,
-                    representation: { bitrateInKbit: 60 },
-                    priority: SwitchRequest.PRIORITY.DEFAULT,
-                    reason: {
-                        throughput: 60
-                    }
-                },
-                {
-                    quality: 5,
-                    representation: { bitrateInKbit: 50 },
-                    priority: SwitchRequest.PRIORITY.STRONG,
-                    reason: {
-                        throughput: 50
-                    }
-                },
-                {
-                    quality: 4,
-                    representation: { bitrateInKbit: 40 },
-                    priority: SwitchRequest.PRIORITY.STRONG,
-                    reason: {
-                        throughput: 40
-                    }
-                },
-                {
-                    quality: 7,
-                    representation: { bitrateInKbit: 70},
-                    priority: SwitchRequest.PRIORITY.WEAK,
-                    reason: {
-                        throughput: 70
-                    }
-                }
-            ];
-
-            const sr = abrRulesCollection.getMinSwitchRequest(srArray);
-
-            expect(sr.quality).to.be.equal(4);
-            expect(sr.reason.throughput).to.be.equal(40);
-        });
-
     });
 
+    describe('switch requests', () => {
+        beforeEach(() => {
+            abrRulesCollection = createUnderTest();
+        });
 
+        function switchRequest(bitrateInKbit, priority) {
+            return { representation: { bitrateInKbit }, priority, reason: { throughput: bitrateInKbit } };
+        }
+
+        it('getBestPossibleSwitchRequest returns NO_CHANGE without a rules context', () => {
+            expect(abrRulesCollection.getBestPossibleSwitchRequest().representation).toBe(SwitchRequest.NO_CHANGE);
+        });
+
+        it('shouldAbandonFragment returns NO_CHANGE without a rules context', () => {
+            expect(abrRulesCollection.shouldAbandonFragment().representation).toBe(SwitchRequest.NO_CHANGE);
+        });
+
+        it('getMinSwitchRequest returns nothing for no requests', () => {
+            expect(abrRulesCollection.getMinSwitchRequest([])).toBeUndefined();
+        });
+
+        it('getMinSwitchRequest prefers DEFAULT over WEAK priority and ignores NO_CHANGE', () => {
+            const requests = [
+                { representation: SwitchRequest.NO_CHANGE, priority: SwitchRequest.PRIORITY.STRONG },
+                switchRequest(40, SwitchRequest.PRIORITY.WEAK),
+                switchRequest(60, SwitchRequest.PRIORITY.DEFAULT)
+            ];
+
+            expect(abrRulesCollection.getMinSwitchRequest(requests)).toBe(requests[2]);
+        });
+
+        it('getMinSwitchRequest returns the only request', () => {
+            const requests = [switchRequest(5, SwitchRequest.PRIORITY.WEAK)];
+
+            expect(abrRulesCollection.getMinSwitchRequest(requests)).toBe(requests[0]);
+        });
+
+        it('getMinSwitchRequest returns the lowest bitrate among requests of the same priority', () => {
+            const requests = [
+                switchRequest(60, SwitchRequest.PRIORITY.WEAK),
+                switchRequest(40, SwitchRequest.PRIORITY.WEAK),
+                switchRequest(50, SwitchRequest.PRIORITY.WEAK)
+            ];
+
+            expect(abrRulesCollection.getMinSwitchRequest(requests)).toBe(requests[1]);
+        });
+
+        it('getMinSwitchRequest returns the request with the strongest priority', () => {
+            const requests = [
+                switchRequest(60, SwitchRequest.PRIORITY.DEFAULT),
+                switchRequest(50, SwitchRequest.PRIORITY.STRONG),
+                switchRequest(70, SwitchRequest.PRIORITY.WEAK)
+            ];
+
+            expect(abrRulesCollection.getMinSwitchRequest(requests)).toBe(requests[1]);
+        });
+
+        it('getMinSwitchRequest returns the lowest bitrate among the requests with the strongest priority', () => {
+            const requests = [
+                switchRequest(60, SwitchRequest.PRIORITY.DEFAULT),
+                switchRequest(50, SwitchRequest.PRIORITY.STRONG),
+                switchRequest(40, SwitchRequest.PRIORITY.STRONG),
+                switchRequest(70, SwitchRequest.PRIORITY.WEAK)
+            ];
+
+            expect(abrRulesCollection.getMinSwitchRequest(requests)).toBe(requests[2]);
+        });
+    });
 });
