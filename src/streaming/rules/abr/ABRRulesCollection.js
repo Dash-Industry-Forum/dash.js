@@ -228,6 +228,7 @@ function ABRRulesCollection(config) {
     }
 
     function _removeRuleFromArray(arr, ruleName) {
+        arr.filter(rule => rule.getClassName() === ruleName).forEach(_resetRule);
         return arr.filter((rule) => {
             return rule.getClassName() !== ruleName
         })

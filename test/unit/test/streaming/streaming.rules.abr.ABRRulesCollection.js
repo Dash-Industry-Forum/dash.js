@@ -437,6 +437,37 @@ describe('ABRRulesCollection', () => {
             expect(handleNewMediaInfo).toHaveBeenCalledWith(mediaInfo);
         });
 
+        it('resets a built-in rule that is deactivated and keeps the active ones', () => {
+            activateRules('throughputRule', 'bolaRule', 'insufficientBufferRule', 'abandonRequestsRule');
+            abrRulesCollection = createUnderTest();
+            const resets = [BOLA_RULE, THROUGHPUT_RULE, INSUFFICIENT_BUFFER_RULE].map(name =>
+                vi.spyOn(ruleNamed(abrRulesCollection.getQualitySwitchRules(), name), 'reset'));
+            const abandonReset = vi.spyOn(ruleNamed(abrRulesCollection.getAbandonFragmentRules(), ABANDON_REQUEST_RULE),
+                'reset');
+
+            activateRules('throughputRule', 'insufficientBufferRule');
+
+            const [bolaReset, throughputReset, insufficientBufferReset] = resets;
+            expect(bolaReset).toHaveBeenCalledOnce();
+            expect(abandonReset).toHaveBeenCalledOnce();
+            expect(throughputReset).not.toHaveBeenCalled();
+            expect(insufficientBufferReset).not.toHaveBeenCalled();
+        });
+
+        it('resets the fallback BOLA rule once a quality switch rule is activated', () => {
+            activateRules('abandonRequestsRule');
+            abrRulesCollection = createUnderTest();
+            const bolaReset = vi.spyOn(ruleNamed(abrRulesCollection.getQualitySwitchRules(), BOLA_RULE), 'reset');
+            const throughput = ruleNamed(abrRulesCollection.getQualitySwitchRules(), THROUGHPUT_RULE);
+            const throughputReset = vi.spyOn(throughput, 'reset');
+
+            activateRules('throughputRule');
+
+            expect(bolaReset).toHaveBeenCalledOnce();
+            expect(throughputReset).not.toHaveBeenCalled();
+            expect(abrRulesCollection.getQualitySwitchRules()).toEqual([throughput]);
+        });
+
         it('resets the instance of a custom rule that the app removes', () => {
             const reset = vi.fn();
             const customParametersModel = CustomParametersModel(context).getInstance();
