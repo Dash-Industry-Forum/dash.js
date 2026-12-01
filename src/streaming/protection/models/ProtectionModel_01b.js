@@ -408,7 +408,7 @@ function ProtectionModel_01b(config) {
                         }
 
                         if (sessionToken) {
-                            let message = ArrayBuffer.isView(event.message) ? event.message.buffer : event.message;
+                            const message = Utils.bufferSourceToArrayBuffer(event.message);
 
                             // For ClearKey, the spec mandates that you pass this message to the
                             // addKey method, so we always save it to the token since there is no

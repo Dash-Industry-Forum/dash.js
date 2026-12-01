@@ -390,7 +390,7 @@ function ProtectionModel_3Feb2014(config) {
                         });
                         break;
                     case api.message:
-                        let message = ArrayBuffer.isView(event.message) ? event.message.buffer : event.message;
+                        const message = Utils.bufferSourceToArrayBuffer(event.message);
                         eventBus.trigger(events.INTERNAL_KEY_MESSAGE, {
                             data: new KeyMessage(this, message, event.destinationURL)
                         });

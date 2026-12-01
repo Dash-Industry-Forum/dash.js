@@ -501,7 +501,7 @@ function DefaultProtectionModel(config) {
             },
 
             _onKeyMessage: function (event) {
-                let message = ArrayBuffer.isView(event.message) ? event.message.buffer : event.message;
+                const message = Utils.bufferSourceToArrayBuffer(event.message);
                 eventBus.trigger(events.INTERNAL_KEY_MESSAGE, {
                     data: new KeyMessage(this, message, undefined, event.messageType)
                 });
