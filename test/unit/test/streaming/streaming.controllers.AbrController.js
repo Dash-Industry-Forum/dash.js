@@ -467,6 +467,7 @@ describe('AbrController', () => {
 
             expect(qualityChangeRequested).toHaveBeenCalledOnce();
             expect(qualityChangeRequested.mock.calls[0][0].oldRepresentation).toBeNull();
+            expect(qualityChangeRequested.mock.calls[0][0].newRepresentation).toBe(enhancement);
             expect(qualityChangeRequested.mock.calls[0][0].newRepresentation.dependentRepresentation).toBe(base);
         });
 

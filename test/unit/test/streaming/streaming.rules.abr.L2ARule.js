@@ -44,11 +44,11 @@ describe('L2ARule', () => {
         return l2aRule.getSwitchRequest(rulesContext);
     }
 
-    // Starts at r0 and leaves the startup state once a segment is in the buffer
+    // Starts at r0 and leaves the startup state with a loaded segment and exactly the 1.5 s target buffer
     function enterSteadyState() {
         const throughputBefore = throughputInKbit;
         throughputInKbit = 500;
-        bufferLevel = 2;
+        bufferLevel = 1.5;
         l2aRule.getSwitchRequest(rulesContext);
         fragmentLoaded(0);
         l2aRule.getSwitchRequest(rulesContext);

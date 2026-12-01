@@ -62,8 +62,10 @@ describe('LoLpWeightSelector', () => {
             expect(qoeEvaluator.calculateSingleUseQoe).toHaveBeenCalledTimes(2 * Math.pow(5, 4));
         });
 
-        it('passes the weighted rebuffering and latency of each candidate to the QoE evaluator', () => {
-            // 2 s of 2 Mbit/s at 1 Mbit/s take 4 s, the buffer drains to 1 s: 3 s of rebuffering
+        it('passes the bitrate, rebuffering and latency of each candidate to the QoE evaluator', () => {
+            // Current behaviour, not the intended one (#5244): the bitrate is in bit/s, but LoLpRule sets the
+            // evaluator up in kbit/s. 2 s of 2 Mbit/s at 1 Mbit/s take 4 s and the buffer drains from 3 s to 1 s.
+            // The selector passes 4 s - 1 s = 3 s of rebuffering instead of the 1 s stall.
             weightSelector.findWeightVector([neuron(2000000, 0.5)], 1, 3, 0, 1000000, 1.05);
 
             expect(qoeEvaluator.calculateSingleUseQoe).toHaveBeenCalledWith(2000000, 3 / 0.2, 0.5 / 0.2, 1.05);

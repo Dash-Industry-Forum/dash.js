@@ -74,6 +74,16 @@ describe('SwitchHistoryRule', () => {
             expect(switchRequest.representation).toBe(representations[0]);
         });
 
+        it('keeps a Representation without drops when only the lower ones were dropped from', () => {
+            // r0 alone has too few samples; together with r1 the drops exceed the threshold
+            switchRequests = { r0: { drops: 1, noDrops: 3 }, r1: { drops: 0, noDrops: 4 } };
+
+            const switchRequest = switchHistoryRule.getSwitchRequest(rulesContext);
+
+            expect(switchRequest.representation).toBe(representations[1]);
+            expect(switchRequest.reason).toEqual(expect.objectContaining({ drops: 1, noDrops: 7 }));
+        });
+
         it('keeps the Representation that only had drops (drops / noDrops divides by zero)', () => {
             // RulesContextMock reports { drops: 10, noDrops: 0 } for Representation 1
             const switchRequest = switchHistoryRule.getSwitchRequest(new RulesContextMock());
@@ -83,8 +93,7 @@ describe('SwitchHistoryRule', () => {
 
         [
             { title: 'with fewer than 8 samples', requests: { r1: { drops: 1, noDrops: 6 } } },
-            { title: 'without drops', requests: { r1: { drops: 0, noDrops: 8 } } },
-            { title: 'for a Representation that was not dropped from', requests: { r2: { drops: 0, noDrops: 12 } } }
+            { title: 'without drops', requests: { r1: { drops: 0, noDrops: 8 } } }
         ].forEach(({ title, requests }) => {
             it(`returns NO_CHANGE ${title}`, () => {
                 switchRequests = requests;

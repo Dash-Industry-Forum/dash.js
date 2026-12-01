@@ -22,8 +22,9 @@ describe('AbandonRequestsRule', () => {
         });
     }
 
-    // Six traces of 10 kB in 100 ms each. The first one only holds the latency, so the rule measures 50 kB in
-    // 500 ms: 800 kbit/s. The remaining 940 kB of the 4 Mbit/s segment would take about 10 s.
+    // Six traces of 10 kB. The first one takes 600 ms because it holds the latency, the others 100 ms. The rule
+    // skips the first one and measures 50 kB in 500 ms: 800 kbit/s. With the first trace it would be 436 kbit/s.
+    // The remaining 940 kB of the 4 Mbit/s segment would take about 10 s.
     function createRequest(overrides = {}) {
         return {
             index: 5,
@@ -31,7 +32,7 @@ describe('AbandonRequestsRule', () => {
             firstByteDate: new Date(NOW - 1000),
             bytesLoaded: 60000,
             bytesTotal: 1000000,
-            traces: Array.from({ length: 6 }, () => ({ b: [10000], d: 100 })),
+            traces: Array.from({ length: 6 }, (trace, index) => ({ b: [10000], d: index === 0 ? 600 : 100 })),
             representation: representations[2],
             ...overrides
         };
