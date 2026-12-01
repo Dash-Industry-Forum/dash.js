@@ -100,8 +100,10 @@ function BolaRule(config) {
         const streamId = e.streamId;
         // if audio buffer runs empty (due to track switch for example) then reset placeholder buffer only for audio
         // (to avoid decrease video BOLA quality)
-        const stateDict = mediaType === Constants.AUDIO ? [Constants.AUDIO] : bolaStateDict[streamId];
-        for (const mediaType in stateDict) {
+        const mediaTypes = mediaType === Constants.AUDIO
+            ? [Constants.AUDIO]
+            : Object.keys(bolaStateDict[streamId] || {});
+        for (const mediaType of mediaTypes) {
             if (bolaStateDict[streamId] && bolaStateDict[streamId].hasOwnProperty(mediaType) &&
                 bolaStateDict[streamId][mediaType].state === BOLA_STATE_STEADY) {
                 bolaStateDict[streamId][mediaType].placeholderBuffer = 0;

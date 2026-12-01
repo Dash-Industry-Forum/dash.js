@@ -115,7 +115,7 @@ describe('BolaRule', () => {
             isPlayingAtTopQuality: vi.fn((rep) => rep === representations[representations.length - 1])
         };
         rulesContext = {
-            getMediaType: () => Constants.VIDEO,
+            getMediaType: () => mediaInfo.type,
             getMediaInfo: () => mediaInfo,
             getStreamInfo: () => ({ id: STREAM_ID }),
             getScheduleController: () => scheduleController,
@@ -387,6 +387,29 @@ describe('BolaRule', () => {
 
             expect(switchRequest.reason.placeholderBuffer).toBe(0);
             expect(switchRequest.representation).toBe(representations[0]);
+        });
+
+        it('clears only the audio placeholder buffer when the audio buffer runs empty', () => {
+            // Video is in the steady state, audio enters it as well. Both build up a placeholder buffer. The last
+            // calls before the event leave no time to add to the placeholder buffer on the calls after it.
+            bufferLevel = 5;
+            waitBetweenCalls(4000);
+            mediaInfo.type = Constants.AUDIO;
+            enterSteadyState();
+            waitBetweenCalls(4000);
+            const audioBefore = bolaRule.getSwitchRequest(rulesContext);
+            mediaInfo.type = Constants.VIDEO;
+            const videoBefore = bolaRule.getSwitchRequest(rulesContext);
+
+            eventBus.trigger(MediaPlayerEvents.BUFFER_EMPTY, { mediaType: Constants.AUDIO, streamId: STREAM_ID });
+            const video = bolaRule.getSwitchRequest(rulesContext);
+            mediaInfo.type = Constants.AUDIO;
+            const audio = bolaRule.getSwitchRequest(rulesContext);
+
+            expect(audioBefore.reason.placeholderBuffer).toBeGreaterThan(0);
+            expect(videoBefore.reason.placeholderBuffer).toBeGreaterThan(0);
+            expect(audio.reason.placeholderBuffer).toBe(0);
+            expect(video.reason.placeholderBuffer).toBe(videoBefore.reason.placeholderBuffer);
         });
 
         it('deflates the placeholder buffer to the minimum buffer level of r1 when a download at r1 is abandoned', () => {
