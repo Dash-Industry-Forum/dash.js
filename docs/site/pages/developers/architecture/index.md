@@ -13,11 +13,19 @@ The diagram below shows the main runtime components and how media data travels f
 Extensions buffer of the browser.
 
 <!-- Generated with Archify from docs/diagrams/architecture-overview.archify.json -->
-![dash.js architecture overview: the web app calls MediaPlayer, which drives StreamController. StreamController loads the manifest through ManifestLoader, queries it through DashAdapter and activates one Stream per period. Each Stream creates one StreamProcessor per media type, which asks AbrController for the quality, loads segments through HTTPLoader from the CDN and appends them to the browser. The optional Protection module handles DRM.](/assets/images/architecture/overview-light.svg){.only-light}
-![dash.js architecture overview: the web app calls MediaPlayer, which drives StreamController. StreamController loads the manifest through ManifestLoader, queries it through DashAdapter and activates one Stream per period. Each Stream creates one StreamProcessor per media type, which asks AbrController for the quality, loads segments through HTTPLoader from the CDN and appends them to the browser. The optional Protection module handles DRM.](/assets/images/architecture/overview-dark.svg){.only-dark}
+<div class="diagram">
 
-The dashed purple arrow is an event on the [EventBus](event-bus.html); all other arrows are direct calls. Red arrows
-belong to the optional `Protection` module. For readability the diagram leaves out `PlaybackController` (play, pause,
+[![dash.js architecture overview: the web app calls MediaPlayer, which drives StreamController. StreamController loads the manifest through ManifestLoader, queries it through DashAdapter and activates one Stream per period. Each Stream creates one StreamProcessor per media type, which asks AbrController for the quality, loads segments through HTTPLoader from the CDN and appends them to the browser. The optional Protection module handles DRM.](/assets/images/architecture/overview-light.svg){.only-light}](../../../assets/images/architecture/overview-light.svg){target="_blank" rel="noreferrer"}
+[![dash.js architecture overview: the web app calls MediaPlayer, which drives StreamController. StreamController loads the manifest through ManifestLoader, queries it through DashAdapter and activates one Stream per period. Each Stream creates one StreamProcessor per media type, which asks AbrController for the quality, loads segments through HTTPLoader from the CDN and appends them to the browser. The optional Protection module handles DRM.](/assets/images/architecture/overview-dark.svg){.only-dark}](../../../assets/images/architecture/overview-dark.svg){target="_blank" rel="noreferrer"}
+
+</div>
+
+The dashed purple arrow is an event on the [EventBus](event-bus.html); the other arrows are calls, some of them
+simplified. The arrows from `StreamProcessor` stand for its internal controllers: `ScheduleController` asks
+`AbrController` for the quality, `FragmentModel` loads segments through `FragmentLoader` and `URLLoader`, and
+`BufferController` appends them through `SourceBufferSink` (see [Playback Pipeline](playback-pipeline.html)).
+`ManifestLoader` also reaches `HTTPLoader` through `URLLoader`. Red arrows belong to the optional `Protection` module. Select the diagram to open it
+at full size. For readability the diagram leaves out `PlaybackController` (play, pause,
 seek), `GapController`, `CatchupController`, `TimeSyncController` and `TextController`.
 
 ## The layers

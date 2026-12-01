@@ -25,6 +25,17 @@ html:not(.dark) .only-dark {
     display: none;
 }
 
+/* Diagrams: on narrow screens keep them at a readable size and scroll horizontally */
+.vp-doc .diagram {
+    overflow-x: auto;
+}
+
+@media (max-width: 767px) {
+    .vp-doc .diagram img {
+        min-width: 720px;
+    }
+}
+
 /* Keep the logo readable in the navbar */
 .VPNavBarTitle .logo {
     height: 24px;

@@ -9,14 +9,20 @@ with a single responsibility. The [Architecture](index.html) overview shows how 
 the diagram below shows one iteration of the loop that every `StreamProcessor` runs for its media type.
 
 <!-- Generated with Archify from docs/diagrams/playback-loop.archify.json -->
-![One iteration of the schedule, load and append loop: ScheduleController checks the quality with AbrController and fires MEDIA_FRAGMENT_NEEDED. StreamProcessor gets the next FragmentRequest from DashHandler and executes it through FragmentModel, which loads the segment from the CDN. MEDIA_FRAGMENT_LOADED hands the bytes to BufferController; after the append, BYTES_APPENDED_END_FRAGMENT makes StreamProcessor restart the schedule timer.](/assets/images/architecture/playback-loop-light.svg){.only-light}
-![One iteration of the schedule, load and append loop: ScheduleController checks the quality with AbrController and fires MEDIA_FRAGMENT_NEEDED. StreamProcessor gets the next FragmentRequest from DashHandler and executes it through FragmentModel, which loads the segment from the CDN. MEDIA_FRAGMENT_LOADED hands the bytes to BufferController; after the append, BYTES_APPENDED_END_FRAGMENT makes StreamProcessor restart the schedule timer.](/assets/images/architecture/playback-loop-dark.svg){.only-dark}
+<div class="diagram">
+
+[![One iteration of the schedule, load and append loop: ScheduleController checks the quality with AbrController and fires MEDIA_FRAGMENT_NEEDED. StreamProcessor gets the next FragmentRequest from DashHandler and executes it through FragmentModel, which loads the segment from the CDN. MEDIA_FRAGMENT_LOADED hands the bytes to BufferController; after the append, BYTES_APPENDED_END_FRAGMENT makes StreamProcessor restart the schedule timer.](/assets/images/architecture/playback-loop-light.svg){.only-light}](../../../assets/images/architecture/playback-loop-light.svg){target="_blank" rel="noreferrer"}
+[![One iteration of the schedule, load and append loop: ScheduleController checks the quality with AbrController and fires MEDIA_FRAGMENT_NEEDED. StreamProcessor gets the next FragmentRequest from DashHandler and executes it through FragmentModel, which loads the segment from the CDN. MEDIA_FRAGMENT_LOADED hands the bytes to BufferController; after the append, BYTES_APPENDED_END_FRAGMENT makes StreamProcessor restart the schedule timer.](/assets/images/architecture/playback-loop-dark.svg){.only-dark}](../../../assets/images/architecture/playback-loop-dark.svg){target="_blank" rel="noreferrer"}
+
+</div>
 
 Dashed purple arrows are events on the [EventBus](event-bus.html). *Loader* stands for `FragmentModel`,
 `FragmentLoader` and `FragmentController` together with the `net/` stack (`URLLoader`, `HTTPLoader`); between the
 HTTP response and `MEDIA_FRAGMENT_LOADED` they pass the data on through the `LOADING_COMPLETED` and
 `FRAGMENT_LOADING_COMPLETED` events. *Buffer* appends through `SourceBufferSink` to the MSE `SourceBuffer`. If
-`AbrController` switches the quality, the next iteration requests an init segment first (`INIT_FRAGMENT_NEEDED`).
+`AbrController` switches the quality, the next iteration fires `INIT_FRAGMENT_NEEDED` instead: `StreamProcessor`
+appends the init segment from the cache if it has it, requests it otherwise, and continues with the media segment
+directly if the Representation has no init segment. Select the diagram to open it at full size.
 
 ## The hierarchy
 
