@@ -594,6 +594,63 @@ describe('BolaRule', () => {
         expect(switchRequest.reason.state).toBe(ONE_BITRATE);
     });
 
+    // Every event that clears the placeholder buffer must also drop the time before the event. Otherwise the next
+    // decision in the steady state adds this time back to the placeholder buffer.
+    describe('time before an event that clears the placeholder buffer', () => {
+        // Builds up a placeholder buffer in the steady state, waits, triggers the event and returns the reason of the
+        // first decision in the steady state after it. A new rule instance per call keeps the runs independent.
+        function reasonAfterEvent({ mediaType, trigger, returnToSteadyState }, msBeforeEvent) {
+            bolaRule.reset();
+            bolaRule = createUnderTest();
+            mediaInfo.type = mediaType;
+            enterSteadyState();
+            bufferLevel = 5;
+            waitBetweenCalls(4000);
+            vi.advanceTimersByTime(msBeforeEvent);
+
+            trigger();
+            if (returnToSteadyState) {
+                returnToSteadyState();
+            }
+            return bolaRule.getSwitchRequest(rulesContext).reason;
+        }
+
+        [
+            {
+                title: 'the video buffer runs empty',
+                mediaType: Constants.VIDEO,
+                trigger: () => eventBus.trigger(MediaPlayerEvents.BUFFER_EMPTY,
+                    { mediaType: Constants.VIDEO, streamId: STREAM_ID })
+            },
+            {
+                title: 'the audio buffer runs empty',
+                mediaType: Constants.AUDIO,
+                trigger: () => eventBus.trigger(MediaPlayerEvents.BUFFER_EMPTY,
+                    { mediaType: Constants.AUDIO, streamId: STREAM_ID })
+            },
+            {
+                title: 'the player seeks',
+                mediaType: Constants.VIDEO,
+                trigger: () => eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { streamId: STREAM_ID }),
+                // The startup state needs a downloaded segment to leave, which also adds an HTTP request metric
+                returnToSteadyState: () => {
+                    bolaRule.getSwitchRequest(rulesContext);
+                    fragmentLoaded(10, 2);
+                    httpRequestAdded();
+                    bolaRule.getSwitchRequest(rulesContext);
+                }
+            }
+        ].forEach((event) => {
+            it(`does not add the time before the event when ${event.title}`, () => {
+                const withoutWait = reasonAfterEvent(event, 0);
+                const withWait = reasonAfterEvent(event, 8000);
+
+                expect(withWait.state).toBe(STEADY);
+                expect(withWait.placeholderBuffer).toBe(withoutWait.placeholderBuffer);
+            });
+        });
+    });
+
     describe('handleNewMediaInfo', () => {
         beforeEach(() => {
             enterSteadyState();
