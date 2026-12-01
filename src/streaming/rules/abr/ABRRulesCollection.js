@@ -131,6 +131,7 @@ function ABRRulesCollection(config) {
 
         customRulesByName.forEach((entry, rulename) => {
             if (!appRuleNames.has(rulename)) {
+                _resetRule(entry.instance);
                 customRulesByName.delete(rulename);
             }
         });
@@ -139,6 +140,10 @@ function ABRRulesCollection(config) {
             const entry = customRulesByName.get(rule.rulename);
             if (entry && entry.rule === rule.rule && entry.type === rule.type) {
                 return;
+            }
+            if (entry) {
+                // reset the old instance before creating the new one, in case the factory hands out a shared object
+                _resetRule(entry.instance);
             }
             customRulesByName.set(rule.rulename, {
                 type: rule.type,
@@ -202,6 +207,17 @@ function ABRRulesCollection(config) {
                     settings: settings
                 })
 
+        }
+    }
+
+    /**
+     * Resets a rule that leaves the collection, so it releases its event listeners and state
+     * @param {object} rule
+     * @private
+     */
+    function _resetRule(rule) {
+        if (rule.reset) {
+            rule.reset();
         }
     }
 
