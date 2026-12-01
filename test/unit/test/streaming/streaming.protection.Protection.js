@@ -120,7 +120,7 @@ describe('Protection', () => {
                     name: 'DefaultProtectionModel',
                     config: { debug: config.debug, eventBus: config.eventBus, events: config.events }
                 }]);
-                expect(logger.info).toHaveBeenCalledWith('EME detected on this user agent! (DefaultProtectionModel');
+                expect(logger.info).toHaveBeenCalledWith('EME detected on this user agent! (DefaultProtectionModel)');
             });
         });
 
