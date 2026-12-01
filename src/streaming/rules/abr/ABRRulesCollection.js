@@ -57,12 +57,14 @@ function ABRRulesCollection(config) {
     let instance,
         qualitySwitchRules,
         abandonFragmentRules,
-        shouldUseBolaRuleByMediaType;
+        shouldUseBolaRuleByMediaType,
+        addedCustomRuleNames;
 
     function initialize() {
         qualitySwitchRules = [];
         abandonFragmentRules = [];
         shouldUseBolaRuleByMediaType = {};
+        addedCustomRuleNames = new Set();
         _updateRules();
 
         eventBus.on(Events.SETTING_UPDATED_ABR_ACTIVE_RULES, _onAbrSettingsActiveRulesUpdated, instance);
@@ -83,9 +85,14 @@ function ABRRulesCollection(config) {
             abandonFragmentRules = _handleRuleUpdate(ruleName, abandonFragmentRules)
         })
 
-        // add custom ABR rules if any
+        // add the custom ABR rules that are not in the collection yet
         const customRules = customParametersModel.getAbrCustomRules();
         customRules.forEach(function (rule) {
+            if (addedCustomRuleNames.has(rule.rulename)) {
+                return;
+            }
+            addedCustomRuleNames.add(rule.rulename);
+
             if (rule.type === Constants.RULES_TYPES.QUALITY_SWITCH_RULES) {
                 qualitySwitchRules.push(rule.rule(context).create());
             }
@@ -286,6 +293,7 @@ function ABRRulesCollection(config) {
         qualitySwitchRules = [];
         abandonFragmentRules = [];
         shouldUseBolaRuleByMediaType = {}
+        addedCustomRuleNames = new Set();
         eventBus.off(Events.SETTING_UPDATED_ABR_ACTIVE_RULES, _onAbrSettingsActiveRulesUpdated, instance);
     }
 
