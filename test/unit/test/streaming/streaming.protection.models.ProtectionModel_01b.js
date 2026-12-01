@@ -640,7 +640,7 @@ describe('ProtectionModel_01b', () => {
         it('dispatches TEARDOWN_COMPLETE when no element is attached', () => {
             const onTeardown = listen(ProtectionEvents.TEARDOWN_COMPLETE);
 
-            protectionModel.stop();
+            protectionModel.reset();
 
             expect(onTeardown).toHaveBeenCalledOnce();
         });

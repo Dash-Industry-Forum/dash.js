@@ -1764,15 +1764,18 @@ describe('ProtectionController', () => {
                 settings.update({ streaming: { cmcd: { enabled: true, sid: 'session-abc' } } });
                 cmcdController = CmcdController(context).getInstance();
                 cmcdController.initialize();
-                recreateUnderTest();
-                await selectWith({ [WIDEVINE]: { serverURL: LICENSE_URL } });
+                try {
+                    recreateUnderTest();
+                    await selectWith({ [WIDEVINE]: { serverURL: LICENSE_URL } });
 
-                await sendKeyMessage(createKeyMessage());
+                    await sendKeyMessage(createKeyMessage());
 
-                const url = new URL(xhrs[0].url);
-                expect(url.origin + url.pathname).toBe(LICENSE_URL);
-                expect(url.searchParams.get('CMCD')).toContain('sid="session-abc"');
-                cmcdController.reset();
+                    const url = new URL(xhrs[0].url);
+                    expect(url.origin + url.pathname).toBe(LICENSE_URL);
+                    expect(url.searchParams.get('CMCD')).toContain('sid="session-abc"');
+                } finally {
+                    cmcdController.reset();
+                }
             });
 
             it('updates the key session with the license and dispatches LICENSE_REQUEST_COMPLETE', async () => {
@@ -2447,6 +2450,8 @@ describe('ProtectionController', () => {
 
                     updateKeyStatuses([{ keyId: KEY_ID_A, status: 'usable' }]);
 
+                    // A session reports key statuses only after a key system was selected, so selectedKeySystem is
+                    // null here only in this test. It covers the catch block of updateKeyStatusesMap
                     expect(logger.error).toHaveBeenCalledWith(expect.any(TypeError));
                     expect(onKeyStatusesMapUpdated).not.toHaveBeenCalled();
                 });

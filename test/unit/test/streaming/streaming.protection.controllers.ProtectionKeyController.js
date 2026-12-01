@@ -136,6 +136,7 @@ describe('ProtectionKeyController', () => {
             const protectionKeyController = ProtectionKeyController({}).getInstance();
             protectionKeyController.setConfig({ BASE64, settings });
 
+            // debug is required config, which Protection.js always passes; the test only documents the precondition
             expect(() => protectionKeyController.initialize()).toThrow(TypeError);
         });
     });

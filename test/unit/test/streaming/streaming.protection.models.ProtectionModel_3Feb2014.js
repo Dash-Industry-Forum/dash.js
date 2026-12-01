@@ -645,7 +645,7 @@ describe('ProtectionModel_3Feb2014', () => {
             await protectionModel.selectKeySystem(keySystemAccess(WIDEVINE));
             const token = createSession();
 
-            protectionModel.stop();
+            protectionModel.reset();
 
             expect(token.session.close).toHaveBeenCalledOnce();
             expect(protectionModel.getSessionTokens()).toEqual([]);

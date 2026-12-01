@@ -40,6 +40,8 @@ describe('KeySystemWidevine', () => {
         it('throws when it has no BASE64 to decode the cenc:pssh element', () => {
             const keySystemWithoutConfig = KeySystemWidevine({}).getInstance();
 
+            // BASE64 is required config, which ProtectionKeyController always passes; the test only documents the
+            // precondition
             expect(() => keySystemWithoutConfig.getInitData({ pssh: { __text: btoa('pssh-box') } })).toThrow(TypeError);
         });
     });
