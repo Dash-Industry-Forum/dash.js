@@ -96,17 +96,19 @@ function BolaRule(config) {
      * @private
      */
     function _onBufferEmpty(e) {
-        const mediaType = e.mediaType;
-        const streamId = e.streamId;
+        const streamBolaStates = bolaStateDict[e.streamId];
+        if (!streamBolaStates) {
+            return;
+        }
         // if audio buffer runs empty (due to track switch for example) then reset placeholder buffer only for audio
         // (to avoid decrease video BOLA quality)
-        const mediaTypes = mediaType === Constants.AUDIO
+        const typesToReset = e.mediaType === Constants.AUDIO
             ? [Constants.AUDIO]
-            : Object.keys(bolaStateDict[streamId] || {});
-        for (const mediaType of mediaTypes) {
-            if (bolaStateDict[streamId] && bolaStateDict[streamId].hasOwnProperty(mediaType) &&
-                bolaStateDict[streamId][mediaType].state === BOLA_STATE_STEADY) {
-                bolaStateDict[streamId][mediaType].placeholderBuffer = 0;
+            : Object.keys(streamBolaStates);
+        for (const type of typesToReset) {
+            const bolaState = streamBolaStates[type];
+            if (bolaState && bolaState.state === BOLA_STATE_STEADY) {
+                bolaState.placeholderBuffer = 0;
             }
         }
     }

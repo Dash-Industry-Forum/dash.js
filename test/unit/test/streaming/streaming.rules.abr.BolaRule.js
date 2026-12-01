@@ -412,6 +412,41 @@ describe('BolaRule', () => {
             expect(video.reason.placeholderBuffer).toBe(videoBefore.reason.placeholderBuffer);
         });
 
+        it('clears the audio and the video placeholder buffer when the video buffer runs empty', () => {
+            // Video is in the steady state, audio enters it as well. Both build up a placeholder buffer. The last
+            // calls before the event leave no time to add to the placeholder buffer on the calls after it.
+            bufferLevel = 5;
+            waitBetweenCalls(4000);
+            mediaInfo.type = Constants.AUDIO;
+            enterSteadyState();
+            waitBetweenCalls(4000);
+            const audioBefore = bolaRule.getSwitchRequest(rulesContext);
+            mediaInfo.type = Constants.VIDEO;
+            const videoBefore = bolaRule.getSwitchRequest(rulesContext);
+
+            eventBus.trigger(MediaPlayerEvents.BUFFER_EMPTY, { mediaType: Constants.VIDEO, streamId: STREAM_ID });
+            const video = bolaRule.getSwitchRequest(rulesContext);
+            mediaInfo.type = Constants.AUDIO;
+            const audio = bolaRule.getSwitchRequest(rulesContext);
+
+            expect(audioBefore.reason.placeholderBuffer).toBeGreaterThan(0);
+            expect(videoBefore.reason.placeholderBuffer).toBeGreaterThan(0);
+            expect(audio.reason.placeholderBuffer).toBe(0);
+            expect(video.reason.placeholderBuffer).toBe(0);
+        });
+
+        it('ignores a BUFFER_EMPTY event for a stream without BOLA state', () => {
+            bufferLevel = 5;
+            waitBetweenCalls(4000);
+            const before = bolaRule.getSwitchRequest(rulesContext);
+
+            eventBus.trigger(MediaPlayerEvents.BUFFER_EMPTY, { mediaType: Constants.AUDIO, streamId: 'unknownStream' });
+            const after = bolaRule.getSwitchRequest(rulesContext);
+
+            expect(before.reason.placeholderBuffer).toBeGreaterThan(0);
+            expect(after.reason.placeholderBuffer).toBe(before.reason.placeholderBuffer);
+        });
+
         it('deflates the placeholder buffer to the minimum buffer level of r1 when a download at r1 is abandoned', () => {
             // The throughput keeps BOLA at r1 with an effective buffer level of 14 s, the minimum of r1 is 11.33 s
             bufferLevel = 6;
