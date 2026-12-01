@@ -17,9 +17,7 @@ Extensions buffer of the browser.
 ![dash.js architecture overview: the web app calls MediaPlayer, which drives StreamController. StreamController loads the manifest through ManifestLoader, queries it through DashAdapter and activates one Stream per period. Each Stream creates one StreamProcessor per media type, which asks AbrController for the quality, loads segments through HTTPLoader from the CDN and appends them to the browser. The optional Protection module handles DRM.](/assets/images/architecture/overview-dark.svg){.only-dark}
 
 The dashed purple arrow is an event on the [EventBus](event-bus.html); all other arrows are direct calls. Red arrows
-belong to the optional `Protection` module. The
-<a href="../../../assets/diagrams/architecture-overview.html" target="_blank" rel="noreferrer">interactive version</a>
-links every component to its source code. For readability the diagram leaves out `PlaybackController` (play, pause,
+belong to the optional `Protection` module. For readability the diagram leaves out `PlaybackController` (play, pause,
 seek), `GapController`, `CatchupController`, `TimeSyncController` and `TextController`.
 
 ## The layers
