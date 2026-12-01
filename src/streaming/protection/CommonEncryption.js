@@ -143,7 +143,7 @@ class CommonEncryption {
         let done = false;
         let pssh = {};
 
-        // TODO: Need to check every data read for end of buffer
+        // Every read below stays inside the current box, and every box is checked to end inside the data
         let byteCursor = 0;
         while (!done) {
 
@@ -152,23 +152,29 @@ class CommonEncryption {
                 version,
                 systemID;
             let boxStart = byteCursor;
+            const remainingBytes = dv.byteLength - byteCursor;
 
-            if (byteCursor >= dv.byteLength) {
+            // Stop at the end of the data, and at trailing bytes too short for a box header
+            if (remainingBytes < 8) {
                 break;
             }
 
             /* Box size */
             size = dv.getUint32(byteCursor);
-            // A box is at least as long as its 8-byte header. Size 0 ("to the end of the file") and size 1
-            // (64-bit size) are not supported here; size 0 would never move the cursor forward
-            if (size < 8) {
+            // Size 0: the box extends to the end of the data
+            if (size === 0) {
+                size = remainingBytes;
+            }
+            // A box is at least as long as its 8-byte header (size 1, a 64-bit size, is not supported),
+            // and a box that ends after the data is truncated
+            if (size < 8 || size > remainingBytes) {
                 break;
             }
             nextBox = byteCursor + size;
             byteCursor += 4;
 
-            /* Verify PSSH */
-            if (dv.getUint32(byteCursor) !== 0x70737368) {
+            /* Verify PSSH, at least as long as its header: size, type, version and flags, system ID, data size */
+            if (dv.getUint32(byteCursor) !== 0x70737368 || size < 32) {
                 byteCursor = nextBox;
                 continue;
             }
