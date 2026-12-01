@@ -136,4 +136,78 @@ describe('CommonEncryption', () => {
         })
 
     });
+
+    describe('parsePSSHList', () => {
+        const WIDEVINE_UUID = 'edef8ba9-79d6-4ace-a3c8-27dcd51d21ed';
+        const PLAYREADY_UUID = '9a04f079-9840-4286-ab92-e65be0885f95';
+
+        // Version 0 pssh box with four bytes of data: size, 'pssh', version and flags, system id, data size, data
+        function createPsshBox(systemId) {
+            const box = new Uint8Array(36);
+            const view = new DataView(box.buffer);
+            view.setUint32(0, box.length);
+            view.setUint32(4, 0x70737368);
+            box.set(systemId.replace(/-/g, '').match(/../g).map((byte) => parseInt(byte, 16)), 12);
+            view.setUint32(28, 4);
+            box.set([1, 2, 3, 4], 32);
+            return box;
+        }
+
+        function concat(...parts) {
+            const result = new Uint8Array(parts.reduce((length, part) => length + part.length, 0));
+            let offset = 0;
+            parts.forEach((part) => {
+                result.set(part, offset);
+                offset += part.length;
+            });
+            return result;
+        }
+
+        function boxHeader(size, type) {
+            const header = new Uint8Array(8);
+            const view = new DataView(header.buffer);
+            view.setUint32(0, size);
+            header.set(Array.from(type, (char) => char.charCodeAt(0)), 4);
+            return header;
+        }
+
+        [
+            { description: 'a box with size 0', header: boxHeader(0, 'free') },
+            { description: 'a pssh box with size 0', header: boxHeader(0, 'pssh') },
+            { description: 'a box with a size below the header size', header: boxHeader(4, 'free') }
+        ].forEach(({ description, header }) => {
+            it(`stops at ${description} and returns the boxes before it`, () => {
+                const widevineBox = createPsshBox(WIDEVINE_UUID);
+                const data = concat(widevineBox, header, new Uint8Array(8));
+
+                const psshList = CommonEncryption.parsePSSHList(data.buffer);
+
+                expect(Object.keys(psshList)).to.deep.equal([WIDEVINE_UUID]);
+                expect(new Uint8Array(psshList[WIDEVINE_UUID])).to.deep.equal(widevineBox);
+            });
+        });
+
+        it('parses only the bytes of a Uint8Array that is a view on a part of its buffer', () => {
+            const playReadyBox = createPsshBox(PLAYREADY_UUID);
+            const widevineBox = createPsshBox(WIDEVINE_UUID);
+            const data = concat(playReadyBox, widevineBox, playReadyBox);
+            const view = data.subarray(playReadyBox.length, playReadyBox.length + widevineBox.length);
+
+            const psshList = CommonEncryption.parsePSSHList(view);
+
+            expect(Object.keys(psshList)).to.deep.equal([WIDEVINE_UUID]);
+            expect(new Uint8Array(psshList[WIDEVINE_UUID])).to.deep.equal(widevineBox);
+        });
+
+        it('parses all pssh boxes of an ArrayBuffer', () => {
+            const playReadyBox = createPsshBox(PLAYREADY_UUID);
+            const widevineBox = createPsshBox(WIDEVINE_UUID);
+
+            const psshList = CommonEncryption.parsePSSHList(concat(playReadyBox, widevineBox).buffer);
+
+            expect(Object.keys(psshList)).to.deep.equal([PLAYREADY_UUID, WIDEVINE_UUID]);
+            expect(new Uint8Array(psshList[PLAYREADY_UUID])).to.deep.equal(playReadyBox);
+            expect(new Uint8Array(psshList[WIDEVINE_UUID])).to.deep.equal(widevineBox);
+        });
+    });
 })

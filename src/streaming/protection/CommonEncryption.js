@@ -136,7 +136,10 @@ class CommonEncryption {
             return [];
         }
 
-        let dv = new DataView(data.buffer || data); // data.buffer first for Uint8Array support
+        // A typed array may be a view on a part of its buffer, so parse only the bytes of the view
+        let dv = ArrayBuffer.isView(data)
+            ? new DataView(data.buffer, data.byteOffset, data.byteLength)
+            : new DataView(data);
         let done = false;
         let pssh = {};
 
@@ -150,12 +153,17 @@ class CommonEncryption {
                 systemID;
             let boxStart = byteCursor;
 
-            if (byteCursor >= dv.buffer.byteLength) {
+            if (byteCursor >= dv.byteLength) {
                 break;
             }
 
             /* Box size */
             size = dv.getUint32(byteCursor);
+            // A box is at least as long as its 8-byte header. Size 0 ("to the end of the file") and size 1
+            // (64-bit size) are not supported here; size 0 would never move the cursor forward
+            if (size < 8) {
+                break;
+            }
             nextBox = byteCursor + size;
             byteCursor += 4;
 
@@ -215,7 +223,7 @@ class CommonEncryption {
             byteCursor += 4;
 
             /* PSSH Data */
-            pssh[systemID] = dv.buffer.slice(boxStart, nextBox);
+            pssh[systemID] = dv.buffer.slice(dv.byteOffset + boxStart, dv.byteOffset + nextBox);
             byteCursor = nextBox;
         }
 
