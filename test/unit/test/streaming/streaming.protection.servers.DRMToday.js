@@ -87,11 +87,15 @@ describe('DRMToday', () => {
             expect(drmToday.getErrorResponse(response, PLAYREADY)).toBe('not authorized');
         });
 
-        ['getResponseType', 'getLicenseMessage', 'getErrorResponse'].forEach((method) => {
+        [
+            { method: 'getResponseType', call: (keySystem) => drmToday.getResponseType(keySystem) },
+            { method: 'getLicenseMessage', call: (keySystem) => drmToday.getLicenseMessage({}, keySystem) },
+            { method: 'getErrorResponse', call: (keySystem) => drmToday.getErrorResponse({}, keySystem) }
+        ].forEach(({ method, call }) => {
             it(`throws a TypeError from ${method} for an unsupported key system`, () => {
                 // Current behaviour, not the intended one (#5259): keySystems[keySystemStr] is undefined for key
                 // systems that DRMToday does not configure, e.g. ClearKey
-                expect(() => drmToday[method]({}, ProtectionConstants.CLEARKEY_KEYSTEM_STRING)).toThrow(TypeError);
+                expect(() => call(ProtectionConstants.CLEARKEY_KEYSTEM_STRING)).toThrow(TypeError);
             });
         });
     });
