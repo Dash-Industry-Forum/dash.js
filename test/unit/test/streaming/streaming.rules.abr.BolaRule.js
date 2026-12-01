@@ -115,7 +115,7 @@ describe('BolaRule', () => {
             isPlayingAtTopQuality: vi.fn((rep) => rep === representations[representations.length - 1])
         };
         rulesContext = {
-            getMediaType: () => Constants.VIDEO,
+            getMediaType: () => mediaInfo.type,
             getMediaInfo: () => mediaInfo,
             getStreamInfo: () => ({ id: STREAM_ID }),
             getScheduleController: () => scheduleController,
@@ -389,6 +389,126 @@ describe('BolaRule', () => {
             expect(switchRequest.representation).toBe(representations[0]);
         });
 
+        it('clears only the audio placeholder buffer when the audio buffer runs empty', () => {
+            // Video is in the steady state, audio enters it as well. Both build up a placeholder buffer. The last
+            // calls before the event leave no time to add to the placeholder buffer on the calls after it.
+            bufferLevel = 5;
+            waitBetweenCalls(4000);
+            mediaInfo.type = Constants.AUDIO;
+            enterSteadyState();
+            waitBetweenCalls(4000);
+            const audioBefore = bolaRule.getSwitchRequest(rulesContext);
+            mediaInfo.type = Constants.VIDEO;
+            const videoBefore = bolaRule.getSwitchRequest(rulesContext);
+
+            eventBus.trigger(MediaPlayerEvents.BUFFER_EMPTY, { mediaType: Constants.AUDIO, streamId: STREAM_ID });
+            const video = bolaRule.getSwitchRequest(rulesContext);
+            mediaInfo.type = Constants.AUDIO;
+            const audio = bolaRule.getSwitchRequest(rulesContext);
+
+            expect(audioBefore.reason.placeholderBuffer).toBeGreaterThan(0);
+            expect(videoBefore.reason.placeholderBuffer).toBeGreaterThan(0);
+            expect(audio.reason.placeholderBuffer).toBe(0);
+            expect(video.reason.placeholderBuffer).toBe(videoBefore.reason.placeholderBuffer);
+        });
+
+        it('clears the audio and the video placeholder buffer when the video buffer runs empty', () => {
+            // Video is in the steady state, audio enters it as well. Both build up a placeholder buffer. The last
+            // calls before the event leave no time to add to the placeholder buffer on the calls after it.
+            bufferLevel = 5;
+            waitBetweenCalls(4000);
+            mediaInfo.type = Constants.AUDIO;
+            enterSteadyState();
+            waitBetweenCalls(4000);
+            const audioBefore = bolaRule.getSwitchRequest(rulesContext);
+            mediaInfo.type = Constants.VIDEO;
+            const videoBefore = bolaRule.getSwitchRequest(rulesContext);
+
+            eventBus.trigger(MediaPlayerEvents.BUFFER_EMPTY, { mediaType: Constants.VIDEO, streamId: STREAM_ID });
+            const video = bolaRule.getSwitchRequest(rulesContext);
+            mediaInfo.type = Constants.AUDIO;
+            const audio = bolaRule.getSwitchRequest(rulesContext);
+
+            expect(audioBefore.reason.placeholderBuffer).toBeGreaterThan(0);
+            expect(videoBefore.reason.placeholderBuffer).toBeGreaterThan(0);
+            expect(audio.reason.placeholderBuffer).toBe(0);
+            expect(video.reason.placeholderBuffer).toBe(0);
+        });
+
+        it('does not add the time since the last call before the buffer ran empty', () => {
+            bufferLevel = 5;
+            waitBetweenCalls(4000);
+            vi.advanceTimersByTime(8000);
+
+            eventBus.trigger(MediaPlayerEvents.BUFFER_EMPTY, { mediaType: Constants.VIDEO, streamId: STREAM_ID });
+            bufferLevel = 0;
+            const switchRequest = bolaRule.getSwitchRequest(rulesContext);
+
+            expect(switchRequest.reason.placeholderBuffer).toBe(0);
+            expect(switchRequest.representation).toBe(representations[0]);
+        });
+
+        it('does not add the time since the last download before the buffer ran empty', () => {
+            bufferLevel = 5;
+            waitBetweenCalls(4000);
+            httpRequestAdded();
+            vi.advanceTimersByTime(8000);
+
+            eventBus.trigger(MediaPlayerEvents.BUFFER_EMPTY, { mediaType: Constants.VIDEO, streamId: STREAM_ID });
+            bufferLevel = 0;
+            const switchRequest = bolaRule.getSwitchRequest(rulesContext);
+
+            expect(switchRequest.reason.placeholderBuffer).toBe(0);
+            expect(switchRequest.representation).toBe(representations[0]);
+        });
+
+        it('adds the time since a download that finished after the buffer ran empty', () => {
+            bufferLevel = 5;
+            waitBetweenCalls(4000);
+            vi.advanceTimersByTime(8000);
+
+            eventBus.trigger(MediaPlayerEvents.BUFFER_EMPTY, { mediaType: Constants.VIDEO, streamId: STREAM_ID });
+            bufferLevel = 0;
+            httpRequestAdded();
+            vi.advanceTimersByTime(3000);
+            const switchRequest = bolaRule.getSwitchRequest(rulesContext);
+
+            expect(switchRequest.reason.placeholderBuffer).toBeCloseTo(3, 6);
+        });
+
+        it('keeps the video timing when only the audio buffer runs empty after some time', () => {
+            bufferLevel = 5;
+            waitBetweenCalls(4000);
+            mediaInfo.type = Constants.AUDIO;
+            enterSteadyState();
+            waitBetweenCalls(4000);
+            mediaInfo.type = Constants.VIDEO;
+            const videoBefore = bolaRule.getSwitchRequest(rulesContext);
+            vi.advanceTimersByTime(8000);
+
+            eventBus.trigger(MediaPlayerEvents.BUFFER_EMPTY, { mediaType: Constants.AUDIO, streamId: STREAM_ID });
+            const video = bolaRule.getSwitchRequest(rulesContext);
+            mediaInfo.type = Constants.AUDIO;
+            bufferLevel = 0;
+            const audio = bolaRule.getSwitchRequest(rulesContext);
+
+            // The video placeholder buffer still grows by the elapsed time, the steady state may trim it afterwards
+            expect(audio.reason.placeholderBuffer).toBe(0);
+            expect(video.reason.placeholderBuffer).toBeGreaterThan(videoBefore.reason.placeholderBuffer);
+        });
+
+        it('ignores a BUFFER_EMPTY event for a stream without BOLA state', () => {
+            bufferLevel = 5;
+            waitBetweenCalls(4000);
+            const before = bolaRule.getSwitchRequest(rulesContext);
+
+            eventBus.trigger(MediaPlayerEvents.BUFFER_EMPTY, { mediaType: Constants.AUDIO, streamId: 'unknownStream' });
+            const after = bolaRule.getSwitchRequest(rulesContext);
+
+            expect(before.reason.placeholderBuffer).toBeGreaterThan(0);
+            expect(after.reason.placeholderBuffer).toBe(before.reason.placeholderBuffer);
+        });
+
         it('deflates the placeholder buffer to the minimum buffer level of r1 when a download at r1 is abandoned', () => {
             // The throughput keeps BOLA at r1 with an effective buffer level of 14 s, the minimum of r1 is 11.33 s
             bufferLevel = 6;
@@ -472,6 +592,63 @@ describe('BolaRule', () => {
         const switchRequest = bolaRule.getSwitchRequest(rulesContext);
 
         expect(switchRequest.reason.state).toBe(ONE_BITRATE);
+    });
+
+    // Every event that clears the placeholder buffer must also drop the time before the event. Otherwise the next
+    // decision in the steady state adds this time back to the placeholder buffer.
+    describe('time before an event that clears the placeholder buffer', () => {
+        // Builds up a placeholder buffer in the steady state, waits, triggers the event and returns the reason of the
+        // first decision in the steady state after it. A new rule instance per call keeps the runs independent.
+        function reasonAfterEvent({ mediaType, trigger, returnToSteadyState }, msBeforeEvent) {
+            bolaRule.reset();
+            bolaRule = createUnderTest();
+            mediaInfo.type = mediaType;
+            enterSteadyState();
+            bufferLevel = 5;
+            waitBetweenCalls(4000);
+            vi.advanceTimersByTime(msBeforeEvent);
+
+            trigger();
+            if (returnToSteadyState) {
+                returnToSteadyState();
+            }
+            return bolaRule.getSwitchRequest(rulesContext).reason;
+        }
+
+        [
+            {
+                title: 'the video buffer runs empty',
+                mediaType: Constants.VIDEO,
+                trigger: () => eventBus.trigger(MediaPlayerEvents.BUFFER_EMPTY,
+                    { mediaType: Constants.VIDEO, streamId: STREAM_ID })
+            },
+            {
+                title: 'the audio buffer runs empty',
+                mediaType: Constants.AUDIO,
+                trigger: () => eventBus.trigger(MediaPlayerEvents.BUFFER_EMPTY,
+                    { mediaType: Constants.AUDIO, streamId: STREAM_ID })
+            },
+            {
+                title: 'the player seeks',
+                mediaType: Constants.VIDEO,
+                trigger: () => eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { streamId: STREAM_ID }),
+                // The startup state needs a downloaded segment to leave, which also adds an HTTP request metric
+                returnToSteadyState: () => {
+                    bolaRule.getSwitchRequest(rulesContext);
+                    fragmentLoaded(10, 2);
+                    httpRequestAdded();
+                    bolaRule.getSwitchRequest(rulesContext);
+                }
+            }
+        ].forEach((event) => {
+            it(`does not add the time before the event when ${event.title}`, () => {
+                const withoutWait = reasonAfterEvent(event, 0);
+                const withWait = reasonAfterEvent(event, 8000);
+
+                expect(withWait.state).toBe(STEADY);
+                expect(withWait.placeholderBuffer).toBe(withoutWait.placeholderBuffer);
+            });
+        });
     });
 
     describe('handleNewMediaInfo', () => {
