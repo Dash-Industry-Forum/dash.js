@@ -8,7 +8,6 @@ const DONE_CALLBACK_FILES = [
     'test/unit/test/dash/dash.WebSegmentBaseLoader.js',
     'test/unit/test/dash/dash.controllers.RepresentationController.js',
     'test/unit/test/streaming/streaming.MediaPlayer.js',
-    'test/unit/test/streaming/streaming.controllers.AbrController.js',
     'test/unit/test/streaming/streaming.controllers.EventController.js',
     'test/unit/test/streaming/streaming.controllers.FragmentController.js',
     'test/unit/test/streaming/streaming.controllers.MediaController.js',

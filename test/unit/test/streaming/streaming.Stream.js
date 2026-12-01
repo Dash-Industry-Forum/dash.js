@@ -468,6 +468,19 @@ describe('Stream', () => {
                 expect(processorFor('video').getScheduleController().startScheduleTimer).toHaveBeenCalled();
             });
 
+            it('ignores a track change while the stream is only preloaded', async () => {
+                // Preloading creates the processors but leaves the stream inactive
+                await stream.startPreloading(new MediaSourceMock(), new Map());
+                const audio = processorFor('audio');
+
+                stream.prepareTrackChange({ newMediaInfo: mediaInfos.audio[1] });
+
+                expect(stream.getIsActive()).toBe(false);
+                expect(audio.clearScheduleTimer).not.toHaveBeenCalled();
+                expect(audio.setTrackSwitchInProgress).not.toHaveBeenCalled();
+                expect(audio.getMediaInfo()).toBe(mediaInfos.audio[0]);
+            });
+
             it('does not create a video processor when the media element is an audio element', async () => {
                 videoModel.element = document.createElement('audio');
 
@@ -646,14 +659,6 @@ describe('Stream', () => {
                     stream.prepareTrackChange({ newMediaInfo: { type: 'image' } });
 
                     processors.forEach((processor) => expect(processor.clearScheduleTimer).not.toHaveBeenCalled());
-                });
-
-                it('ignores the change when the stream is not active', () => {
-                    stream.deactivate();
-
-                    stream.prepareTrackChange({ newMediaInfo: mediaInfos.audio[1] });
-
-                    expect(manifestUpdater.refreshManifest).not.toHaveBeenCalled();
                 });
             });
 

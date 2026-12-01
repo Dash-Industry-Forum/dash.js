@@ -816,7 +816,8 @@ describe('StreamProcessor', () => {
             });
 
             it('ignores the event without a sender', () => {
-                trigger(Events.INIT_FRAGMENT_NEEDED, { representationId: 0 });
+                // Same payload as initNeeded() minus the sender, so only the sender guard can stop it
+                trigger(Events.INIT_FRAGMENT_NEEDED, { representationId: 'rep-0' });
 
                 expect(bufferController.appendInitSegmentFromCache).not.toHaveBeenCalled();
             });
@@ -1502,11 +1503,18 @@ describe('StreamProcessor', () => {
             });
 
             it('creates the buffer sink only once', async () => {
+                const sink = { getAllBufferRanges: () => [] };
                 bufferController.getBuffer.mockReturnValue(null);
-                await streamProcessor.createBufferSinks(new Map(), representations[0]);
+                bufferController.createBufferSink.mockResolvedValue(sink);
 
+                await streamProcessor.createBufferSinks(new Map(), representations[0]);
+                bufferController.getBuffer.mockReturnValue(sink);
+                const existing = await streamProcessor.createBufferSinks(new Map(), representations[0]);
+
+                expect(bufferController.createBufferSink).toHaveBeenCalledOnce();
                 expect(bufferController.createBufferSink)
                     .toHaveBeenCalledWith(mediaInfo, new Map(), representations[0]);
+                expect(existing).toBe(sink);
             });
         });
     });
