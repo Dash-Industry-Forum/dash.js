@@ -5,6 +5,10 @@ import FragmentRequest from '../streaming/vo/FragmentRequest.js';
 import URLLoader from '../streaming/net/URLLoader.js';
 import DashJSError from '../streaming/vo/DashJSError.js';
 
+// Bytes of Info loaded at a time when Info continues beyond the first header response. The ID and
+// size of an element and the values of Duration and TimecodeScale take at most 12 bytes each.
+const INFO_WINDOW_SIZE = 8192;
+
 function WebmSegmentBaseLoader() {
 
     const context = this.context;
@@ -38,7 +42,8 @@ function WebmSegmentBaseLoader() {
                     TimecodeScale: {
                         tag: 0x2AD7B1,
                         required: true,
-                        parse: 'getMatroskaUint'
+                        parse: 'getMatroskaUint',
+                        defaultValue: 1000000
                     },
                     Duration: {
                         tag: 0x4489,
@@ -155,7 +160,7 @@ function WebmSegmentBaseLoader() {
         return cues;
     }
 
-    function parseSegments(data, segmentStart, segmentEnd, segmentDuration) {
+    function parseSegments(data, segmentStart, segmentEnd, segmentDuration, timescale) {
         let duration,
             parsed,
             segments,
@@ -193,7 +198,7 @@ function WebmSegmentBaseLoader() {
             segments.push({
                 duration,
                 startTime: parsed[i].CueTime,
-                timescale: 1000, // hardcoded for ms
+                timescale,
                 mediaRange: start + '-' + end,
                 media: null
             });
@@ -204,43 +209,29 @@ function WebmSegmentBaseLoader() {
         return segments;
     }
 
-    function parseEbmlHeader(data, media, theRange, callback) {
-        if (!data || data.byteLength === 0) {
-            callback(null);
-            return;
-        }
-        let ebmlParser = EBMLParser(context).create({
+    /**
+     * Reads the EBML header up to the data of the Info element.
+     *
+     * @param {ArrayBuffer} data the file bytes from its start on
+     * @return {object} the state the scan of Info starts from, positions are file offsets
+     * @private
+     */
+    function _parseHeaderUntilInfo(data) {
+        const ebmlParser = EBMLParser(context).create({
             data: data
         });
-        let duration,
-            segments,
-            segmentEnd,
-            segmentStart;
-        let parts = theRange ? theRange.split('-') : null;
-        let request = null;
-        let info = {
-            url: media,
-            range: {
-                start: parts ? parseFloat(parts[0]) : null,
-                end: parts ? parseFloat(parts[1]) : null
-            },
-            request: request
-        };
-
-        logger.debug('Parse EBML header: ' + info.url);
 
         // skip over the header itself
         ebmlParser.skipOverElement(WebM.EBML);
         ebmlParser.consumeTag(WebM.Segment);
 
         // segments start here
-        segmentEnd = ebmlParser.getMatroskaCodedNum();
-        segmentEnd += ebmlParser.getPos();
-        segmentStart = ebmlParser.getPos();
+        const segmentSize = ebmlParser.getMatroskaCodedNum();
+        const segmentStart = ebmlParser.getPos();
 
         // skip over any top level elements to get to the segment info
         while (ebmlParser.moreData() &&
-        !ebmlParser.consumeTagAndSize(WebM.Segment.Info, true)) {
+        !ebmlParser.consumeTag(WebM.Segment.Info, true)) {
             if (!(ebmlParser.skipOverElement(WebM.Segment.SeekHead, true) ||
                 ebmlParser.skipOverElement(WebM.Segment.Tracks, true) ||
                 ebmlParser.skipOverElement(WebM.Segment.Cues, true) ||
@@ -249,28 +240,131 @@ function WebmSegmentBaseLoader() {
             }
         }
 
-        // we only need one thing in segment info, duration
-        while (duration === undefined) {
-            let infoTag = ebmlParser.getMatroskaCodedNum(true);
-            let infoElementSize = ebmlParser.getMatroskaCodedNum();
+        const infoSize = ebmlParser.getMatroskaCodedNum();
+        const infoStart = ebmlParser.getPos();
+
+        return {
+            segmentStart,
+            segmentEnd: segmentStart + segmentSize,
+            infoEnd: infoStart + infoSize,
+            pos: infoStart,
+            duration: undefined,
+            timecodeScale: undefined
+        };
+    }
+
+    /**
+     * Scans the Info elements in data for Duration and TimecodeScale, from state.pos on. Duration and
+     * TimecodeScale can occur in either order within Info. Other elements are skipped by their size,
+     * without being loaded.
+     *
+     * @param {object} state from _parseHeaderUntilInfo(), updated with the values found and the position reached
+     * @param {ArrayBuffer} data the file bytes from offset on
+     * @param {number} offset the file offset of data
+     * @return {boolean} true once both are found or Info ends, false if the bytes from state.pos on
+     * must be loaded to continue: an omitted TimecodeScale can only be told apart from one that is
+     * not loaded yet once all of Info is scanned
+     * @private
+     */
+    function _scanInfo(state, data, offset) {
+        const ebmlParser = EBMLParser(context).create({
+            data: data
+        });
+        const bytes = new Uint8Array(data);
+        const dataEnd = offset + data.byteLength;
+        // An EBML variable size integer is one byte longer per leading zero bit of its first byte
+        const getVintLength = function (position) {
+            return Math.clz32(bytes[position - offset]) - 23;
+        };
+        // End of the ID and size of the element at position, Infinity if their length is not loaded
+        const getElementHeaderEnd = function (position) {
+            if (position >= dataEnd) {
+                return Infinity;
+            }
+            const sizeStart = position + getVintLength(position);
+            return sizeStart < dataEnd ? sizeStart + getVintLength(sizeStart) : Infinity;
+        };
+
+        while ((state.duration === undefined || state.timecodeScale === undefined) && state.pos < state.infoEnd) {
+            if (getElementHeaderEnd(state.pos) > dataEnd) {
+                return false;
+            }
+
+            ebmlParser.setPos(state.pos - offset);
+            const infoTag = ebmlParser.getMatroskaCodedNum(true);
+            const infoElementSize = ebmlParser.getMatroskaCodedNum();
+            const infoElementEnd = offset + ebmlParser.getPos() + infoElementSize;
+
+            if (infoElementEnd > state.infoEnd) {
+                throw new Error('Element exceeds Info size');
+            }
+
+            const isValueNeeded = infoTag === WebM.Segment.Info.TimecodeScale.tag ||
+                infoTag === WebM.Segment.Info.Duration.tag;
+            if (isValueNeeded && infoElementEnd > dataEnd) {
+                return false;
+            }
 
             switch (infoTag) {
-                case WebM.Segment.Info.Duration.tag:
-                    duration = ebmlParser[WebM.Segment.Info.Duration.parse](infoElementSize);
+                case WebM.Segment.Info.TimecodeScale.tag:
+                    // An empty element takes the default value (RFC 8794 clause 6.1)
+                    state.timecodeScale = infoElementSize === 0
+                        ? WebM.Segment.Info.TimecodeScale.defaultValue
+                        : ebmlParser[WebM.Segment.Info.TimecodeScale.parse](infoElementSize);
+                    if (state.timecodeScale === 0) {
+                        throw new Error('TimecodeScale cannot be 0');
+                    }
                     break;
-                default:
-                    ebmlParser.setPos(ebmlParser.getPos() + infoElementSize);
+                case WebM.Segment.Info.Duration.tag:
+                    state.duration = ebmlParser[WebM.Segment.Info.Duration.parse](infoElementSize);
                     break;
             }
+            state.pos = infoElementEnd;
+        }
+        return true;
+    }
+
+    /**
+     * Loads the Cues in theRange and turns them into segments, with the values found in Info.
+     *
+     * @param {object} state from _scanInfo(), once it returned true
+     * @param {string} media the file URL
+     * @param {string} theRange the byte range of the Cues
+     * @param {function} callback called with the segments, or null on an error
+     * @private
+     */
+    function _loadCues(state, media, theRange, callback) {
+        if (state.duration === undefined) {
+            throw new Error('Duration not found in Info, it is needed for the last cue');
         }
 
-        // once we have what we need from segment info, we jump right to the
-        // cues
+        // Duration must be greater than 0 (RFC 9559 clause 5.1.2.10), an empty Duration reads as 0
+        if (!Number.isFinite(state.duration) || state.duration <= 0) {
+            throw new Error('Invalid Duration ' + state.duration);
+        }
 
-        request = _getFragmentRequest(info);
+        let parts = theRange ? theRange.split('-') : null;
+        let info = {
+            url: media,
+            range: {
+                start: parts ? parseFloat(parts[0]) : null,
+                end: parts ? parseFloat(parts[1]) : null
+            },
+            request: null
+        };
+
+        const request = _getFragmentRequest(info);
+
+        const timescale = 1000000000 / (state.timecodeScale ?? WebM.Segment.Info.TimecodeScale.defaultValue);
 
         const onload = function (response) {
-            segments = parseSegments(response, segmentStart, segmentEnd, duration);
+            let segments;
+            try {
+                segments = parseSegments(response, state.segmentStart, state.segmentEnd, state.duration, timescale);
+            } catch (e) {
+                logger.error('Parse Error: Cues ' + info.url + ': ' + e.message);
+                segments = null;
+            }
             callback(segments);
         };
 
@@ -330,41 +424,18 @@ function WebmSegmentBaseLoader() {
 
     function loadSegments(representation, mediaType, theRange) {
         return new Promise((resolve) => {
-            let request = null;
             let baseUrl = representation ? baseURLController.resolve(representation.path) : null;
             let media = baseUrl ? baseUrl.url : undefined;
-            let bytesToLoad = 8192;
-            let info = {
-                bytesLoaded: 0,
-                bytesToLoad: bytesToLoad,
-                range: {
-                    start: 0,
-                    end: bytesToLoad
-                },
-                request: request,
-                url: media,
-                init: false,
-                mediaType: mediaType,
-                representation
-            };
+            let state = null;
 
-            request = _getFragmentRequest(info);
-
-            // first load the header, but preserve the manifest range so we can
-            // load the cues after parsing the header
-            // NOTE: we expect segment info to appear in the first 8192 bytes
-            logger.debug('Parsing ebml header');
-
-            const onload = function (response) {
-                parseEbmlHeader(response, media, theRange, function (segments) {
-                    resolve({
-                        segments: segments,
-                        representation: representation,
-                        error: segments ? undefined : new DashJSError(
-                            errors.SEGMENT_BASE_LOADER_ERROR_CODE,
-                            errors.SEGMENT_BASE_LOADER_ERROR_MESSAGE
-                        )
-                    });
+            const onSegments = function (segments) {
+                resolve({
+                    segments: segments,
+                    representation: representation,
+                    error: segments ? undefined : new DashJSError(
+                        errors.SEGMENT_BASE_LOADER_ERROR_CODE,
+                        errors.SEGMENT_BASE_LOADER_ERROR_MESSAGE
+                    )
                 });
             };
 
@@ -378,15 +449,75 @@ function WebmSegmentBaseLoader() {
                 });
             };
 
-            urlLoader.load({
-                request: request,
-                success: onload,
-                error: onloadend
+            // Loads the bytes from start to end of the file and hands them to onData. A parse
+            // error in onData ends the loading with a loader error.
+            const loadRange = function (start, end, onData) {
+                const info = {
+                    bytesLoaded: 0,
+                    bytesToLoad: end - start + 1,
+                    range: {
+                        start: start,
+                        end: end
+                    },
+                    request: null,
+                    url: media,
+                    init: false,
+                    mediaType: mediaType,
+                    representation
+                };
+
+                const onload = function (response) {
+                    try {
+                        onData(response);
+                    } catch (e) {
+                        logger.error('Parse Error: EBML header ' + media + ': ' + e.message);
+                        onloadend();
+                    }
+                };
+
+                urlLoader.load({
+                    request: _getFragmentRequest(info),
+                    success: onload,
+                    error: onloadend
+                });
+            };
+
+            // Scans Info in data, then loads the Cues once Duration and TimecodeScale are known.
+            // Otherwise the next INFO_WINDOW_SIZE bytes of Info are loaded, from the element the
+            // scan stopped at.
+            const continueWithInfo = function (data, offset) {
+                if (_scanInfo(state, data, offset)) {
+                    _loadCues(state, media, theRange, onSegments);
+                    return;
+                }
+                // data was loaded from the element the scan stopped at before, so it must get the scan
+                // past it. Otherwise the server returned too few bytes, and loading again would loop.
+                if (offset === state.pos) {
+                    throw new Error('Info element at ' + state.pos + ' is not in the loaded data');
+                }
+                const windowStart = state.pos;
+                const windowEnd = Math.min(windowStart + INFO_WINDOW_SIZE, state.infoEnd) - 1;
+                logger.debug('Loading Info of ' + media + ' bytes=' + windowStart + '-' + windowEnd);
+                loadRange(windowStart, windowEnd, function (response) {
+                    continueWithInfo(response, windowStart);
+                });
+            };
+
+            // first load the header, but preserve the manifest range so we can
+            // load the cues after parsing the header
+            // NOTE: we expect segment info to start in the first 8192 bytes
+            logger.debug('Parsing ebml header');
+            loadRange(0, 8192, function (response) {
+                if (!response || response.byteLength === 0) {
+                    onSegments(null);
+                    return;
+                }
+                state = _parseHeaderUntilInfo(response);
+                continueWithInfo(response, 0);
             });
         });
 
     }
-
 
     function _getFragmentRequest(info) {
         const request = new FragmentRequest();
