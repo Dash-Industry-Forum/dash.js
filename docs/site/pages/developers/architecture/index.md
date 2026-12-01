@@ -9,35 +9,18 @@ engine and the public API, the `dash/` layer encapsulates everything MPD-related
 infrastructure both build on. Smooth Streaming (`mss/`) and offline playback (`offline/`) are optional satellites with
 their own bundles.
 
-```mermaid
-flowchart TD
-    subgraph Public API
-        MP[MediaPlayer.js]
-    end
-    subgraph streaming/
-        SC[StreamController] --> ST[Stream - one per period]
-        ST --> SP[StreamProcessor - one per media type]
-        SP --> PIPE[Schedule / Buffer / Fragment Controllers]
-        PIPE --> SINK[SourceBufferSink → MSE]
-    end
-    subgraph dash/
-        DA[DashAdapter] --> PARSER[Manifest Parser]
-        DH[DashHandler]
-        DM[DashMetrics]
-    end
-    subgraph core/
-        FM[FactoryMaker DI]
-        EB[EventBus]
-        SET[Settings]
-        DBG[Debug / Logger]
-        ERR[Errors]
-    end
-    MP --> SC
-    SP --> DH
-    SC --> DA
-    streaming/ --> core/
-    dash/ --> core/
-```
+The diagram below shows the main runtime components and how media data travels from the CDN into the Media Source
+Extensions buffer of the browser.
+
+<!-- Generated with Archify from docs/diagrams/architecture-overview.archify.json -->
+![dash.js architecture overview: the web app calls MediaPlayer, which drives StreamController. StreamController loads the manifest through ManifestLoader, queries it through DashAdapter and activates one Stream per period. Each Stream creates one StreamProcessor per media type, which asks AbrController for the quality, loads segments through HTTPLoader from the CDN and appends them to the browser. The optional Protection module handles DRM.](/assets/images/architecture/overview-light.svg){.only-light}
+![dash.js architecture overview: the web app calls MediaPlayer, which drives StreamController. StreamController loads the manifest through ManifestLoader, queries it through DashAdapter and activates one Stream per period. Each Stream creates one StreamProcessor per media type, which asks AbrController for the quality, loads segments through HTTPLoader from the CDN and appends them to the browser. The optional Protection module handles DRM.](/assets/images/architecture/overview-dark.svg){.only-dark}
+
+The dashed purple arrow is an event on the [EventBus](event-bus.html); all other arrows are direct calls. Red arrows
+belong to the optional `Protection` module. The
+<a href="../../../assets/diagrams/architecture-overview.html" target="_blank" rel="noreferrer">interactive version</a>
+links every component to its source code. For readability the diagram leaves out `PlaybackController` (play, pause,
+seek), `GapController`, `CatchupController`, `TimeSyncController` and `TextController`.
 
 ## The layers
 
@@ -56,11 +39,14 @@ flowchart TD
 ## Data flow at a glance
 
 1. The application calls `player.initialize(video, url, autoPlay)`.
-2. The manifest is loaded and parsed; the streaming layer queries it exclusively through `DashAdapter`.
-3. `StreamController` creates one `Stream` per period; the active `Stream` creates one `StreamProcessor` per media
-   type (video, audio, text).
-4. Each `StreamProcessor` runs a schedule/load/append loop: `DashHandler` generates segment requests, the `net/` stack
-   loads them, `SourceBufferSink` appends them to the Media Source Extensions buffers.
+2. `ManifestLoader` loads the MPD through the `net/` stack and parses it with `DashParser`; the streaming layer queries
+   it exclusively through `DashAdapter`.
+3. `StreamController` creates the `MediaSource`, attaches it to the video element and creates one `Stream` per period;
+   the active `Stream` creates one `StreamProcessor` per media type (video, audio, text). If the `Protection` module is
+   loaded, the `Stream` initializes DRM for its media.
+4. Each `StreamProcessor` runs a schedule/load/append loop: `ScheduleController` asks `AbrController` for the
+   quality, `DashHandler` generates segment requests, `HTTPLoader` loads them, `SourceBufferSink` appends them to the
+   Media Source Extensions buffers.
 5. Metrics from every step feed the ABR rules, which adjust the selected Representation continuously.
 
 ## Entry points
