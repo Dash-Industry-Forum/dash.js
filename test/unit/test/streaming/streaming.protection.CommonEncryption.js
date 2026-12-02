@@ -171,6 +171,15 @@ describe('CommonEncryption', () => {
             return header;
         }
 
+        // The 64-bit size that follows the box type of a box with size 1
+        function largeSize(size) {
+            const bytes = new Uint8Array(8);
+            const view = new DataView(bytes.buffer);
+            view.setUint32(0, Math.floor(size / 0x100000000));
+            view.setUint32(4, size % 0x100000000);
+            return bytes;
+        }
+
         function withSize(box, size) {
             const copy = box.slice();
             new DataView(copy.buffer).setUint32(0, size);
@@ -179,7 +188,8 @@ describe('CommonEncryption', () => {
 
         [
             { description: 'a box with a size below the header size', trailer: concat(boxHeader(4, 'free'), new Uint8Array(8)) },
-            { description: 'a box with a 64-bit size', trailer: concat(boxHeader(1, 'pssh'), new Uint8Array(8)) },
+            { description: 'a box with a 64-bit size below the header size', trailer: concat(boxHeader(1, 'free'), largeSize(8)) },
+            { description: 'a box with a 64-bit size and no room for it', trailer: concat(boxHeader(1, 'free'), new Uint8Array(4)) },
             { description: 'trailing bytes too short for a box header', trailer: new Uint8Array(3) }
         ].forEach(({ description, trailer }) => {
             it(`stops at ${description} and returns the boxes before it`, () => {
@@ -234,6 +244,27 @@ describe('CommonEncryption', () => {
             const cutPlayReadyBox = withSize(createPsshBox(PLAYREADY_UUID), 60).subarray(0, 20);
 
             const psshList = CommonEncryption.parsePSSHList(concat(widevineBox, cutPlayReadyBox).buffer);
+
+            expect(Object.keys(psshList)).to.deep.equal([WIDEVINE_UUID]);
+        });
+
+        it('skips a box with a 64-bit size and parses the boxes after it', () => {
+            const playReadyBox = createPsshBox(PLAYREADY_UUID);
+            const widevineBox = createPsshBox(WIDEVINE_UUID);
+            const largeSizeBox = concat(boxHeader(1, 'free'), largeSize(24), new Uint8Array(8));
+
+            const psshList = CommonEncryption.parsePSSHList(concat(playReadyBox, largeSizeBox, widevineBox).buffer);
+
+            expect(Object.keys(psshList)).to.deep.equal([PLAYREADY_UUID, WIDEVINE_UUID]);
+            expect(new Uint8Array(psshList[WIDEVINE_UUID])).to.deep.equal(widevineBox);
+        });
+
+        it('skips a pssh box with a 64-bit size', () => {
+            const widevineBox = createPsshBox(WIDEVINE_UUID);
+            const playReadyBox = createPsshBox(PLAYREADY_UUID);
+            const largeSizePlayReadyBox = concat(boxHeader(1, 'pssh'), largeSize(16 + playReadyBox.length - 8), playReadyBox.subarray(8));
+
+            const psshList = CommonEncryption.parsePSSHList(concat(largeSizePlayReadyBox, widevineBox).buffer);
 
             expect(Object.keys(psshList)).to.deep.equal([WIDEVINE_UUID]);
         });

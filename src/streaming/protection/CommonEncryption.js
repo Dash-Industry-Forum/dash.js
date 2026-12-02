@@ -161,11 +161,21 @@ class CommonEncryption {
 
             /* Box size */
             size = dv.getUint32(byteCursor);
-            // Size 0: the box extends to the end of the data
-            if (size === 0) {
+            const hasLargeSize = size === 1;
+            if (hasLargeSize) {
+                // Size 1: a 64-bit size follows the box type, and the header is 16 bytes long
+                if (remainingBytes < 16) {
+                    break;
+                }
+                size = dv.getUint32(byteCursor + 8) * 0x100000000 + dv.getUint32(byteCursor + 12);
+                if (size < 16) {
+                    break;
+                }
+            } else if (size === 0) {
+                // Size 0: the box extends to the end of the data
                 size = remainingBytes;
             }
-            // A box is at least as long as its 8-byte header (size 1, a 64-bit size, is not supported)
+            // A box is at least as long as its 8-byte header
             if (size < 8) {
                 break;
             }
@@ -174,8 +184,9 @@ class CommonEncryption {
             nextBox = byteCursor + size;
             byteCursor += 4;
 
-            /* Verify PSSH, at least as long as its header: size, type, version and flags, system ID, data size */
-            if (dv.getUint32(byteCursor) !== 0x70737368 || size < 32) {
+            /* Verify PSSH, at least as long as its header: size, type, version and flags, system ID, data size.
+               A pssh box with a 64-bit size is skipped, as getPSSHData reads the header of a box with a 32-bit size */
+            if (hasLargeSize || dv.getUint32(byteCursor) !== 0x70737368 || size < 32) {
                 byteCursor = nextBox;
                 continue;
             }
