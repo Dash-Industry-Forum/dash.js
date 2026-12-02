@@ -1,197 +1,187 @@
+import { describe, it, beforeEach, afterEach, expect, vi } from 'vite-plus/test';
 import DVBFonts from '../../../../src/streaming/text/DVBFonts.js';
-import BaseURLControllerMock from '../../mocks/BaseURLControllerMock.js';
-import AdapterMock from '../../mocks/AdapterMock.js';
 import MediaPlayerEvents from '../../../../src/streaming/MediaPlayerEvents.js';
 import EventBus from '../../../../src/core/EventBus.js';
 
-import { expect, vi } from 'vite-plus/test';
+const CODEC = 'application/mp4;codecs="stpp.ttml.etd1|im1t"';
+const FONT_DOWNLOAD_SCHEME = 'urn:dvb:dash:fontdownload:2014';
 
+function createFontProperty(dvbFontFamily, dvbMimeType, dvbUrl) {
+    return { dvbFontFamily, dvbMimeType, dvbUrl, id: null, schemeIdUri: FONT_DOWNLOAD_SCHEME, value: '1' };
+}
 
-const context = {};
-const eventBus = EventBus(context).getInstance();
-
-
-const mockNoFontsTracks = [{
-    codec: 'application/mp4;codecs="stpp.ttml.etd1|im1t"',
+const NO_FONTS_TRACKS = [{
+    codec: CODEC,
     id: 888,
     index: 5,
     supplementalProperties: [],
     essentialProperties: []
 }];
-const mockSupplementalDownloadTracks = [
-    {
-        codec: 'application/mp4;codecs="stpp.ttml.etd1|im1t"',
-        id: 888,
-        index: 5,
-        supplementalProperties: [
-            {
-                dvbFontFamily: 'UnitTestFont',
-                dvbMimeType: 'application/font-sfnt',
-                dvbUrl: 'https://notARealUrl/fonts/unitTestFont.otf',
-                id: null,
-                schemeIdUri: 'urn:dvb:dash:fontdownload:2014',
-                value: '1'
-            },
-        ],
-        essentialProperties: [],
-    }
-];
-const mockEssentialDownloadTracks = [
-    {
-        codec: 'application/mp4;codecs="stpp.ttml.etd1|im1t"',
-        id: 887,
-        index: 10,
-        supplementalProperties: [],
-        essentialProperties: [
-            {
-                dvbFontFamily: 'UnitTestFont2',
-                dvbMimeType: 'application/font-woff',
-                dvbUrl: 'https://notARealUrl/fonts/unitTestFont2.woff',
-                id: null,
-                schemeIdUri: 'urn:dvb:dash:fontdownload:2014',
-                value: '1'
-            }
-        ]
-    }
-];
-const mockBothDownloadTracks = [
-    {
-        codec: 'application/mp4;codecs="stpp.ttml.etd1|im1t"',
-        id: 888,
-        index: 5,
-        supplementalProperties: [
-            {
-                dvbFontFamily: 'UnitTestFont',
-                dvbMimeType: 'application/font-woff',
-                dvbUrl: 'https://notARealUrl/fonts/unitTestFont.woff',
-                id: null,
-                schemeIdUri: 'urn:dvb:dash:fontdownload:2014',
-                value: '1'
-            }
-        ],
-        essentialProperties: [
-            {
-                dvbFontFamily: 'UnitTestFont2',
-                dvbMimeType: 'application/font-woff',
-                dvbUrl: 'https://notARealUrl/fonts/unitTestFont2.woff',
-                id: null,
-                schemeIdUri: 'urn:dvb:dash:fontdownload:2014',
-                value: '1'
-            }
-        ]
-    }
-];
-const combinedTracks = mockSupplementalDownloadTracks.concat(mockEssentialDownloadTracks);
+const SUPPLEMENTAL_DOWNLOAD_TRACKS = [{
+    codec: CODEC,
+    id: 888,
+    index: 5,
+    supplementalProperties: [
+        createFontProperty('UnitTestFont', 'application/font-sfnt', 'https://notARealUrl/fonts/unitTestFont.otf')
+    ],
+    essentialProperties: []
+}];
+const ESSENTIAL_DOWNLOAD_TRACKS = [{
+    codec: CODEC,
+    id: 887,
+    index: 10,
+    supplementalProperties: [],
+    essentialProperties: [
+        createFontProperty('UnitTestFont2', 'application/font-woff', 'https://notARealUrl/fonts/unitTestFont2.woff')
+    ]
+}];
+const BOTH_DOWNLOAD_TRACKS = [{
+    codec: CODEC,
+    id: 888,
+    index: 5,
+    supplementalProperties: [
+        createFontProperty('UnitTestFont', 'application/font-woff', 'https://notARealUrl/fonts/unitTestFont.woff')
+    ],
+    essentialProperties: [
+        createFontProperty('UnitTestFont2', 'application/font-woff', 'https://notARealUrl/fonts/unitTestFont2.woff')
+    ]
+}];
+const COMBINED_TRACKS = SUPPLEMENTAL_DOWNLOAD_TRACKS.concat(ESSENTIAL_DOWNLOAD_TRACKS);
 
-describe('DVBFonts', function () {
-
-    let dashAdapterMock = new AdapterMock();
-    let baseURLControllerMock = new BaseURLControllerMock();
+describe('DVBFonts', () => {
+    let context;
     let dvbFonts;
 
-    beforeEach(function () {
+    function createUnderTest(overrides = {}) {
         dvbFonts = DVBFonts(context).create({
-            baseURLController: baseURLControllerMock,
-            adapter: dashAdapterMock,
+            // resolve() without a manifest BaseURL returns nothing, so the adapter is not queried
+            baseURLController: { resolve: vi.fn() },
+            adapter: { getVoRepresentations: vi.fn() },
+            ...overrides
         });
+        return dvbFonts;
+    }
 
+    beforeEach(() => {
+        context = {};
+        dvbFonts = null;
+        // The font URLs are not real; keep FontFace from starting network requests
+        vi.spyOn(FontFace.prototype, 'load').mockReturnValue(new Promise(() => {}));
     });
 
-    afterEach(function () {
-        dvbFonts.reset();
+    afterEach(() => {
+        // Removes the added FontFace objects from document.fonts
+        dvbFonts?.reset();
     });
 
-    describe('addFontsFromTracks()', () => {
-        it('does not attempt to add fonts if no tracks', () => {
-            dvbFonts.addFontsFromTracks(null, 'id');
-            const currentFonts = dvbFonts.getFonts();
-            expect(currentFonts).to.be.instanceOf(Array);
-            expect(currentFonts).to.be.empty;
+    describe('addFontsFromTracks', () => {
+        [
+            { title: 'there are no tracks', tracks: null },
+            { title: 'the tracks have no font download descriptors', tracks: NO_FONTS_TRACKS }
+        ].forEach(({ title, tracks }) => {
+            it(`adds no fonts when ${title}`, () => {
+                const fonts = createUnderTest();
+
+                fonts.addFontsFromTracks(tracks, 'id');
+
+                const currentFonts = fonts.getFonts();
+                expect(currentFonts).toBeInstanceOf(Array);
+                expect(currentFonts).toHaveLength(0);
+            });
         });
 
-        it('does not add fonts if none are present on tracks', () => {
-            dvbFonts.addFontsFromTracks(mockNoFontsTracks, 'id');
-            const currentFonts = dvbFonts.getFonts();
-            expect(currentFonts).to.be.instanceOf(Array);
-            expect(currentFonts).to.be.empty;
+        it('adds an unloaded font from a supplemental property descriptor', () => {
+            const fonts = createUnderTest();
+
+            fonts.addFontsFromTracks(SUPPLEMENTAL_DOWNLOAD_TRACKS, 'id');
+
+            const currentFonts = fonts.getFonts();
+            expect(currentFonts).toBeInstanceOf(Array);
+            expect(currentFonts).toHaveLength(1);
+            expect(currentFonts[0].trackId).toBe(888);
+            expect(currentFonts[0].status).toBe('unloaded');
         });
 
-        it('should add a font from a supplemental property descriptor', () => {
-            dvbFonts.addFontsFromTracks(mockSupplementalDownloadTracks, 'id');
-            const currentFonts = dvbFonts.getFonts();
-            expect(currentFonts).to.be.instanceOf(Array);
-            expect(currentFonts.length).to.equal(1);
-            expect(currentFonts[0].trackId).to.equal(888);
-            expect(currentFonts[0].status).to.equal('unloaded');
+        it('adds a font from an essential property descriptor', () => {
+            const fonts = createUnderTest();
+
+            fonts.addFontsFromTracks(ESSENTIAL_DOWNLOAD_TRACKS, 'id');
+
+            const currentFonts = fonts.getFonts();
+            expect(currentFonts).toBeInstanceOf(Array);
+            expect(currentFonts).toHaveLength(1);
+            expect(currentFonts[0].trackId).toBe(887);
         });
 
-        it('should add a font from a essential property descriptor', () => {
-            dvbFonts.addFontsFromTracks(mockEssentialDownloadTracks, 'id');
-            const currentFonts = dvbFonts.getFonts();
-            expect(currentFonts).to.be.instanceOf(Array);
-            expect(currentFonts.length).to.equal(1);
-            expect(currentFonts[0].trackId).to.equal(887);
-        });
+        it('adds only the font of the essential property descriptor when a track has both kinds', () => {
+            const fonts = createUnderTest();
 
-        it('should prioritise essential property descriptors', () => {
-            dvbFonts.addFontsFromTracks(mockBothDownloadTracks, 'id');
-            const currentFonts = dvbFonts.getFonts();
-            expect(currentFonts).to.be.instanceOf(Array);
-            expect(currentFonts.length).to.equal(1);
-            expect(currentFonts[0].trackId).to.equal(888);
-            expect(currentFonts[0].url).to.equal('https://notARealUrl/fonts/unitTestFont2.woff');
-        });
+            fonts.addFontsFromTracks(BOTH_DOWNLOAD_TRACKS, 'id');
 
-    });
-
-    describe('downloadFonts()', () => {
-
-        it('should trigger font added event', () => {
-            let spy = vi.fn();
-            eventBus.on(MediaPlayerEvents.DVB_FONT_DOWNLOAD_ADDED, spy);
-            dvbFonts.addFontsFromTracks(mockSupplementalDownloadTracks, 'id');
-            dvbFonts.downloadFonts();
-            expect(spy).toHaveBeenCalledTimes(1);
-            eventBus.off(MediaPlayerEvents.DVB_FONT_DOWNLOAD_ADDED, spy);
-        });
-
-    });
-
-    describe('getFonts()', () => {
-
-        it('should return entire font list', () => {
-            dvbFonts.addFontsFromTracks(combinedTracks, 'id');
-            const currentFonts = dvbFonts.getFonts();
-            expect(currentFonts).to.be.instanceOf(Array);
-            expect(currentFonts.length).to.equal(2);
+            const currentFonts = fonts.getFonts();
+            expect(currentFonts).toBeInstanceOf(Array);
+            expect(currentFonts).toHaveLength(1);
+            expect(currentFonts[0].trackId).toBe(888);
+            expect(currentFonts[0].url).toBe('https://notARealUrl/fonts/unitTestFont2.woff');
         });
     });
 
-    describe('getFontsForTrackId()', () => {
+    describe('downloadFonts', () => {
+        it('triggers the font added event once per font', () => {
+            const onFontAdded = vi.fn();
+            EventBus(context).getInstance().on(MediaPlayerEvents.DVB_FONT_DOWNLOAD_ADDED, onFontAdded);
+            const fonts = createUnderTest();
+            fonts.addFontsFromTracks(SUPPLEMENTAL_DOWNLOAD_TRACKS, 'id');
 
-        it('should return fonts associated with a matching trackId', () => {
-            dvbFonts.addFontsFromTracks(combinedTracks, 'id');
-            const trackFonts = dvbFonts.getFontsForTrackId(887);
-            expect(trackFonts[0].url).to.equal('https://notARealUrl/fonts/unitTestFont2.woff');
-        });
+            fonts.downloadFonts();
 
-        it('should return an empty array if no fonts match the trackId', () => {
-            dvbFonts.addFontsFromTracks(combinedTracks, 'id');
-            const trackFonts = dvbFonts.getFontsForTrackId(123);
-            expect(trackFonts).to.be.instanceOf(Array);
-            expect(trackFonts.length).to.equal(0);
+            expect(onFontAdded).toHaveBeenCalledTimes(1);
         });
     });
 
-    describe('reset()', () => {
+    describe('getFonts', () => {
+        it('returns the fonts of all tracks', () => {
+            const fonts = createUnderTest();
+            fonts.addFontsFromTracks(COMBINED_TRACKS, 'id');
 
-        it('should correctly reset the list of fonts', () => {
-            // resets after each test
-            const currentFonts = dvbFonts.getFonts();
-            expect(currentFonts).to.be.instanceOf(Array);
-            expect(currentFonts.length).to.equal(0);
+            const currentFonts = fonts.getFonts();
+
+            expect(currentFonts).toBeInstanceOf(Array);
+            expect(currentFonts).toHaveLength(2);
         });
-
     });
 
+    describe('getFontsForTrackId', () => {
+        it('returns the fonts of the matching track', () => {
+            const fonts = createUnderTest();
+            fonts.addFontsFromTracks(COMBINED_TRACKS, 'id');
+
+            const trackFonts = fonts.getFontsForTrackId(887);
+
+            expect(trackFonts[0].url).toBe('https://notARealUrl/fonts/unitTestFont2.woff');
+        });
+
+        it('returns an empty array when no fonts match the trackId', () => {
+            const fonts = createUnderTest();
+            fonts.addFontsFromTracks(COMBINED_TRACKS, 'id');
+
+            const trackFonts = fonts.getFontsForTrackId(123);
+
+            expect(trackFonts).toBeInstanceOf(Array);
+            expect(trackFonts).toHaveLength(0);
+        });
+    });
+
+    describe('reset', () => {
+        it('empties the list of fonts', () => {
+            const fonts = createUnderTest();
+            fonts.addFontsFromTracks(COMBINED_TRACKS, 'id');
+
+            fonts.reset();
+
+            const currentFonts = fonts.getFonts();
+            expect(currentFonts).toBeInstanceOf(Array);
+            expect(currentFonts).toHaveLength(0);
+        });
+    });
 });

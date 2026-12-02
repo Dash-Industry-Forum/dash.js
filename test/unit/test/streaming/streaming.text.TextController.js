@@ -1,3 +1,4 @@
+import { describe, it, beforeEach, afterEach, expect, vi } from 'vite-plus/test';
 import TextController from '../../../../src/streaming/text/TextController.js';
 import VoHelper from '../../helpers/VOHelper.js';
 import Constants from '../../../../src/streaming/constants/Constants.js';
@@ -8,34 +9,31 @@ import AdapterMock from '../../mocks/AdapterMock.js';
 import Settings from '../../../../src/core/Settings.js';
 import FactoryMaker from '../../../../src/core/FactoryMaker.js';
 
-import {expect} from 'chai';
-const context = {};
-
-describe('TextController', function () {
-
-    let videoModelMock = new VideoModelMock();
-    const voHelper = new VoHelper();
-    const streamInfo = voHelper.getDummyStreamInfo();
-    let mediaControllerMock = new MediaControllerMock();
-    let dashAdapterMock = new AdapterMock();
-    let baseURLControllerMock = new BaseURLControllerMock();
-    const settings = Settings(context).getInstance();
+describe('TextController', () => {
+    let context;
+    let settings;
+    let streamInfo;
+    let videoModelMock;
+    let mediaControllerMock;
     let textController;
 
-    beforeEach(function () {
-        textController = TextController(context).create({
+    function createUnderTest(overrides = {}) {
+        const controller = TextController(context).create({
             videoModel: videoModelMock,
             mediaController: mediaControllerMock,
-            baseURLController: baseURLControllerMock,
-            adapter: dashAdapterMock,
+            baseURLController: new BaseURLControllerMock(),
+            adapter: new AdapterMock(),
             streamInfo,
-            settings
+            settings,
+            ...overrides
         });
+        controller.initialize();
+        controller.initializeForStream(streamInfo);
+        return controller;
+    }
 
-        textController.initialize();
-
-        textController.initializeForStream(streamInfo);
-
+    // Controller with two fragmented STPP tracks and the text tracks created
+    function createWithFragmentedTracks() {
         const mediaInfo = {
             lang: 'ger',
             label: 'ger',
@@ -56,162 +54,151 @@ describe('TextController', function () {
             isFragmented: true,
             isEmbedded: false
         };
+        const controller = createUnderTest();
+        controller.addMediaInfosToBuffer(streamInfo, Constants.TEXT, [mediaInfo, mediaInfo2], null);
+        controller.createTracks(streamInfo);
+        return controller;
+    }
 
-        textController.addMediaInfosToBuffer(streamInfo, [mediaInfo, mediaInfo2], mediaInfo.mimeType, null);
-        textController.createTracks(streamInfo);
+    beforeEach(() => {
+        context = {};
+        settings = Settings(context).getInstance();
+        streamInfo = new VoHelper().getDummyStreamInfo();
+        videoModelMock = new VideoModelMock();
+        mediaControllerMock = new MediaControllerMock();
     });
 
-    afterEach(function () {
+    afterEach(() => {
         textController.reset();
-        settings.reset();
     });
 
-
-    describe('Method enableText', function () {
-
-        it('should not enable text if enable is not a boolean', function () {
-
-            let textEnabled = textController.isTextEnabled();
-
-            expect(textController.enableText.bind(textController, -1)).to.throw(Constants.BAD_ARGUMENT_ERROR);
-            expect(textController.isTextEnabled()).to.equal(textEnabled); // jshint ignore:line
-
-            expect(textController.enableText.bind(textController)).to.throw(Constants.BAD_ARGUMENT_ERROR);
-            expect(textController.isTextEnabled()).to.equal(textEnabled); // jshint ignore:line
-
-            expect(textController.enableText.bind(textController, 'toto')).to.throw(Constants.BAD_ARGUMENT_ERROR);
-            expect(textController.isTextEnabled()).to.equal(textEnabled); // jshint ignore:line
+    describe('enableText', () => {
+        beforeEach(() => {
+            textController = createWithFragmentedTracks();
         });
 
-        it('should do nothing trying to enable/disbale text if text is already enabled/disbaled', function () {
+        [-1, undefined, 'toto'].forEach((enable) => {
+            it(`throws and keeps the text state when enable is ${enable}`, () => {
+                const textEnabled = textController.isTextEnabled();
 
-            let textEnabled = textController.isTextEnabled();
+                const enableText = () => textController.enableText(streamInfo.id, enable);
+
+                expect(enableText).toThrow(Constants.BAD_ARGUMENT_ERROR);
+                expect(textController.isTextEnabled()).toBe(textEnabled);
+            });
+        });
+
+        it('keeps the text state when it is set to its current value', () => {
+            const textEnabled = textController.isTextEnabled();
 
             textController.enableText(streamInfo.id, textEnabled);
-            expect(textController.isTextEnabled()).to.equal(textEnabled); // jshint ignore:line
+
+            expect(textController.isTextEnabled()).toBe(textEnabled);
         });
     });
 
-    describe('Method setTextTrack', function () {
-
-        it('should set text tracks - no track showing', function () {
-            videoModelMock.tracks = [{
-                id: 'track1'
-            }, {
-                id: 'track2'
-            }];
-
-            textController.setTextTrack(streamInfo.id, -1);
-            expect(textController.getAllTracksAreDisabled()).to.be.true; // jshint ignore:line
-        });
-
-        it('should set text tracks - one track showing', function () {
-            videoModelMock.tracks = [{
-                id: 'track1',
-                mode: 'showing'
-            }, {
-                id: 'track2'
-            }];
-
-            textController.setTextTrack(streamInfo.id, 0);
-            expect(textController.getAllTracksAreDisabled()).to.be.false; // jshint ignore:line
-        });
-    });
-
-});
-
-describe('TextController setTextTrack switching to a fragmented track', function () {
-    const videoModelMock = new VideoModelMock();
-    const streamInfo = new VoHelper().getDummyStreamInfo();
-    const mediaControllerMock = new MediaControllerMock();
-    const dashAdapterMock = new AdapterMock();
-    const baseURLControllerMock = new BaseURLControllerMock();
-    const settings = Settings(context).getInstance();
-
-    const fragmentedTrack = { lang: 'ger', id: 'track1', isFragmented: true, isEmbedded: false };
-    const otherFragmentedTrack = { lang: 'eng', id: 'track2', isFragmented: true, isEmbedded: false };
-    const embeddedTrack = { lang: 'eng', id: 'CC1', isFragmented: true, isEmbedded: true };
-    const sideloadedTrack = { lang: 'fre', id: 'side', isFragmented: false, isEmbedded: false };
-    let switchingController;
-    let deleteCalls;
-
-    // Shows oldTrack while otherFragmentedTrack is loaded
-    const createWithShownTrack = (oldTrack) => {
-        const textTrackInfos = [oldTrack, fragmentedTrack];
-        let currentTrackIdx = 0;
-        deleteCalls = [];
-
-        FactoryMaker.extend('TextTracks', () => ({
-            initialize: () => {},
-            addTextTrackInfo: () => {},
-            createTracks: () => {},
-            deleteAllTextTracks: () => {},
-            disableManualTracks: () => {},
-            invalidateCueWindow: () => {},
-            setModeForTrackIdx: () => {},
-            getTextTrackInfos: () => textTrackInfos,
-            getCurrentTrackIdx: () => currentTrackIdx,
-            setCurrentTrackIdx: (idx) => {
-                currentTrackIdx = idx;
-            },
-            getCurrentTextTrackInfo: () => textTrackInfos[currentTrackIdx],
-            deleteCuesFromTrackIdx: (idx) => deleteCalls.push(idx)
-        }), false, context);
-        try {
-            switchingController = TextController(context).create({
-                videoModel: videoModelMock,
-                mediaController: mediaControllerMock,
-                baseURLController: baseURLControllerMock,
-                adapter: dashAdapterMock,
-                streamInfo,
-                settings
+    describe('setTextTrack', () => {
+        describe('with fragmented tracks', () => {
+            beforeEach(() => {
+                textController = createWithFragmentedTracks();
             });
-            switchingController.initialize();
-            switchingController.initializeForStream(streamInfo);
-        } finally {
-            delete context.TextTracks;
-        }
-        mediaControllerMock.tracks = [fragmentedTrack, otherFragmentedTrack];
-        // The fragmented track loaded before the switch
-        mediaControllerMock.track = otherFragmentedTrack;
-        switchingController.addMediaInfosToBuffer(streamInfo, Constants.TEXT, [fragmentedTrack, otherFragmentedTrack]);
-    };
 
-    // Shows oldTrack first, then switches to the fragmented track
-    const switchFrom = (oldTrack) => {
-        createWithShownTrack(oldTrack);
-        switchingController.setTextTrack(streamInfo.id, 1);
-    };
+            it('disables all tracks when the index is -1', () => {
+                videoModelMock.tracks = [{
+                    id: 'track1'
+                }, {
+                    id: 'track2'
+                }];
+                textController.setTextTrack(streamInfo.id, 0);
 
-    afterEach(function () {
-        switchingController.reset();
-        mediaControllerMock.track = undefined;
-        mediaControllerMock.tracks = [];
-    });
+                textController.setTextTrack(streamInfo.id, -1);
 
-    it('should delete the cues of the previous fragmented track', function () {
-        switchFrom(otherFragmentedTrack);
+                expect(textController.getAllTracksAreDisabled()).toBe(true);
+            });
 
-        expect(deleteCalls).to.deep.equal([0]);
-    });
+            it('enables the tracks when a track index is given', () => {
+                videoModelMock.tracks = [{
+                    id: 'track1',
+                    mode: 'showing'
+                }, {
+                    id: 'track2'
+                }];
 
-    it('should delete the cues of the previous fragmented track when text was disabled in between', function () {
-        createWithShownTrack(otherFragmentedTrack);
-        switchingController.setTextTrack(streamInfo.id, -1);
-        switchingController.setTextTrack(streamInfo.id, 1);
+                textController.setTextTrack(streamInfo.id, 0);
 
-        expect(deleteCalls).to.deep.equal([0]);
-    });
+                expect(textController.getAllTracksAreDisabled()).toBe(false);
+            });
+        });
 
-    it('should keep the cues of a previous embedded track', function () {
-        switchFrom(embeddedTrack);
+        describe('switching to a fragmented track', () => {
+            const fragmentedTrack = { lang: 'ger', id: 'track1', isFragmented: true, isEmbedded: false };
+            const otherFragmentedTrack = { lang: 'eng', id: 'track2', isFragmented: true, isEmbedded: false };
+            const embeddedTrack = { lang: 'eng', id: 'CC1', isFragmented: true, isEmbedded: true };
+            const sideloadedTrack = { lang: 'fre', id: 'side', isFragmented: false, isEmbedded: false };
+            let deleteCuesFromTrackIdx;
 
-        expect(deleteCalls).to.be.empty;
-    });
+            // Shows oldTrack (text track index 0) while otherFragmentedTrack is loaded; fragmentedTrack has index 1
+            function createWithShownTrack(oldTrack) {
+                const textTrackInfos = [oldTrack, fragmentedTrack];
+                let currentTrackIdx = 0;
+                FactoryMaker.extend('TextTracks', () => ({
+                    initialize: vi.fn(),
+                    addTextTrackInfo: vi.fn(),
+                    createTracks: vi.fn(),
+                    deleteAllTextTracks: vi.fn(),
+                    disableManualTracks: vi.fn(),
+                    invalidateCueWindow: vi.fn(),
+                    setModeForTrackIdx: vi.fn(),
+                    getTextTrackInfos: () => textTrackInfos,
+                    getCurrentTrackIdx: () => currentTrackIdx,
+                    setCurrentTrackIdx: (idx) => {
+                        currentTrackIdx = idx;
+                    },
+                    getCurrentTextTrackInfo: () => textTrackInfos[currentTrackIdx],
+                    deleteCuesFromTrackIdx
+                }), false, context);
+                mediaControllerMock.tracks = [fragmentedTrack, otherFragmentedTrack];
+                // The fragmented track loaded before the switch
+                mediaControllerMock.track = otherFragmentedTrack;
 
-    it('should keep the cues of a previous non-fragmented track', function () {
-        switchFrom(sideloadedTrack);
+                const controller = createUnderTest();
+                controller.addMediaInfosToBuffer(streamInfo, Constants.TEXT, [fragmentedTrack, otherFragmentedTrack]);
+                return controller;
+            }
 
-        expect(deleteCalls).to.be.empty;
+            beforeEach(() => {
+                deleteCuesFromTrackIdx = vi.fn();
+            });
+
+            it('deletes the cues of the previous fragmented track', () => {
+                textController = createWithShownTrack(otherFragmentedTrack);
+
+                textController.setTextTrack(streamInfo.id, 1);
+
+                expect(deleteCuesFromTrackIdx.mock.calls).toEqual([[0]]);
+            });
+
+            it('deletes the cues of the previous fragmented track when text was disabled in between', () => {
+                textController = createWithShownTrack(otherFragmentedTrack);
+
+                textController.setTextTrack(streamInfo.id, -1);
+                textController.setTextTrack(streamInfo.id, 1);
+
+                expect(deleteCuesFromTrackIdx.mock.calls).toEqual([[0]]);
+            });
+
+            [
+                { kind: 'embedded', oldTrack: embeddedTrack },
+                { kind: 'non-fragmented', oldTrack: sideloadedTrack }
+            ].forEach(({ kind, oldTrack }) => {
+                it(`keeps the cues of a previous ${kind} track`, () => {
+                    textController = createWithShownTrack(oldTrack);
+
+                    textController.setTextTrack(streamInfo.id, 1);
+
+                    expect(deleteCuesFromTrackIdx).not.toHaveBeenCalled();
+                });
+            });
+        });
     });
 });

@@ -1,39 +1,47 @@
+import { describe, it, beforeEach, expect } from 'vite-plus/test';
 import TTMLParser from '../../../../src/streaming/utils/TTMLParser.js';
 import FileLoader from '../../helpers/FileLoader.js';
-import {expect} from 'chai';
 
-const context = {};
-const ttmlParser = TTMLParser(context).getInstance();
-let ttml_file;
-let ttml_last_cue_file;
+describe('TTMLParser', () => {
+    let context;
 
-describe('TTMLParser', function () {
+    function createUnderTest() {
+        return TTMLParser(context).getInstance();
+    }
 
-    describe('parse', async () => {
+    beforeEach(() => {
+        context = {};
+    });
 
-        before(async function () {
-            ttml_file = await FileLoader.loadTextFile('/data/subtitles/ttmlSample.ttml');
-            ttml_last_cue_file = await FileLoader.loadTextFile('/data/subtitles/ttmlLastCue.ttml');
-        });
+    describe('parse', () => {
+        it('throws when no data is given', () => {
+            const ttmlParser = createUnderTest();
 
-        it('should return an empty array when parse is called and parameters are undefined', () => {
-            expect(ttmlParser.parse.bind(ttmlParser)).to.throw('no ttml data to parse');
+            expect(() => ttmlParser.parse()).toThrow('no ttml data to parse');
         });
 
         // An amount of the following will come under the testing for IMSCjs
-        it('should return the correct captions array', () => {
-            const captionsArray = ttmlParser.parse(ttml_file, 0, 0, 10, [], []);
-            expect(captionsArray).to.have.lengthOf(2);
-            expect(captionsArray[0].start).to.equal(0);
-            expect(captionsArray[0].end).to.equal(5);
+        it('returns the captions with their start and end times', async () => {
+            const ttmlFile = await FileLoader.loadTextFile('/data/subtitles/ttmlSample.ttml');
+            const ttmlParser = createUnderTest();
+
+            const captionsArray = ttmlParser.parse(ttmlFile, 0, 0, 10, []);
+
+            expect(captionsArray).toHaveLength(2);
+            expect(captionsArray[0].start).toBe(0);
+            expect(captionsArray[0].end).toBe(5);
         });
 
-        it('should use endTimeSegment as fallback for the last cue end time', () => {
+        it('uses endTimeSegment as the end time of the last cue when the cue has no end time', async () => {
+            const ttmlLastCueFile = await FileLoader.loadTextFile('/data/subtitles/ttmlLastCue.ttml');
             const endTimeSegment = 10;
-            const captionsArray = ttmlParser.parse(ttml_last_cue_file, 0, 0, endTimeSegment, []);
-            expect(captionsArray).to.have.lengthOf(1);
-            expect(captionsArray[0].start).to.equal(0);
-            expect(captionsArray[0].end).to.equal(endTimeSegment);
+            const ttmlParser = createUnderTest();
+
+            const captionsArray = ttmlParser.parse(ttmlLastCueFile, 0, 0, endTimeSegment, []);
+
+            expect(captionsArray).toHaveLength(1);
+            expect(captionsArray[0].start).toBe(0);
+            expect(captionsArray[0].end).toBe(endTimeSegment);
         });
     });
 });

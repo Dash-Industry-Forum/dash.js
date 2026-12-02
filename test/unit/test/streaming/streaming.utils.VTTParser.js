@@ -1,29 +1,40 @@
+import { describe, it, beforeEach, expect } from 'vite-plus/test';
 import VTTParser from '../../../../src/streaming/utils/VTTParser.js';
 import FileLoader from '../../helpers/FileLoader.js';
 
-import {expect} from 'chai';
+describe('VTTParser', () => {
+    let context;
 
-const context = {};
-const vttParser = VTTParser(context).getInstance();
+    function createUnderTest() {
+        return VTTParser(context).getInstance();
+    }
 
-describe('VTTParser', function () {
-    it('should return an empty array when parse is called and data is not defined', function () {
-        const vttSubtitlesArray = vttParser.parse();
-
-        expect(vttSubtitlesArray).to.be.instanceOf(Array);
-        expect(vttSubtitlesArray).to.be.empty;
+    beforeEach(() => {
+        context = {};
     });
 
-    it('should return an array with a size of 8 when parse is called and data is vttSample', async () => {
-        let vtt_file = await FileLoader.loadTextFile('/data/subtitles/vttSample.vtt');
-        const vttSubtitlesArray = vttParser.parse(vtt_file);
+    describe('parse', () => {
+        it('returns an empty array when no data is given', () => {
+            const vttParser = createUnderTest();
 
-        expect(vttSubtitlesArray).to.be.instanceOf(Array);
-        expect(vttSubtitlesArray.length).to.be.equal(8);
-    });
+            const vttSubtitlesArray = vttParser.parse();
 
-    it('should parse cue settings', function () {
-        const vttString = `WEBVTT
+            expect(vttSubtitlesArray).toEqual([]);
+        });
+
+        it('returns 8 cues when the data is vttSample', async () => {
+            const vttFile = await FileLoader.loadTextFile('/data/subtitles/vttSample.vtt');
+            const vttParser = createUnderTest();
+
+            const vttSubtitlesArray = vttParser.parse(vttFile);
+
+            expect(vttSubtitlesArray).toBeInstanceOf(Array);
+            expect(vttSubtitlesArray).toHaveLength(8);
+        });
+
+        it('parses the cue settings into the cue styles', () => {
+            const vttParser = createUnderTest();
+            const vttString = `WEBVTT
 
 00:00:01.000 --> 00:00:03.000 line:10%,start position:20%,line-left align:center
 cuebox on top left
@@ -44,66 +55,67 @@ numeric line value
 negative line value
 `;
 
-        const vttSubtitlesArray = vttParser.parse(vttString);
+            const vttSubtitlesArray = vttParser.parse(vttString);
 
-        expect(vttSubtitlesArray).to.deep.equal([
-            {
-                start: 1,
-                end: 3,
-                data: 'cuebox on top left\nwith centered text',
-                styles: {
-                    line: 10,
-                    lineAlign: 'start',
-                    snapToLines: false,
-                    position: 20,
-                    positionAlign: 'line-left',
-                    align: 'center'
+            expect(vttSubtitlesArray).toEqual([
+                {
+                    start: 1,
+                    end: 3,
+                    data: 'cuebox on top left\nwith centered text',
+                    styles: {
+                        line: 10,
+                        lineAlign: 'start',
+                        snapToLines: false,
+                        position: 20,
+                        positionAlign: 'line-left',
+                        align: 'center'
+                    }
+                },
+                {
+                    start: 4,
+                    end: 6,
+                    data: 'cuebox on bottom right\nwith left aligned text',
+                    styles: {
+                        line: 90,
+                        snapToLines: false,
+                        lineAlign: 'end',
+                        position: 80,
+                        positionAlign: 'line-right',
+                        align: 'left'
+                    }
+                },
+                {
+                    start: 7,
+                    end: 9,
+                    data: 'cuebox on center\nwith centered text',
+                    styles: {
+                        line: 50,
+                        snapToLines: false,
+                        lineAlign: 'center',
+                        position: 50,
+                        positionAlign: 'center',
+                        align: 'center'
+                    }
+                },
+                {
+                    start: 10,
+                    end: 12,
+                    data: 'numeric line value',
+                    styles: {
+                        line: 5,
+                        position: 50
+                    }
+                },
+                {
+                    start: 13,
+                    end: 15,
+                    data: 'negative line value',
+                    styles: {
+                        line: -5,
+                        position: 10
+                    }
                 }
-            },
-            {
-                start: 4,
-                end: 6,
-                data: 'cuebox on bottom right\nwith left aligned text',
-                styles: {
-                    line: 90,
-                    snapToLines: false,
-                    lineAlign: 'end',
-                    position: 80,
-                    positionAlign: 'line-right',
-                    align: 'left'
-                }
-            },
-            {
-                start: 7,
-                end: 9,
-                data: 'cuebox on center\nwith centered text',
-                styles: {
-                    line: 50,
-                    snapToLines: false,
-                    lineAlign: 'center',
-                    position: 50,
-                    positionAlign: 'center',
-                    align: 'center'
-                }
-            },
-            {
-                start: 10,
-                end: 12,
-                data: 'numeric line value',
-                styles: {
-                    line: 5,
-                    position: 50
-                }
-            },
-            {
-                start: 13,
-                end: 15,
-                data: 'negative line value',
-                styles: {
-                    line: -5,
-                    position: 10
-                }
-            }
-        ]);
+            ]);
+        });
     });
 });
