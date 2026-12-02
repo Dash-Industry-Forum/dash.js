@@ -1,17 +1,15 @@
+import { describe, it, beforeEach, afterEach, expect, vi } from 'vite-plus/test';
 import DefaultProtectionModel from '../../../../src/streaming/protection/models/DefaultProtectionModel.js';
 import ProtectionEvents from '../../../../src/streaming/protection/ProtectionEvents.js';
 import EventBus from '../../../../src/core/EventBus.js';
 import DebugMock from '../../mocks/DebugMock.js';
 
-import {expect} from 'chai';
-import sinon from 'sinon';
+describe('DefaultProtectionModel', () => {
+    let context, eventBus, protectionModel;
 
-describe('DefaultProtectionModel', function () {
-    const context = {};
-    const eventBus = EventBus(context).getInstance();
-    let protectionModel;
-
-    beforeEach(function () {
+    beforeEach(() => {
+        context = {};
+        eventBus = EventBus(context).getInstance();
         protectionModel = DefaultProtectionModel(context).create({
             eventBus,
             events: ProtectionEvents,
@@ -19,7 +17,7 @@ describe('DefaultProtectionModel', function () {
         });
     });
 
-    afterEach(function () {
+    afterEach(() => {
         protectionModel.reset();
         eventBus.reset();
     });
@@ -33,22 +31,22 @@ describe('DefaultProtectionModel', function () {
         return Array.from(new Uint8Array(arrayBuffer));
     }
 
-    it('should pass only the bytes of an initData view with the need key event', function () {
-        const onNeedKey = sinon.spy();
+    it('passes only the bytes of an initData view with the need key event', () => {
+        const onNeedKey = vi.fn();
         eventBus.on(ProtectionEvents.NEED_KEY, onNeedKey);
         const videoElement = new EventTarget();
         protectionModel.setMediaElement(videoElement);
 
         videoElement.dispatchEvent(Object.assign(new Event('encrypted'), { initData: partialView(), initDataType: 'cenc' }));
 
-        const key = onNeedKey.firstCall.args[0].key;
-        expect(key.initData).to.be.instanceOf(ArrayBuffer);
-        expect(bytesOf(key.initData)).to.deep.equal([3, 4, 5]);
-        expect(key.initDataType).to.equal('cenc');
+        const key = onNeedKey.mock.calls[0][0].key;
+        expect(key.initData).toBeInstanceOf(ArrayBuffer);
+        expect(bytesOf(key.initData)).toEqual([3, 4, 5]);
+        expect(key.initDataType).toBe('cenc');
     });
 
-    it('should pass only the bytes of a key message view with the internal key message event', async function () {
-        const onKeyMessage = sinon.spy();
+    it('passes only the bytes of a key message view with the internal key message event', async () => {
+        const onKeyMessage = vi.fn();
         eventBus.on(ProtectionEvents.INTERNAL_KEY_MESSAGE, onKeyMessage);
         const session = Object.assign(new EventTarget(), {
             closed: new Promise(() => {}),
@@ -65,8 +63,8 @@ describe('DefaultProtectionModel', function () {
 
         session.dispatchEvent(Object.assign(new Event('message'), { message: partialView(), messageType: 'license-request' }));
 
-        const keyMessage = onKeyMessage.firstCall.args[0].data;
-        expect(keyMessage.message).to.be.instanceOf(ArrayBuffer);
-        expect(bytesOf(keyMessage.message)).to.deep.equal([3, 4, 5]);
+        const keyMessage = onKeyMessage.mock.calls[0][0].data;
+        expect(keyMessage.message).toBeInstanceOf(ArrayBuffer);
+        expect(bytesOf(keyMessage.message)).toEqual([3, 4, 5]);
     });
 });

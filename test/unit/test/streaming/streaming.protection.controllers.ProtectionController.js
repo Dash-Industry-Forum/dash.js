@@ -15,6 +15,7 @@ import {HTTPRequest} from '../../../../src/streaming/vo/metrics/HTTPRequest.js';
 
 import {expect} from 'chai';
 import sinon from 'sinon';
+import {vi} from 'vite-plus/test';
 import {fakeXhr} from 'nise';
 
 const context = {};
@@ -224,7 +225,7 @@ describe('ProtectionController', function () {
         });
 
         it('should pass only the bytes of a Uint8Array initData view to the key system lookup on a need key event', function () {
-            const lookup = sinon.stub().returns([]);
+            const lookup = vi.fn().mockReturnValue([]);
             protectionKeyControllerMock.getSupportedKeySystemMetadataFromSegmentPssh = lookup;
             protectionController.initializeForMedia({ type: 'video' });
             protectionController.setMediaElement({});
@@ -232,7 +233,7 @@ describe('ProtectionController', function () {
 
             eventBus.trigger(ProtectionEvents.NEED_KEY, { key: new NeedKey(initData, 'cenc') });
 
-            const passedInitData = lookup.firstCall.args[0];
+            const passedInitData = lookup.mock.calls[0][0];
             expect(Array.from(new Uint8Array(passedInitData))).to.deep.equal([3, 4, 5]);
         });
 

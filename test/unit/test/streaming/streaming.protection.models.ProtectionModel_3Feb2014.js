@@ -1,14 +1,10 @@
+import { describe, it, beforeEach, afterEach, expect, vi } from 'vite-plus/test';
 import ProtectionModel_3Feb2014 from '../../../../src/streaming/protection/models/ProtectionModel_3Feb2014.js';
 import ProtectionEvents from '../../../../src/streaming/protection/ProtectionEvents.js';
 import EventBus from '../../../../src/core/EventBus.js';
 import DebugMock from '../../mocks/DebugMock.js';
 
-import {expect} from 'chai';
-import sinon from 'sinon';
-
-describe('ProtectionModel_3Feb2014', function () {
-    const context = {};
-    const eventBus = EventBus(context).getInstance();
+describe('ProtectionModel_3Feb2014', () => {
     const api = {
         needkey: 'needkey',
         MediaKeys: 'DashjsTestMediaKeys_3Feb2014',
@@ -19,10 +15,12 @@ describe('ProtectionModel_3Feb2014', function () {
         close: 'keyclose',
         release: 'close'
     };
-    let protectionModel, session;
+    let context, eventBus, protectionModel, session;
 
-    beforeEach(function () {
-        session = Object.assign(new EventTarget(), { sessionId: 'session-1', close: sinon.spy() });
+    beforeEach(() => {
+        context = {};
+        eventBus = EventBus(context).getInstance();
+        session = Object.assign(new EventTarget(), { sessionId: 'session-1', close: vi.fn() });
         window[api.MediaKeys] = function () {
             this.createSession = () => session;
         };
@@ -34,7 +32,7 @@ describe('ProtectionModel_3Feb2014', function () {
         });
     });
 
-    afterEach(function () {
+    afterEach(() => {
         protectionModel.reset();
         eventBus.reset();
         delete window[api.MediaKeys];
@@ -49,21 +47,21 @@ describe('ProtectionModel_3Feb2014', function () {
         return Array.from(new Uint8Array(arrayBuffer));
     }
 
-    it('should pass only the bytes of an initData view with the need key event', function () {
-        const onNeedKey = sinon.spy();
+    it('passes only the bytes of an initData view with the need key event', () => {
+        const onNeedKey = vi.fn();
         eventBus.on(ProtectionEvents.NEED_KEY, onNeedKey);
         const videoElement = new EventTarget();
         protectionModel.setMediaElement(videoElement);
 
         videoElement.dispatchEvent(Object.assign(new Event('needkey'), { initData: partialView() }));
 
-        const key = onNeedKey.firstCall.args[0].key;
-        expect(key.initData).to.be.instanceOf(ArrayBuffer);
-        expect(bytesOf(key.initData)).to.deep.equal([3, 4, 5]);
+        const key = onNeedKey.mock.calls[0][0].key;
+        expect(key.initData).toBeInstanceOf(ArrayBuffer);
+        expect(bytesOf(key.initData)).toEqual([3, 4, 5]);
     });
 
-    it('should pass only the bytes of a key message view with the internal key message event', async function () {
-        const onKeyMessage = sinon.spy();
+    it('passes only the bytes of a key message view with the internal key message event', async () => {
+        const onKeyMessage = vi.fn();
         eventBus.on(ProtectionEvents.INTERNAL_KEY_MESSAGE, onKeyMessage);
         await protectionModel.selectKeySystem({
             keySystem: { systemString: 'com.widevine.alpha' },
@@ -73,8 +71,8 @@ describe('ProtectionModel_3Feb2014', function () {
 
         session.dispatchEvent(Object.assign(new Event('keymessage'), { message: partialView() }));
 
-        const keyMessage = onKeyMessage.firstCall.args[0].data;
-        expect(keyMessage.message).to.be.instanceOf(ArrayBuffer);
-        expect(bytesOf(keyMessage.message)).to.deep.equal([3, 4, 5]);
+        const keyMessage = onKeyMessage.mock.calls[0][0].data;
+        expect(keyMessage.message).toBeInstanceOf(ArrayBuffer);
+        expect(bytesOf(keyMessage.message)).toEqual([3, 4, 5]);
     });
 });
