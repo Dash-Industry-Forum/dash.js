@@ -124,16 +124,17 @@ class CommonEncryption {
     /**
      * Parses list of PSSH boxes into keysystem-specific PSSH data
      *
-     * @param {ArrayBuffer} data - the concatenated list of PSSH boxes as provided by
-     * CDM as initialization data when CommonEncryption content is detected
-     * @returns {Object|Array} an object that has a property named according to each of
+     * @param {ArrayBuffer|ArrayBufferView} data - the concatenated list of PSSH boxes as provided by
+     * CDM as initialization data when CommonEncryption content is detected. For a view, only the bytes
+     * of the view are parsed
+     * @returns {Object} an object that has a property named according to each of
      * the detected key system UUIDs (e.g. 00000000-0000-0000-0000-0000000000)
-     * and a ArrayBuffer (the entire PSSH box) as the property value
+     * and a ArrayBuffer (the entire PSSH box) as the property value. Empty if data is null or undefined
      */
     static parsePSSHList(data) {
 
         if (data === null || data === undefined) {
-            return [];
+            return {};
         }
 
         // A typed array may be a view on a part of its buffer, so parse only the bytes of the view

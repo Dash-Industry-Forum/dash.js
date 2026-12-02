@@ -229,6 +229,12 @@ describe('CommonEncryption', () => {
             expect(Object.keys(psshList)).to.deep.equal([WIDEVINE_UUID, PLAYREADY_UUID]);
         });
 
+        [null, undefined].forEach((data) => {
+            it(`returns an empty object for ${data}`, () => {
+                expect(CommonEncryption.parsePSSHList(data)).to.deep.equal({});
+            });
+        });
+
         it('returns a last pssh box that ends after the data up to the end of the data', () => {
             const playReadyBox = createPsshBox(PLAYREADY_UUID);
             const widevineBox = withSize(createPsshBox(WIDEVINE_UUID), 60);
