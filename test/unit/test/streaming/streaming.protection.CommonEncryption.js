@@ -180,8 +180,7 @@ describe('CommonEncryption', () => {
         [
             { description: 'a box with a size below the header size', trailer: concat(boxHeader(4, 'free'), new Uint8Array(8)) },
             { description: 'a box with a 64-bit size', trailer: concat(boxHeader(1, 'pssh'), new Uint8Array(8)) },
-            { description: 'trailing bytes too short for a box header', trailer: new Uint8Array(3) },
-            { description: 'a box that ends after the data', trailer: withSize(createPsshBox(PLAYREADY_UUID), 60) }
+            { description: 'trailing bytes too short for a box header', trailer: new Uint8Array(3) }
         ].forEach(({ description, trailer }) => {
             it(`stops at ${description} and returns the boxes before it`, () => {
                 const widevineBox = createPsshBox(WIDEVINE_UUID);
@@ -220,14 +219,35 @@ describe('CommonEncryption', () => {
             expect(Object.keys(psshList)).to.deep.equal([WIDEVINE_UUID, PLAYREADY_UUID]);
         });
 
+        it('returns a last pssh box that ends after the data up to the end of the data', () => {
+            const playReadyBox = createPsshBox(PLAYREADY_UUID);
+            const widevineBox = withSize(createPsshBox(WIDEVINE_UUID), 60);
+
+            const psshList = CommonEncryption.parsePSSHList(concat(playReadyBox, widevineBox).buffer);
+
+            expect(Object.keys(psshList)).to.deep.equal([PLAYREADY_UUID, WIDEVINE_UUID]);
+            expect(new Uint8Array(psshList[WIDEVINE_UUID])).to.deep.equal(widevineBox);
+        });
+
+        it('skips a pssh box that ends after the data but is shorter than the pssh header in the data', () => {
+            const widevineBox = createPsshBox(WIDEVINE_UUID);
+            const cutPlayReadyBox = withSize(createPsshBox(PLAYREADY_UUID), 60).subarray(0, 20);
+
+            const psshList = CommonEncryption.parsePSSHList(concat(widevineBox, cutPlayReadyBox).buffer);
+
+            expect(Object.keys(psshList)).to.deep.equal([WIDEVINE_UUID]);
+        });
+
         it('does not return bytes outside a Uint8Array view for a box that ends after the view', () => {
             const playReadyBox = createPsshBox(PLAYREADY_UUID);
-            const data = concat(playReadyBox, withSize(createPsshBox(WIDEVINE_UUID), 60), playReadyBox);
-            const view = data.subarray(playReadyBox.length, 2 * playReadyBox.length);
+            const widevineBox = withSize(createPsshBox(WIDEVINE_UUID), 60);
+            const data = concat(playReadyBox, widevineBox, playReadyBox);
+            const view = data.subarray(playReadyBox.length, playReadyBox.length + widevineBox.length);
 
             const psshList = CommonEncryption.parsePSSHList(view);
 
-            expect(psshList).to.deep.equal({});
+            expect(Object.keys(psshList)).to.deep.equal([WIDEVINE_UUID]);
+            expect(new Uint8Array(psshList[WIDEVINE_UUID])).to.deep.equal(widevineBox);
         });
 
         it('parses only the bytes of a Uint8Array that is a view on a part of its buffer', () => {

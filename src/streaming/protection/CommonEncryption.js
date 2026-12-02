@@ -165,11 +165,12 @@ class CommonEncryption {
             if (size === 0) {
                 size = remainingBytes;
             }
-            // A box is at least as long as its 8-byte header (size 1, a 64-bit size, is not supported),
-            // and a box that ends after the data is truncated
-            if (size < 8 || size > remainingBytes) {
+            // A box is at least as long as its 8-byte header (size 1, a 64-bit size, is not supported)
+            if (size < 8) {
                 break;
             }
+            // A box that claims to end after the data ends at the end of the data, as some packagers write a wrong size
+            size = Math.min(size, remainingBytes);
             nextBox = byteCursor + size;
             byteCursor += 4;
 
