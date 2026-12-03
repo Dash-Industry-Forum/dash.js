@@ -117,5 +117,91 @@ negative line value
                 }
             ]);
         });
+
+        it('parses cue times without hours', () => {
+            const vttParser = createUnderTest();
+
+            const cues = vttParser.parse('WEBVTT\n\n01:02.500 --> 01:04.000\ntext\n');
+
+            expect(cues).toEqual([{ start: 62.5, end: 64, data: 'text', styles: {} }]);
+        });
+
+        it('accepts the Windows and old Mac line endings', () => {
+            const vttParser = createUnderTest();
+
+            const cues = vttParser.parse('WEBVTT\r\n\r\n00:00:01.000 --> 00:00:02.000\r\nline one\rline two\r\n');
+
+            expect(cues).toEqual([{ start: 1, end: 2, data: 'line one\nline two', styles: {} }]);
+        });
+
+        [
+            {
+                title: 'the start time is not a number',
+                vtt: 'aa:bb.000 --> 00:00:02.000\ntext\n'
+            },
+            {
+                title: 'the end time is not after the start time',
+                vtt: '00:00:02.000 --> 00:00:02.000\ntext\n'
+            },
+            {
+                title: 'the cue has no text',
+                vtt: '00:00:01.000 --> 00:00:02.000\n\n'
+            },
+            {
+                title: 'the single text line of the cue is a cue timing line',
+                vtt: '00:00:01.000 --> 00:00:02.000\n00:00:03.000 --> 00:00:04.000\n\n'
+            }
+        ].forEach(({ title, vtt }) => {
+            it(`skips the cue when ${title}`, () => {
+                const vttParser = createUnderTest();
+
+                const cues = vttParser.parse(`WEBVTT\n\n${vtt}`);
+
+                expect(cues).toEqual([]);
+            });
+        });
+
+        it('skips a cue that starts before the previous cue', () => {
+            const vttParser = createUnderTest();
+
+            const cues = vttParser.parse('WEBVTT\n\n00:00:05.000 --> 00:00:06.000\nfirst\n\n' +
+                '00:00:01.000 --> 00:00:02.000\nearlier\n\n00:00:07.000 --> 00:00:08.000\nlater\n');
+
+            expect(cues.map(cue => cue.data)).toEqual(['first', 'later']);
+        });
+
+        it('skips a multi-line cue whose text contains a cue timing line but keeps the following cue', () => {
+            const vttParser = createUnderTest();
+
+            const cues = vttParser.parse('WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nline one\n' +
+                '00:00:03.000 --> 00:00:04.000\nline two\n');
+
+            expect(cues).toEqual([{ start: 3, end: 4, data: 'line two', styles: {} }]);
+        });
+    });
+
+    describe('getCaptionStyles', () => {
+        [
+            { settings: ['align:start'], styles: { align: 'start' } },
+            { settings: ['A:end'], styles: { align: 'end' } },
+            { settings: ['line:auto'], styles: { line: 'auto' } },
+            { settings: ['L:20%'], styles: { line: 20, snapToLines: false } },
+            { settings: ['line:3,end'], styles: { line: 3, lineAlign: 'end' } },
+            { settings: ['P:30%,line-left'], styles: { position: 30, positionAlign: 'line-left' } },
+            { settings: ['position:40%'], styles: { position: 40 } },
+            { settings: ['size:50%'], styles: { size: 50 } },
+            { settings: ['S:25%'], styles: { size: 25 } },
+            { settings: ['vertical:rl'], styles: {} },
+            { settings: ['noSeparator'], styles: {} },
+            { settings: ['size:80%', 'align:right'], styles: { size: 80, align: 'right' } }
+        ].forEach(({ settings, styles }) => {
+            it(`returns ${JSON.stringify(styles)} for ${settings.join(' ')}`, () => {
+                const vttParser = createUnderTest();
+
+                const result = vttParser.getCaptionStyles(settings);
+
+                expect(result).toEqual(styles);
+            });
+        });
     });
 });

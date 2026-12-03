@@ -162,6 +162,28 @@ describe('CueIntervalTree', () => {
 
             expect(tree.getSize()).toBe(2);
         });
+
+        [
+            { order: 'the isd cue first', cues: [{ isd: { contents: ['a'] } }, {}] },
+            { order: 'the cue without isd first', cues: [{}, { isd: { contents: ['a'] } }] }
+        ].forEach(({ order, cues }) => {
+            it(`keeps an isd cue and a cue without isd with identical timing and text when ${order} is added`, () => {
+                const tree = createUnderTest();
+
+                cues.forEach(cue => tree.addCue({ startTime: 0, endTime: 1, text: '', ...cue }));
+
+                expect(tree.getSize()).toBe(2);
+            });
+        });
+
+        it('skips a duplicate isd cue with identical timing and content', () => {
+            const tree = createUnderTest();
+
+            tree.addCue({ startTime: 0, endTime: 1, text: '', isd: { contents: ['a'] } });
+            tree.addCue({ startTime: 0, endTime: 1, text: '', isd: { contents: ['a'] } });
+
+            expect(tree.getSize()).toBe(1);
+        });
     });
 
     describe('findCuesInRange', () => {
@@ -206,6 +228,23 @@ describe('CueIntervalTree', () => {
         });
     });
 
+    describe('findCuesAtTime in a subtree', () => {
+        it('returns the cues of the right subtree that start at the time', () => {
+            //    ┌─[2-5] Long cue
+            // ─[2-3] Short cue
+            //    └─[0-2] Earlier cue
+            const tree = createUnderTest([
+                { startTime: 2, endTime: 3, text: 'Short cue' },
+                { startTime: 0, endTime: 2, text: 'Earlier cue' },
+                { startTime: 2, endTime: 5, text: 'Long cue' }
+            ]);
+
+            const cues = tree.findCuesAtTime(2);
+
+            expect(textsOf(cues)).toEqual(['Long cue', 'Short cue']);
+        });
+    });
+
     describe('removeCue', () => {
         [
             { title: 'a leaf node', cue: FOUR_CUES[3] },
@@ -223,6 +262,36 @@ describe('CueIntervalTree', () => {
                 expect(allCues).toHaveLength(3);
                 expect(allCues.some(c => c.text === cue.text)).toBe(false);
             });
+        });
+
+        it('removes a node that has only a left child and moves the child up', () => {
+            // ─[2-4] Second cue
+            //    └─[0-2] First cue
+            const tree = createUnderTest([FOUR_CUES[1], FOUR_CUES[0]]);
+
+            const result = tree.removeCue({ ...FOUR_CUES[1] });
+
+            expect(result).toBe(true);
+            expect(tree.getSize()).toBe(1);
+            expect(tree.root.cue.text).toBe('First cue');
+            expect(tree.root.left).toBeNull();
+            expect(tree.findCuesAtTime(1).map(c => c.text)).toEqual(['First cue']);
+        });
+
+        it('replaces a removed node by the leftmost cue of its right subtree', () => {
+            //    ┌─[8-9]
+            //    │  └─[6-7]
+            // ─[4-5]
+            //    └─[2-3]
+            const cues = [4, 2, 8, 6].map(start => ({ startTime: start, endTime: start + 1, text: `${start}` }));
+            const tree = createUnderTest(cues);
+
+            const result = tree.removeCue({ ...cues[0] });
+
+            expect(result).toBe(true);
+            expect(tree.root.cue.text).toBe('6');
+            expect(tree.getAllCues().map(c => c.text)).toEqual(['2', '6', '8']);
+            expect(tree.findCuesInRange(0, 10).map(c => c.text).sort()).toEqual(['2', '6', '8']);
         });
 
         it('returns false and keeps all cues when the cue is not in the tree', () => {
@@ -275,6 +344,28 @@ describe('CueIntervalTree', () => {
             const remainingCues = tree.getAllCues();
             expect(remainingCues.some(c => c.text === 'Different text')).toBe(true);
             expect(remainingCues.some(c => c.text === 'Second cue')).toBe(false);
+        });
+    });
+
+    describe('clear', () => {
+        it('removes all cues', () => {
+            const tree = createUnderTest(FOUR_CUES);
+
+            tree.clear();
+
+            expect(tree.getSize()).toBe(0);
+            expect(tree.getAllCues()).toEqual([]);
+            expect(tree.findCuesAtTime(3)).toEqual([]);
+        });
+
+        it('accepts new cues after it was cleared', () => {
+            const tree = createUnderTest(FOUR_CUES);
+            tree.clear();
+
+            tree.addCue({ ...FOUR_CUES[0] });
+
+            expect(tree.getSize()).toBe(1);
+            expect(tree.findCuesAtTime(1).map(c => c.text)).toEqual(['First cue']);
         });
     });
 
