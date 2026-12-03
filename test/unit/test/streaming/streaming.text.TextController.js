@@ -1029,9 +1029,19 @@ describe('TextController', () => {
 
                 textController.setTextTrack(streamInfo.id, 1);
 
+                const previousTrackCalls = stubs.textTracks.setModeForTrackIdx.mock.calls.filter(([idx]) => idx === 0);
+                expect(previousTrackCalls).toEqual([]);
+            });
+
+            it('shows the new track when its native track is disabled', () => {
+                createWithStubs({ textTrackInfos: [ger, eng], currentTrackIdx: 0 });
+                videoModel.getTextTrack.mockReturnValue({ mode: Constants.TEXT_DISABLED });
+
+                textController.setTextTrack(streamInfo.id, 1);
+
                 // Current behaviour, not the intended one (#5267): the new track is shown although its native track
                 // is disabled, because the check reads the mode of the TextTrackInfo, which never has one
-                expect(stubs.textTracks.setModeForTrackIdx.mock.calls).toEqual([[1, Constants.TEXT_SHOWING]]);
+                expect(stubs.textTracks.setModeForTrackIdx).toHaveBeenCalledWith(1, Constants.TEXT_SHOWING);
             });
 
             it('does not look up a native track when no track was selected', () => {
