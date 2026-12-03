@@ -97,5 +97,90 @@ describe('KeySystemPlayready', function () {
             var cdmDataString = String.fromCharCode.apply(null, new Uint16Array(cdmData));
             expect(cdmDataString).to.equal(expectedCDMData);
         });
+
+        describe('getLicenseServerURLFromInitData', () => {
+            const LA_URL = 'https://la.example.com/rightsmanager.asmx';
+            const LUI_URL = 'https://lui.example.com/';
+
+            function header(data) {
+                return '<WRMHEADER xmlns="http://schemas.microsoft.com/DRM/2007/03/PlayReadyHeader" version="4.0.0.0">' +
+                    `<DATA>${data}</DATA></WRMHEADER>`;
+            }
+
+            function utf16(text) {
+                const bytes = new Uint8Array(text.length * 2);
+                const view = new DataView(bytes.buffer);
+                Array.from(text).forEach((char, i) => view.setUint16(2 * i, char.charCodeAt(0), true));
+                return bytes;
+            }
+
+            // A PlayReady Object: length, record count, then records of type, length and value, all little endian
+            function playReadyObject(records, recordCount = records.length) {
+                const values = records.map(({ value }) => (typeof value === 'string' ? utf16(value) : value));
+                const length = 6 + values.reduce((sum, value) => sum + 4 + value.length, 0);
+                const bytes = new Uint8Array(length);
+                const view = new DataView(bytes.buffer);
+                view.setUint32(0, length, true);
+                view.setUint16(4, recordCount, true);
+                let offset = 6;
+                records.forEach(({ type }, i) => {
+                    view.setUint16(offset, type, true);
+                    view.setUint16(offset + 2, values[i].length, true);
+                    bytes.set(values[i], offset + 4);
+                    offset += 4 + values[i].length;
+                });
+                return bytes.buffer;
+            }
+
+            [
+                { description: 'the LA_URL of the header record', data: header(`<LA_URL>${LA_URL}</LA_URL><LUI_URL>${LUI_URL}</LUI_URL>`), url: LA_URL },
+                { description: 'the LUI_URL of a header record without LA_URL', data: header(`<LUI_URL>${LUI_URL}</LUI_URL>`), url: LUI_URL },
+                { description: 'the LUI_URL of a header record with an empty LA_URL', data: header(`<LA_URL/><LUI_URL>${LUI_URL}</LUI_URL>`), url: LUI_URL }
+            ].forEach(({ description, data, url }) => {
+                it(`returns ${description}`, () => {
+                    const initData = playReadyObject([{ type: 1, value: data }]);
+
+                    expect(keySystem.getLicenseServerURLFromInitData(initData)).to.equal(url);
+                });
+            });
+
+            it('skips a record of another type and returns the LA_URL of the header record after it', () => {
+                const initData = playReadyObject([
+                    { type: 3, value: new Uint8Array(5) },
+                    { type: 1, value: header(`<LA_URL>${LA_URL}</LA_URL>`) }
+                ]);
+
+                expect(keySystem.getLicenseServerURLFromInitData(initData)).to.equal(LA_URL);
+            });
+
+            it('returns the LA_URL of a header record after a header record without a URL', () => {
+                const initData = playReadyObject([
+                    { type: 1, value: header('') },
+                    { type: 1, value: header(`<LA_URL>${LA_URL}</LA_URL>`) }
+                ]);
+
+                expect(keySystem.getLicenseServerURLFromInitData(initData)).to.equal(LA_URL);
+            });
+
+            function cut(buffer, length) {
+                return buffer.slice(0, length);
+            }
+
+            const validObject = playReadyObject([{ type: 1, value: header(`<LA_URL>${LA_URL}</LA_URL>`) }]);
+            [
+                { description: 'null', initData: null },
+                { description: 'a Uint8Array', initData: new Uint8Array(validObject) },
+                { description: 'data shorter than the record count', initData: cut(validObject, 5) },
+                { description: 'a record count larger than the records in the data', initData: playReadyObject([], 3) },
+                { description: 'a record header that ends after the data', initData: cut(validObject, 8) },
+                { description: 'a header record that ends after the data', initData: cut(validObject, validObject.byteLength - 2) },
+                { description: 'a header record with an odd length', initData: playReadyObject([{ type: 1, value: new Uint8Array(7) }]) },
+                { description: 'a header record without a URL', initData: playReadyObject([{ type: 1, value: header('') }]) }
+            ].forEach(({ description, initData }) => {
+                it(`returns null for ${description}`, () => {
+                    expect(keySystem.getLicenseServerURLFromInitData(initData)).to.be.null;
+                });
+            });
+        });
     });
 });
