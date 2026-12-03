@@ -1023,25 +1023,36 @@ describe('TextController', () => {
                 expect(textController.getCurrentTrackIdx(streamInfo.id)).toBe(1);
             });
 
+            // One native TextTrack per track info; setModeForTrackIdx changes the mode of the addressed one
+            function useNativeTracks(trackInfos, modes) {
+                const nativeTracks = Object.fromEntries(trackInfos.map(({ id }, idx) => [id, { mode: modes[idx] }]));
+                videoModel.getTextTrack.mockImplementation((kind, id) => nativeTracks[id]);
+                stubs.textTracks.setModeForTrackIdx.mockImplementation((idx, mode) => {
+                    nativeTracks[trackInfos[idx].id].mode = mode;
+                });
+                return nativeTracks;
+            }
+
             it('keeps the previous track disabled when its native track is disabled', () => {
                 createWithStubs({ textTrackInfos: [ger, eng], currentTrackIdx: 0 });
-                videoModel.getTextTrack.mockReturnValue({ mode: Constants.TEXT_DISABLED });
+                const nativeTracks = useNativeTracks([ger, eng], [Constants.TEXT_DISABLED, Constants.TEXT_HIDDEN]);
 
                 textController.setTextTrack(streamInfo.id, 1);
 
-                const previousTrackCalls = stubs.textTracks.setModeForTrackIdx.mock.calls.filter(([idx]) => idx === 0);
-                expect(previousTrackCalls).toEqual([]);
+                expect(nativeTracks.ger.mode).toBe(Constants.TEXT_DISABLED);
+                expect(nativeTracks.eng.mode).toBe(Constants.TEXT_SHOWING);
             });
 
             it('shows the new track when its native track is disabled', () => {
                 createWithStubs({ textTrackInfos: [ger, eng], currentTrackIdx: 0 });
-                videoModel.getTextTrack.mockReturnValue({ mode: Constants.TEXT_DISABLED });
+                const nativeTracks = useNativeTracks([ger, eng], [Constants.TEXT_SHOWING, Constants.TEXT_DISABLED]);
 
                 textController.setTextTrack(streamInfo.id, 1);
 
+                expect(nativeTracks.ger.mode).toBe(Constants.TEXT_HIDDEN);
                 // Current behaviour, not the intended one (#5267): the new track is shown although its native track
                 // is disabled, because the check reads the mode of the TextTrackInfo, which never has one
-                expect(stubs.textTracks.setModeForTrackIdx).toHaveBeenCalledWith(1, Constants.TEXT_SHOWING);
+                expect(nativeTracks.eng.mode).toBe(Constants.TEXT_SHOWING);
             });
 
             it('does not look up a native track when no track was selected', () => {
