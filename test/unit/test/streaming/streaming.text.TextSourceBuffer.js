@@ -1045,6 +1045,7 @@ describe('TextSourceBuffer', () => {
             mediaInfo: { type: 'video', codec: 'video/mp4;codecs="avc1.4d401f"', embeddedCaptions: true }
         };
         const CAPTION_HI = [...RCL, ...stringToBytes('HI')];
+        const CAPTION_OK = [...RCL, ...stringToBytes('OK')];
         let textTracks;
         let videoModel;
         let videoElement;
@@ -1100,9 +1101,9 @@ describe('TextSourceBuffer', () => {
                 'MediaSegment', endChunkStart, endChunkStart + 1));
         }
 
-        // The cue of the caption HI in presentation time, for its start and end in media time
-        function expectedCaption(start, end) {
-            return [{ start: PERIOD_START + start, end: PERIOD_START + end, data: 'HI', styles: {} }];
+        // The cue of the caption (HI by default) in presentation time, for its start and end in media time
+        function expectedCaption(start, end, data = 'HI') {
+            return [{ start: PERIOD_START + start, end: PERIOD_START + end, data, styles: {} }];
         }
 
         beforeEach(() => {
@@ -1166,8 +1167,8 @@ describe('TextSourceBuffer', () => {
             { field: 2, calls: [] }
         ].forEach(({ field, calls }) => {
             it(`adds the captions of field ${field} ${calls.length ? 'to the CC3 track' : 'nowhere'} when only CC3 is signaled`, () => {
-                // Current behaviour, see SUSPECTED BUG: the parsers are assigned to the fields by the order of the
-                // embedded tracks, not by their channel, so the only CC3 track shows the CC1 data of field 1
+                // Current behaviour, not the intended one (#5266): the parsers are assigned to the fields by the order
+                // of the embedded tracks, not by their channel, so the only CC3 track shows the CC1 data of field 1
                 const buffer = createWithEmbeddedTracks(['CC3']);
 
                 appendCaption(buffer, { field });
@@ -1308,7 +1309,7 @@ describe('TextSourceBuffer', () => {
             expect(textTracks.addCaptions.mock.calls[0][2][0].data).toBe('HI');
         });
 
-        it('adds the captions of both fields of the same samples to their tracks', () => {
+        it('adds the caption of each field of the same samples to the track of that field', () => {
             const buffer = createWithEmbeddedTracks(['CC1', 'CC3']);
             appendChunk(buffer, createChunk(createInitSegment(), 'InitializationSegment'));
 
@@ -1316,7 +1317,7 @@ describe('TextSourceBuffer', () => {
                 sequenceNumber: 1,
                 baseMediaDecodeTime: 0,
                 samples: [
-                    { duration: 1000, data: createCea608Sample(CAPTION_HI, 1, CAPTION_HI) },
+                    { duration: 1000, data: createCea608Sample(CAPTION_HI, 1, CAPTION_OK) },
                     { duration: 1000, data: createCea608Sample(EOC, 1, EOC) }
                 ]
             }), 'MediaSegment', 0, 2));
@@ -1327,8 +1328,8 @@ describe('TextSourceBuffer', () => {
             }), 'MediaSegment', 2, 3));
 
             expect(textTracks.addCaptions.mock.calls).toEqual([
-                [3, 0, expectedCaption(1, 2)],
-                [4, 0, expectedCaption(1, 2)]
+                [3, 0, expectedCaption(1, 2, 'HI')],
+                [4, 0, expectedCaption(1, 2, 'OK')]
             ]);
         });
 
@@ -1380,12 +1381,17 @@ describe('TextSourceBuffer', () => {
                 expect(textTracks.addCaptions).not.toHaveBeenCalled();
             });
 
-            it('ignores video chunks after resetEmbedded', () => {
+            it('does not parse video chunks after resetEmbedded', () => {
                 const buffer = createWithEmbeddedTracks();
+                const boxParser = BoxParser(context).getInstance();
+                const getMediaTimescaleFromMoov = vi.spyOn(boxParser, 'getMediaTimescaleFromMoov');
+                const getSamplesInfo = vi.spyOn(boxParser, 'getSamplesInfo');
 
                 buffer.resetEmbedded();
                 triggerCaptionChunks(VIDEO_REPRESENTATION);
 
+                expect(getMediaTimescaleFromMoov).not.toHaveBeenCalled();
+                expect(getSamplesInfo).not.toHaveBeenCalled();
                 expect(textTracks.addCaptions).not.toHaveBeenCalled();
             });
 
@@ -1440,6 +1446,29 @@ describe('TextSourceBuffer', () => {
 
             // The stream is still dynamic, so all cues of the cleared range are deleted
             expect(textTracks.deleteCuesFromTrackIdx).toHaveBeenCalledWith(0, 0, 10);
+        });
+
+        it('stops handling BUFFER_CLEARED of the video buffer', () => {
+            const textTracks = {
+                deleteAllTextTracks: vi.fn(),
+                getTrackIdxForId: () => 0,
+                deleteCuesFromTrackIdx: vi.fn()
+            };
+            // In a static stream the handler reads the playhead before it looks at the embedded tracks
+            const videoModel = { getTime: vi.fn(() => 0) };
+            const buffer = createUnderTest({
+                streamInfo: { id: 'stream', manifestInfo: { isDynamic: false } },
+                textTracks,
+                videoModel
+            });
+            buffer.initialize();
+            buffer.addEmbeddedTrack({ id: 'CC1' });
+
+            buffer.resetEmbedded();
+            eventBus.trigger(Events.BUFFER_CLEARED, { from: 0, to: 10 }, { streamId: 'stream', mediaType: 'video' });
+
+            expect(videoModel.getTime).not.toHaveBeenCalled();
+            expect(textTracks.deleteCuesFromTrackIdx).not.toHaveBeenCalled();
         });
     });
 });

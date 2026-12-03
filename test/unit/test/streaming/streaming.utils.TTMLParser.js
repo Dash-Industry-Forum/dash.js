@@ -165,8 +165,8 @@ describe('TTMLParser', () => {
         it('returns the captions when the document has errors that imsc can recover from', () => {
             // A reference to a style that does not exist is an error for imsc. imsc reports it through
             // errorHandler.error(), but TTMLParser passes a function instead of an ErrorHandler object.
-            // Current behaviour, see SUSPECTED BUG: the error callbacks of TTMLParser never run, so recoverable
-            // TTML errors are neither logged nor thrown
+            // Current behaviour, not the intended one (#5265): the error callbacks of TTMLParser never run, so
+            // recoverable TTML errors are neither logged nor thrown
             const ttml = createTtml().replace('<p ', '<p style="missingStyle" ');
             const ttmlParser = createUnderTest();
 

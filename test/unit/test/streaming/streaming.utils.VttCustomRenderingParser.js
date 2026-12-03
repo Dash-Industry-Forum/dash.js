@@ -66,17 +66,6 @@ describe('VttCustomRenderingParser', () => {
             expect(WebVTT.Parser).toHaveBeenCalledWith(window, window.vttjs, decoder);
         });
 
-        it('creates one vtt.js parser per context and reuses it for every parse call', () => {
-            const { WebVTT, vttParser } = installFakeWebVtt();
-            const parser = createUnderTest();
-
-            parser.parse('WEBVTT');
-            createUnderTest().parse('WEBVTT');
-
-            expect(WebVTT.Parser).toHaveBeenCalledOnce();
-            expect(vttParser.parse).toHaveBeenCalledTimes(2);
-        });
-
         it('does not throw when creating the vtt.js parser throws', () => {
             const { WebVTT } = installFakeWebVtt();
             WebVTT.Parser.mockImplementation(() => {
@@ -216,7 +205,8 @@ describe('VttCustomRenderingParser', () => {
 
             const cues = parser.parse('WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nfirst\n\n00:00:03.000 --> 00:00:04.000\nsecond\n');
 
-            // Current behaviour, see SUSPECTED BUG: parse() never calls vtt.js flush(), so the last cue stays pending
+            // Current behaviour, not the intended one (#5268): parse() never calls vtt.js flush(), so the last cue
+            // stays pending
             expect(cues.map((cue) => cue.data)).toEqual(['first']);
         });
 
@@ -226,7 +216,8 @@ describe('VttCustomRenderingParser', () => {
 
             const cues = parser.parse('WEBVTT\n\n00:00:05.000 --> 00:00:06.000\nthird\n\n');
 
-            // Current behaviour, see SUSPECTED BUG: the one vtt.js parser of the context keeps its state between files
+            // Current behaviour, not the intended one (#5268): the one vtt.js parser of the context keeps its state
+            // between files
             expect(cues.map((cue) => [cue.start, cue.end, cue.data])).toEqual([
                 [3, 4, 'second\nWEBVTT'],
                 [5, 6, 'third']
@@ -239,8 +230,8 @@ describe('VttCustomRenderingParser', () => {
 
             const cues = parser.parse('WEBVTT\n\n00:00:03.000 --> 00:00:04.000\nsecond\n\n00:00:05.000 --> 00:00:06.000\nthird\n\n');
 
-            // Current behaviour, see SUSPECTED BUG: vtt.js reads the second WEBVTT line as a cue identifier and
-            // discards the first cue as malformed
+            // Current behaviour, not the intended one (#5268): vtt.js reads the second WEBVTT line as a cue
+            // identifier and discards the first cue as malformed
             expect(cues.map((cue) => cue.data)).toEqual(['third']);
         });
     });

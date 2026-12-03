@@ -149,6 +149,14 @@ describe('TextController', () => {
         eventBus.trigger(Events.TEXT_TRACKS_QUEUE_INITIALIZED, { tracks, index, streamId: streamInfo.id });
     }
 
+    // Does what TextTracks.createTracks does with the stubbed TextTracks: it selects the default track first and
+    // then announces the tracks with the index of that track
+    function initializeStubbedTextTracks(tracks, index) {
+        stubs.textTracks.setCurrentTrackIdx(index);
+        stubs.textTracks.setCurrentTrackIdx.mockClear();
+        triggerTextTracksQueueInitialized(tracks, index);
+    }
+
     function listen(event) {
         const listener = vi.fn();
         eventBus.on(event, listener);
@@ -381,15 +389,20 @@ describe('TextController', () => {
             onTextTracksAdded = listen(Events.TEXT_TRACKS_ADDED);
         });
 
-        it('disables text and reports it as disabled when text is not enabled by default', () => {
+        it('deselects and hides the default track and reports text as disabled when text is not enabled by default', () => {
             settings.update({ streaming: { text: { defaultEnabled: false } } });
             createWithStubs({ textTrackInfos: tracks, currentTracks: { text: currentTextTrack } });
+            videoModel.getTextTrack.mockReturnValue({ mode: Constants.TEXT_SHOWING });
 
-            triggerTextTracksQueueInitialized(tracks, 0);
+            initializeStubbedTextTracks(tracks, 0);
 
+            expect(stubs.textTracks.setCurrentTrackIdx.mock.calls).toEqual([[-1]]);
+            expect(textController.getCurrentTrackIdx(streamInfo.id)).toBe(-1);
+            expect(stubs.textTracks.setModeForTrackIdx.mock.calls).toEqual([[0, Constants.TEXT_HIDDEN]]);
+            expect(stubs.textTracks.disableManualTracks).toHaveBeenCalledOnce();
+            expect(mediaController.setTrack).not.toHaveBeenCalled();
             expect(onTextTracksAdded).toHaveBeenCalledWith(textTracksAddedEvent(false, 0));
             expect(mediaController.saveTextSettingsDisabled).toHaveBeenCalled();
-            expect(stubs.textTracks.setCurrentTrackIdx).not.toHaveBeenCalled();
             expect(textController.getAllTracksAreDisabled()).toBe(true);
         });
 
@@ -398,8 +411,10 @@ describe('TextController', () => {
             createWithStubs({ textTrackInfos: tracks, currentTracks: { text: currentTextTrack } });
             textController.enableForcedTextStreaming(true);
 
-            triggerTextTracksQueueInitialized(tracks, 0);
+            initializeStubbedTextTracks(tracks, 0);
 
+            expect(stubs.textTracks.setCurrentTrackIdx.mock.calls).toEqual([[1]]);
+            expect(textController.getCurrentTrackIdx(streamInfo.id)).toBe(1);
             expect(onTextTracksAdded).toHaveBeenCalledWith(textTracksAddedEvent(true, 1));
             expect(textController.getAllTracksAreDisabled()).toBe(false);
         });
@@ -407,7 +422,7 @@ describe('TextController', () => {
         it('selects the track that matches the settings of the current text track', () => {
             createWithStubs({ textTrackInfos: tracks, currentTracks: { text: currentTextTrack } });
 
-            triggerTextTracksQueueInitialized(tracks, 0);
+            initializeStubbedTextTracks(tracks, 0);
 
             expect(mediaController.getAvailablePreferredLanguages).toHaveBeenCalledWith(tracks, {
                 lang: 'eng',
@@ -417,6 +432,7 @@ describe('TextController', () => {
                 accessibility: 'description'
             });
             expect(stubs.textTracks.setCurrentTrackIdx.mock.calls).toEqual([[1]]);
+            expect(textController.getCurrentTrackIdx(streamInfo.id)).toBe(1);
             expect(onTextTracksAdded).toHaveBeenCalledWith(textTracksAddedEvent(true, 1));
         });
 
@@ -424,9 +440,10 @@ describe('TextController', () => {
             createWithStubs({ textTrackInfos: tracks, currentTracks: { text: currentTextTrack } });
             mediaController.getAvailablePreferredLanguages.mockReturnValue('ger');
 
-            triggerTextTracksQueueInitialized(tracks, 1);
+            initializeStubbedTextTracks(tracks, 1);
 
             expect(stubs.textTracks.setCurrentTrackIdx.mock.calls).toEqual([[0]]);
+            expect(textController.getCurrentTrackIdx(streamInfo.id)).toBe(0);
             expect(onTextTracksAdded).toHaveBeenCalledWith(expect.objectContaining({ index: 0 }));
         });
 
@@ -434,12 +451,13 @@ describe('TextController', () => {
             { title: 'no track matches the current text track', currentTracks: { text: { ...currentTextTrack, lang: 'fre' } } },
             { title: 'there is no current text track', currentTracks: {} }
         ].forEach(({ title, currentTracks }) => {
-            it(`enables text with the index of the event when ${title}`, () => {
+            it(`keeps the default track of the event selected and enables text when ${title}`, () => {
                 createWithStubs({ textTrackInfos: tracks, currentTracks });
 
-                triggerTextTracksQueueInitialized(tracks, 1);
+                initializeStubbedTextTracks(tracks, 1);
 
                 expect(stubs.textTracks.setCurrentTrackIdx).not.toHaveBeenCalled();
+                expect(textController.getCurrentTrackIdx(streamInfo.id)).toBe(1);
                 expect(textController.getAllTracksAreDisabled()).toBe(false);
                 expect(onTextTracksAdded).toHaveBeenCalledWith(textTracksAddedEvent(true, 1));
             });
@@ -448,7 +466,7 @@ describe('TextController', () => {
         it('adds the fonts of the tracks and downloads them', () => {
             createWithStubs({ textTrackInfos: tracks });
 
-            triggerTextTracksQueueInitialized(tracks, 0);
+            initializeStubbedTextTracks(tracks, 0);
 
             expect(stubs.dvbFonts.addFontsFromTracks).toHaveBeenCalledWith(tracks, streamInfo.id);
             expect(stubs.dvbFonts.downloadFonts).toHaveBeenCalledOnce();
@@ -461,7 +479,7 @@ describe('TextController', () => {
             ];
             createWithStubs({ textTrackInfos: tracks, fonts });
 
-            triggerTextTracksQueueInitialized(tracks, 0);
+            initializeStubbedTextTracks(tracks, 0);
 
             expect(stubs.textTracks.setModeForTrackIdx.mock.calls).toEqual([[1, Constants.TEXT_DISABLED]]);
         });
@@ -1011,8 +1029,8 @@ describe('TextController', () => {
 
                 textController.setTextTrack(streamInfo.id, 1);
 
-                // Current behaviour, see SUSPECTED BUG: the new track is shown although its native track is disabled,
-                // because the check reads the mode of the TextTrackInfo, which never has one
+                // Current behaviour, not the intended one (#5267): the new track is shown although its native track
+                // is disabled, because the check reads the mode of the TextTrackInfo, which never has one
                 expect(stubs.textTracks.setModeForTrackIdx.mock.calls).toEqual([[1, Constants.TEXT_SHOWING]]);
             });
 

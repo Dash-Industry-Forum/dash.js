@@ -405,8 +405,8 @@ describe('EmbeddedTextHtmlRender', () => {
                     { row: 2, text: 'again' }
                 ]);
 
-                // Current behaviour, see SUSPECTED BUG: only the last span of the caption is right-trimmed, so the
-                // default-pen padding up to the end of the row (100 cells in cml-608) stays in ' world'
+                // Current behaviour, not the intended one (#5269): only the last span of the caption is right-trimmed,
+                // so the default-pen padding up to the end of the row (100 cells in cml-608) stays in ' world'
                 const texts = getSpanTexts(captions[0]);
                 expect(texts[0]).toBe('Hello');
                 expect(texts[1]).toBe(' world'.padEnd(100 - 5));

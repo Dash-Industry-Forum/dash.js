@@ -928,6 +928,23 @@ describe('TextTracks', () => {
 
             expect(removeCueSpy).not.toHaveBeenCalled();
         });
+
+        it('removes the cues of the period from the native TextTrack', () => {
+            const track = addEnglishTrack();
+            textTracks.addCaptions(0, 0, [
+                { type: 'noHtml', data: 'First cue', start: 0, end: 2 },
+                { type: 'noHtml', data: 'Second cue', start: 4, end: 6 },
+                { type: 'noHtml', data: 'After the period', start: 15, end: 17 }
+            ]);
+            streamInfo.start = 0;
+            streamInfo.duration = 10;
+            textTracks.updateTextTrackWindow(0, true);
+            expect(Array.from(track.cues).map((cue) => cue.text)).toEqual(['First cue', 'Second cue', 'After the period']);
+
+            textTracks.deleteAllTextTracks();
+
+            expect(Array.from(track.cues).map((cue) => cue.text)).toEqual(['After the period']);
+        });
     });
 
     describe('initialize', () => {
@@ -1842,8 +1859,8 @@ describe('TextTracks', () => {
                 enterAndRender([cue]);
 
                 expect(container.firstChild.textContent).toBe('First caption');
-                // Current behaviour, see SUSPECTED BUG: imsc expects an error handler object with an error method,
-                // dash.js passes a function, so the errors of the renderer are never logged
+                // Current behaviour, not the intended one (#5265): imsc expects an error handler object with an error
+                // method, dash.js passes a function, so the errors of the renderer are never logged
                 expect(logger.info).not.toHaveBeenCalled();
             });
 

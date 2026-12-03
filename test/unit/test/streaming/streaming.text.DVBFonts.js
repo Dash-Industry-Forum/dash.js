@@ -251,8 +251,8 @@ describe('DVBFonts', () => {
             });
 
             it('keeps a path-absolute URL', () => {
-                // Current behaviour, see SUSPECTED BUG: a path-absolute dvb:url is not resolved against the BaseURL,
-                // so the browser loads it from the origin of the page instead of the origin of the BaseURL
+                // Current behaviour, not the intended one (#5270): a path-absolute dvb:url is not resolved against
+                // the BaseURL, so the browser loads it from the origin of the page instead of the origin of the BaseURL
                 const { fonts } = createWithBaseUrl([{ path: 'rep0' }]);
 
                 const url = addFontWithUrl(fonts, '/fonts/a.woff');
