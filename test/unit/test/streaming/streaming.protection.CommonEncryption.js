@@ -1,5 +1,6 @@
 import CommonEncryption from '../../../../src/streaming/protection/CommonEncryption.js';
 import Base64 from '../../../../externals/base64.js';
+import { seededRandom, randomInt, randomBytes } from '../../helpers/SeededRandom.js';
 
 import {expect} from 'chai';
 
@@ -382,24 +383,6 @@ describe('CommonEncryption', () => {
         describe('with random init data', () => {
             const SYSTEM_IDS = [WIDEVINE_UUID, PLAYREADY_UUID, '1077efec-c0b2-4d02-ace3-3c1e52e2fb4b'];
             const PADDING = 0xee;
-
-            // Seeded pseudo random numbers (mulberry32), so a failing case can be reproduced
-            function seededRandom(seed) {
-                return () => {
-                    seed = (seed + 0x6D2B79F5) | 0;
-                    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-                    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-                    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-                };
-            }
-
-            function randomInt(random, max) {
-                return Math.floor(random() * max);
-            }
-
-            function randomBytes(random, length) {
-                return Uint8Array.from({ length }, () => randomInt(random, 256));
-            }
 
             // A version 0 or 1 pssh box (version 1 has a key ID list) with random data
             function randomPsshBox(random, systemId) {
