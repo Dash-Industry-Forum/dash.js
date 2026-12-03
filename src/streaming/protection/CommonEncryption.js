@@ -65,11 +65,20 @@ class CommonEncryption {
      * Returns just the data portion of a single PSSH
      *
      * @param {ArrayBuffer} pssh - the PSSH
-     * @return {ArrayBuffer} data portion of the PSSH
+     * @return {ArrayBuffer|null} data portion of the PSSH, or null if pssh is not an ArrayBuffer that holds
+     * a pssh box with a 32-bit size and a complete header
      */
     static getPSSHData(pssh) {
-        let offset = 8; // Box size and type fields
+        // Box size (4), type (4), version (1), flags (3), system ID (16), data size (4)
+        if (!(pssh instanceof ArrayBuffer) || pssh.byteLength < 32) {
+            return null;
+        }
         let view = new DataView(pssh);
+        if (view.getUint32(0) === 1 || view.getUint32(4) !== 0x70737368) {
+            return null;
+        }
+
+        let offset = 8; // Box size and type fields
 
         // Read version
         let version = view.getUint8(offset);
@@ -77,10 +86,16 @@ class CommonEncryption {
         offset += 20; // Version (1), flags (3), system ID (16)
 
         if (version > 0) {
+            if (offset + 4 > pssh.byteLength) {
+                return null;
+            }
             offset += 4 + (16 * view.getUint32(offset)); // Key ID count (4) and All key IDs (16*count)
         }
 
         offset += 4; // Data size
+        if (offset > pssh.byteLength) {
+            return null;
+        }
         return pssh.slice(offset);
     }
 

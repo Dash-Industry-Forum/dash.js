@@ -137,6 +137,75 @@ describe('CommonEncryption', () => {
 
     });
 
+    describe('getPSSHData', () => {
+        const SYSTEM_ID = [0xed, 0xef, 0x8b, 0xa9, 0x79, 0xd6, 0x4a, 0xce,
+            0xa3, 0xc8, 0x27, 0xdc, 0xd5, 0x1d, 0x21, 0xed];
+        const DATA = [1, 2, 3, 4];
+
+        // A pssh box: size, 'pssh', version and flags, system ID, for version 1 the key ID count and key IDs,
+        // data size, data
+        function createPsshBox({ version = 0, keyIdCount = 0, data = DATA, size } = {}) {
+            const keyIdBytes = version === 1 ? 4 + 16 * keyIdCount : 0;
+            const box = new Uint8Array(32 + keyIdBytes + data.length);
+            const view = new DataView(box.buffer);
+            view.setUint32(0, size === undefined ? box.length : size);
+            view.setUint32(4, 0x70737368);
+            view.setUint8(8, version);
+            box.set(SYSTEM_ID, 12);
+            if (version === 1) {
+                view.setUint32(28, keyIdCount);
+            }
+            view.setUint32(28 + keyIdBytes, data.length);
+            box.set(data, 32 + keyIdBytes);
+            return box;
+        }
+
+        [
+            { description: 'a version 0 pssh box', box: createPsshBox() },
+            { description: 'a version 1 pssh box', box: createPsshBox({ version: 1, keyIdCount: 2 }) },
+            { description: 'a pssh box with size 0', box: createPsshBox({ size: 0 }) }
+        ].forEach(({ description, box }) => {
+            it(`returns the data of ${description}`, () => {
+                const psshData = CommonEncryption.getPSSHData(box.buffer);
+
+                expect(psshData).to.be.instanceOf(ArrayBuffer);
+                expect(Array.from(new Uint8Array(psshData))).to.deep.equal(DATA);
+            });
+        });
+
+        it('returns empty data for a pssh box without data', () => {
+            const psshData = CommonEncryption.getPSSHData(createPsshBox({ data: [] }).buffer);
+
+            expect(psshData.byteLength).to.equal(0);
+        });
+
+        [
+            { description: 'null', initData: null },
+            { description: 'a Uint8Array', initData: createPsshBox() },
+            { description: 'data shorter than the pssh header', initData: createPsshBox().buffer.slice(0, 31) },
+            { description: 'a box that is not a pssh box', initData: (() => {
+                const box = createPsshBox();
+                new DataView(box.buffer).setUint32(4, 0x66726565);
+                return box.buffer;
+            })() },
+            { description: 'a pssh box with a 64-bit size', initData: createPsshBox({ size: 1 }).buffer },
+            { description: 'a version 1 pssh box without room for the key ID count',
+                initData: createPsshBox({ version: 1 }).buffer.slice(0, 30) },
+            { description: 'a version 1 pssh box whose key IDs end after the data',
+                initData: createPsshBox({ version: 1, keyIdCount: 1 }).buffer.slice(0, 40) },
+            { description: 'a version 1 pssh box with a key ID count that ends after the data',
+                initData: (() => {
+                    const box = createPsshBox({ version: 1 });
+                    new DataView(box.buffer).setUint32(28, 0xffffffff);
+                    return box.buffer;
+                })() }
+        ].forEach(({ description, initData }) => {
+            it(`returns null for ${description}`, () => {
+                expect(CommonEncryption.getPSSHData(initData)).to.be.null;
+            });
+        });
+    });
+
     describe('parsePSSHList', () => {
         const WIDEVINE_UUID = 'edef8ba9-79d6-4ace-a3c8-27dcd51d21ed';
         const PLAYREADY_UUID = '9a04f079-9840-4286-ab92-e65be0885f95';
