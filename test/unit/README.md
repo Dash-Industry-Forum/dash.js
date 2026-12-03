@@ -107,6 +107,10 @@ describe('BlacklistController', () => {
 - Keep a hand-written mock in `mocks/` only when the collaborator holds real state (for example `VideoModelMock`).
   Otherwise pass an object with `vi.fn()` members.
 - Use `vi.useFakeTimers()` instead of waiting for real time, and `async`/`await` instead of `done` callbacks.
+- Do not mock whole modules with `vi.mock()` or `vi.doMock()`; the lint rules reject them. In browser mode they depend
+  on request interception, which is not reliable when the full suite runs. Replace a dash.js module with
+  `FactoryMaker.extend('<FactoryName>', () => stub, false, context)`, spy on objects with `vi.spyOn()`, or use the
+  real library and assert its effect.
 - Unit tests never use real MSE or EME; mock `MediaSource`, `SourceBuffer` and `MediaKeys`.
 - Events that `MediaPlayer` adds to `Events` (`Events.extend(MediaPlayerEvents)`) are available in every test file;
   the setup file applies that wiring.

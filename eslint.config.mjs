@@ -135,7 +135,10 @@ export default [{
         }],
         'no-restricted-properties': ['error',
             { object: 'chai', property: 'assert', message: 'Use expect.' },
-            { object: 'chai', property: 'should', message: 'Use expect.' }
+            { object: 'chai', property: 'should', message: 'Use expect.' },
+            // Module mocks depend on request interception in browser mode, which is not reliable under load
+            { object: 'vi', property: 'mock', message: 'Use FactoryMaker.extend(), vi.spyOn() or the real module.' },
+            { object: 'vi', property: 'doMock', message: 'Use FactoryMaker.extend(), vi.spyOn() or the real module.' }
         ]
     }
 }, {
