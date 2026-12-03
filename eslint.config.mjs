@@ -18,7 +18,6 @@ const DONE_CALLBACK_FILES = [
     'test/unit/test/streaming/streaming.controllers.XLinkController.js',
     'test/unit/test/streaming/streaming.models.MetricsModel.js',
     'test/unit/test/streaming/streaming.models.VideoModel.js',
-    'test/unit/test/streaming/streaming.text.NotFragmentedTextBufferController.js',
     'test/unit/test/streaming/streaming.utils.CapabilitiesFilter.js'
 ];
 const NO_EXPECT_FILES = [
@@ -136,7 +135,12 @@ export default [{
         }],
         'no-restricted-properties': ['error',
             { object: 'chai', property: 'assert', message: 'Use expect.' },
-            { object: 'chai', property: 'should', message: 'Use expect.' }
+            { object: 'chai', property: 'should', message: 'Use expect.' },
+            // Module mocks depend on request interception in browser mode, which is not reliable under load
+            { object: 'vi', property: 'mock', message: 'Use FactoryMaker.extend(), vi.spyOn() or the real module.' },
+            { object: 'vi', property: 'doMock', message: 'Use FactoryMaker.extend(), vi.spyOn() or the real module.' },
+            { object: 'vitest', property: 'mock', message: 'Use FactoryMaker.extend(), vi.spyOn() or the real module.' },
+            { object: 'vitest', property: 'doMock', message: 'Use FactoryMaker.extend(), vi.spyOn() or the real module.' }
         ]
     }
 }, {
