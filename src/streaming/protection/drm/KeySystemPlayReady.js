@@ -38,6 +38,7 @@
 import CommonEncryption from '../CommonEncryption.js';
 import ProtectionConstants from '../../constants/ProtectionConstants.js';
 import FactoryMaker from '../../../core/FactoryMaker.js';
+import Utils from '../../../core/Utils.js';
 
 const uuid = ProtectionConstants.PLAYREADY_UUID;
 const systemString = ProtectionConstants.PLAYREADY_KEYSTEM_STRING;
@@ -134,7 +135,7 @@ function KeySystemPlayReady(config) {
     function getLicenseServerURLFromInitData(initData) {
         // PlayReady Object: length (4), record count (2), then records of type (2), length (2) and value,
         // all little endian. A record that does not fit in the data is not read
-        if (!(initData instanceof ArrayBuffer) || initData.byteLength < 6) {
+        if (!Utils.isArrayBuffer(initData) || initData.byteLength < 6) {
             return null;
         }
         const data = new DataView(initData);

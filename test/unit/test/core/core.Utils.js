@@ -1,5 +1,6 @@
 import Utils from '../../../../src/core/Utils.js'
 import {expect} from 'chai';
+import { arrayBufferFromOtherWindow } from '../../helpers/OtherWindow.js';
 import {Constants} from '../../../../index.js';
 
 describe('Utils', () => {
@@ -190,6 +191,29 @@ describe('Utils', () => {
         it('copies only the bytes of a DataView', () => {
             const view = new DataView(new Uint8Array([1, 2, 3, 4]).buffer, 1, 2);
             expect(Array.from(new Uint8Array(Utils.bufferSourceToArrayBuffer(view)))).to.deep.equal([2, 3]);
+        });
+    });
+
+    describe('isArrayBuffer', () => {
+        [
+            { title: 'an ArrayBuffer', value: new ArrayBuffer(4) },
+            { title: 'an ArrayBuffer of another window', value: arrayBufferFromOtherWindow(new ArrayBuffer(4)) }
+        ].forEach(({ title, value }) => {
+            it(`returns true for ${title}`, () => {
+                expect(Utils.isArrayBuffer(value)).to.be.true;
+            });
+        });
+
+        [
+            { title: 'a typed array', value: new Uint8Array(4) },
+            { title: 'a DataView', value: new DataView(new ArrayBuffer(4)) },
+            { title: 'an object', value: { byteLength: 4 } },
+            { title: 'null', value: null },
+            { title: 'undefined', value: undefined }
+        ].forEach(({ title, value }) => {
+            it(`returns false for ${title}`, () => {
+                expect(Utils.isArrayBuffer(value)).to.be.false;
+            });
         });
     });
 

@@ -316,6 +316,16 @@ class Utils {
     }
 
     /**
+     * Returns whether the value is an ArrayBuffer, also one created in another window, such as the init data of a
+     * video element in a same-origin iframe. `instanceof ArrayBuffer` is false for such a buffer.
+     * @param {*} value
+     * @returns {boolean}
+     */
+    static isArrayBuffer(value) {
+        return Object.prototype.toString.call(value) === '[object ArrayBuffer]';
+    }
+
+    /**
      * Returns the bytes of a BufferSource as an ArrayBuffer. A typed array or DataView may be a view on a part of
      * its buffer, so only the bytes of the view are copied; an ArrayBuffer is returned unchanged.
      * @param {ArrayBuffer|ArrayBufferView} bufferSource

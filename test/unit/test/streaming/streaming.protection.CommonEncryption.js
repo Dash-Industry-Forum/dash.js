@@ -3,6 +3,7 @@ import CommonEncryption from '../../../../src/streaming/protection/CommonEncrypt
 import ProtectionConstants from '../../../../src/streaming/constants/ProtectionConstants.js';
 import Base64 from '../../../../externals/base64.js';
 import { seededRandom, randomInt, randomBytes } from '../../helpers/SeededRandom.js';
+import { arrayBufferFromOtherWindow } from '../../helpers/OtherWindow.js';
 
 const WIDEVINE_UUID = ProtectionConstants.WIDEVINE_UUID;
 const PLAYREADY_UUID = ProtectionConstants.PLAYREADY_UUID;
@@ -118,6 +119,23 @@ describe('CommonEncryption', () => {
             const data = CommonEncryption.getPSSHData(box.buffer);
 
             expect(new Uint8Array(data)).toEqual(new Uint8Array([0x0a, 0x0b]));
+        });
+
+        it('returns the data of a pssh box in an ArrayBuffer of another window', () => {
+            const initData = arrayBufferFromOtherWindow(createPsshBox(WIDEVINE_UUID, [0x0a, 0x0b, 0x0c]).buffer);
+
+            const data = CommonEncryption.getPSSHData(initData);
+
+            expect(initData instanceof ArrayBuffer).toBe(false);
+            expect(new Uint8Array(data)).toEqual(new Uint8Array([0x0a, 0x0b, 0x0c]));
+        });
+
+        it('returns the data of a pssh box that parsePSSHList found in an ArrayBuffer of another window', () => {
+            const initData = arrayBufferFromOtherWindow(createPsshBox(WIDEVINE_UUID, [0x0a, 0x0b]).buffer);
+
+            const pssh = CommonEncryption.parsePSSHList(initData)[WIDEVINE_UUID];
+
+            expect(new Uint8Array(CommonEncryption.getPSSHData(pssh))).toEqual(new Uint8Array([0x0a, 0x0b]));
         });
 
         it('returns the data of a pssh box with size 0', () => {

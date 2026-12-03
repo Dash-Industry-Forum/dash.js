@@ -3,6 +3,7 @@ import KeySystemPlayReady from '../../../../src/streaming/protection/drm/KeySyst
 import ProtectionConstants from '../../../../src/streaming/constants/ProtectionConstants.js';
 import BASE64 from '../../../../externals/base64.js';
 import Settings from '../../../../src/core/Settings.js';
+import { arrayBufferFromOtherWindow } from '../../helpers/OtherWindow.js';
 
 const PLAYREADY_SYSTEM_ID = [0x9a, 0x04, 0xf0, 0x79, 0x98, 0x40, 0x42, 0x86,
     0xab, 0x92, 0xe6, 0x5b, 0xe0, 0x88, 0x5f, 0x95];
@@ -335,6 +336,15 @@ describe('KeySystemPlayReady', () => {
                 const initData = createPlayReadyObject([{ type: 1, value: createWrmHeader('<KID>a2lk</KID>') }]);
 
                 expect(keySystem.getLicenseServerURLFromInitData(initData)).toBeNull();
+            });
+
+            it('returns the LA_URL of a PlayReady Object in an ArrayBuffer of another window', () => {
+                const initData = arrayBufferFromOtherWindow(createPlayReadyObject([
+                    { type: 1, value: createWrmHeader('<LA_URL>https://la.example.com/</LA_URL>') }
+                ]));
+
+                expect(initData instanceof ArrayBuffer).toBe(false);
+                expect(keySystem.getLicenseServerURLFromInitData(initData)).toBe('https://la.example.com/');
             });
 
             it('returns the LUI_URL when the LA_URL element is empty', () => {

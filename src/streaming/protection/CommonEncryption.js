@@ -30,6 +30,7 @@
  */
 import DashConstants from '../../dash/constants/DashConstants.js';
 import ProtectionConstants from '../constants/ProtectionConstants.js';
+import Utils from '../../core/Utils.js';
 
 const LICENSE_SERVER_MANIFEST_CONFIGURATIONS = {
     prefixes: ['clearkey', 'dashif', 'ck']
@@ -70,7 +71,7 @@ class CommonEncryption {
      */
     static getPSSHData(pssh) {
         // Box size (4), type (4), version (1), flags (3), system ID (16), data size (4)
-        if (!(pssh instanceof ArrayBuffer) || pssh.byteLength < 32) {
+        if (!Utils.isArrayBuffer(pssh) || pssh.byteLength < 32) {
             return null;
         }
         let view = new DataView(pssh);
