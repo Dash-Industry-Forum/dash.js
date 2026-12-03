@@ -217,6 +217,14 @@ describe('Utils', () => {
         });
     });
 
+    describe('bufferSourceToHex', () => {
+        it('returns the hex string of an ArrayBuffer of another window', () => {
+            const buffer = arrayBufferFromOtherWindow(new Uint8Array([0x01, 0xab, 0xff]).buffer);
+
+            expect(Utils.bufferSourceToHex(buffer)).to.equal('01abff');
+        });
+    });
+
     describe('getCodecFamily', () => {
 
         it('should return AAC codec family', () => {

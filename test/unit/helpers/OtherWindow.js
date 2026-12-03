@@ -1,12 +1,22 @@
-// A copy of the bytes in an ArrayBuffer created in a same-origin iframe, as the browser creates the init data of an
-// encrypted event for a video element in such an iframe. It is a valid ArrayBuffer, but `instanceof ArrayBuffer`
-// is false for it in this window.
-export function arrayBufferFromOtherWindow(bytes) {
+// Copies of bytes in an ArrayBuffer or Uint8Array created in a same-origin iframe, as the browser creates the init
+// data of an encrypted event for a video element in such an iframe. They are valid, but `instanceof ArrayBuffer`
+// and `instanceof Uint8Array` are false for them in this window.
+function inOtherWindow(create) {
     const iframe = document.createElement('iframe');
     document.body.appendChild(iframe);
-    const otherWindow = iframe.contentWindow;
-    const buffer = new otherWindow.ArrayBuffer(bytes.byteLength);
-    new otherWindow.Uint8Array(buffer).set(new Uint8Array(bytes));
+    const result = create(iframe.contentWindow);
     iframe.remove();
-    return buffer;
+    return result;
+}
+
+export function arrayBufferFromOtherWindow(bytes) {
+    return inOtherWindow((otherWindow) => {
+        const buffer = new otherWindow.ArrayBuffer(bytes.byteLength);
+        new otherWindow.Uint8Array(buffer).set(new Uint8Array(bytes));
+        return buffer;
+    });
+}
+
+export function uint8ArrayFromOtherWindow(bytes) {
+    return inOtherWindow((otherWindow) => otherWindow.Uint8Array.from(bytes));
 }

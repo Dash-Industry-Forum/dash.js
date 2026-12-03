@@ -308,7 +308,7 @@ class Utils {
     }
 
     static getArrayBuffer(view) {
-        if (view instanceof ArrayBuffer) {
+        if (Utils.isArrayBuffer(view)) {
             return view;
         } else {
             return view.buffer;
