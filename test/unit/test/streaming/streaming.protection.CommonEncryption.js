@@ -1,261 +1,237 @@
+import { describe, it, beforeEach, expect } from 'vite-plus/test';
 import CommonEncryption from '../../../../src/streaming/protection/CommonEncryption.js';
+import ProtectionConstants from '../../../../src/streaming/constants/ProtectionConstants.js';
 import Base64 from '../../../../externals/base64.js';
 import { seededRandom, randomInt, randomBytes } from '../../helpers/SeededRandom.js';
 
-import {expect} from 'chai';
+const WIDEVINE_UUID = ProtectionConstants.WIDEVINE_UUID;
+const PLAYREADY_UUID = ProtectionConstants.PLAYREADY_UUID;
+// Every byte below 0x10, so each of the five UUID groups needs its leading zero
+const LOW_BYTES_UUID = '00010203-0405-0607-0809-0a0b0c0d0e0f';
+const KID_1 = '01234567-89ab-cdef-fedc-ba9876543210';
+const KID_2 = 'ffeeddcc-bbaa-9988-7766-554433221100';
 
-let cpData;
+function uuidToBytes(uuid) {
+    return uuid.replace(/-/g, '').match(/.{2}/g).map((hex) => parseInt(hex, 16));
+}
+
+// ISO BMFF box: size (4), type (4), payload
+function createBox(type, payload) {
+    const box = new Uint8Array(8 + payload.length);
+    new DataView(box.buffer).setUint32(0, box.length);
+    box.set(Array.from(type).map((c) => c.charCodeAt(0)), 4);
+    box.set(payload, 8);
+    return box;
+}
+
+// pssh box payload: version (1), flags (3), SystemID (16), [version 1: KID count (4), KIDs (16 each)],
+// data size (4), data
+function createPsshBox(systemId, data, { version = 0, kids = [] } = {}) {
+    const kidPart = version === 1 ? [0, 0, 0, kids.length, ...kids.flatMap(uuidToBytes)] : [];
+    const payload = [version, 0, 0, 0, ...uuidToBytes(systemId), ...kidPart, 0, 0, 0, data.length, ...data];
+    return createBox('pssh', payload);
+}
+
+function concat(...boxes) {
+    return new Uint8Array(boxes.flatMap((box) => Array.from(box)));
+}
+
+// Box header with any size: size (4), type (4)
+function boxHeader(size, type) {
+    const header = new Uint8Array(8);
+    new DataView(header.buffer).setUint32(0, size);
+    header.set(Array.from(type, (char) => char.charCodeAt(0)), 4);
+    return header;
+}
+
+// The 64-bit size that follows the box type of a box with size 1
+function largeSize(size) {
+    const bytes = new Uint8Array(8);
+    const view = new DataView(bytes.buffer);
+    view.setUint32(0, Math.floor(size / 0x100000000));
+    view.setUint32(4, size % 0x100000000);
+    return bytes;
+}
+
+// A copy of the box with another value in its size field
+function withSize(box, size) {
+    const copy = box.slice();
+    new DataView(copy.buffer).setUint32(0, size);
+    return copy;
+}
 
 describe('CommonEncryption', () => {
+    const PSSH = 'AAAANHBzc2gAAAAA7e+LqXnWSs6jyCfc1R0h7QAAABQIARABGgZlbHV2aW8iBmVsdXZpbw==';
 
-    beforeEach(() => {
-        cpData = {
-            'pssh': {
-                '__text': 'AAAANHBzc2gAAAAA7e+LqXnWSs6jyCfc1R0h7QAAABQIARABGgZlbHV2aW8iBmVsdXZpbw=='
-            },
-            'value': 'Widevine',
-            'schemeIdUri': 'urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed',
-            'KID': null
-        };
-    });
+    describe('findMp4ProtectionElement', () => {
+        const MP4_PROTECTION_SCHEME = 'urn:mpeg:dash:mp4protection:2011';
 
-    describe('parseInitDataFromContentProtection', () => {
-
-        it('should return null if no init data is available in the ContentProtection element', () => {
-            cpData = {};
-            const result = CommonEncryption.parseInitDataFromContentProtection(cpData, Base64);
-
-            expect(result).to.be.null; // jshint ignore:line
+        it('returns null when there are no ContentProtection elements', () => {
+            expect(CommonEncryption.findMp4ProtectionElement([])).toBeNull();
         });
-
-        it('should return base64 decoded string if init data is available in the ContentProtection element', () => {
-            const result = CommonEncryption.parseInitDataFromContentProtection(cpData, Base64);
-            const expectedByteLength = Base64.decodeArray(cpData.pssh.__text).buffer.byteLength;
-
-            expect(result.byteLength).to.equal(expectedByteLength);
-        });
-
-        it('should remove newlines and return base64 decoded string if init data is available in the ContentProtection element', () => {
-            const expectedByteLength = Base64.decodeArray(cpData.pssh.__text).buffer.byteLength;
-            cpData.pssh.__text = '\nAAAANHBzc2gAAAAA7e+LqXnWSs6jyCfc1R0h7QAAABQIARABGgZlbHV2aW8iBmVsdXZpbw==\n';
-            const originalByteLength = Base64.decodeArray(cpData.pssh.__text).buffer.byteLength;
-            const result = CommonEncryption.parseInitDataFromContentProtection(cpData, Base64);
-
-            expect(originalByteLength).to.not.equal(result.byteLength);
-            expect(result.byteLength).to.equal(expectedByteLength);
-        });
-
-        it('should remove whitespaces and return base64 decoded string if init data is available in the ContentProtection element', () => {
-            const expectedByteLength = Base64.decodeArray(cpData.pssh.__text).buffer.byteLength;
-            cpData.pssh.__text = 'AAAANHBzc2gAAAAA7e+LqXnWSs6jy          Cfc1R0h7QAAABQIARABGgZlbHV2aW8iBmVsdXZpbw==';
-            const originalByteLength = Base64.decodeArray(cpData.pssh.__text).buffer.byteLength;
-            const result = CommonEncryption.parseInitDataFromContentProtection(cpData, Base64);
-
-            expect(originalByteLength).to.not.equal(result.byteLength);
-            expect(result.byteLength).to.equal(expectedByteLength);
-        });
-
-        it('should remove whitespaces and newlines and return base64 decoded string if init data is available in the ContentProtection element', () => {
-            const expectedByteLength = Base64.decodeArray(cpData.pssh.__text).buffer.byteLength;
-            cpData.pssh.__text = '\n\n\nAAAANHBzc2gAAAAA7e+LqXnWSs6jy          Cfc1R0h7QAAABQIARABGgZlbHV2aW8iBmVsdXZpbw==\n\n';
-            const originalByteLength = Base64.decodeArray(cpData.pssh.__text).buffer.byteLength;
-            const result = CommonEncryption.parseInitDataFromContentProtection(cpData, Base64);
-
-            expect(originalByteLength).to.not.equal(result.byteLength);
-            expect(result.byteLength).to.equal(expectedByteLength);
-        });
-
-    });
-
-    describe('getLicenseServerUrlFromMediaInfo', () => {
-        let mediaInfo;
-        let schemeIdUri = 'abcd-efgh';
-
-        beforeEach(() => {
-            mediaInfo = [{
-                contentProtection: [
-                    {
-                        schemeIdUri: schemeIdUri,
-                        laUrl: {
-                            __prefix: 'dashif',
-                            __text: 'license-server-url'
-                        }
-                    }
-                ]
-            }]
-        });
-
-        afterEach(() => {
-            mediaInfo = null;
-        })
-
-        it('should return null in case the schemeIdUri does not match', () => {
-            const result = CommonEncryption.getLicenseServerUrlFromMediaInfo(mediaInfo, 'nomatch');
-
-            expect(result).to.be.null;
-        });
-
-        it('should return null if license server url is empty', () => {
-            mediaInfo[0].contentProtection[0].laUrl.__text = '';
-            const result = CommonEncryption.getLicenseServerUrlFromMediaInfo(mediaInfo, schemeIdUri);
-
-            expect(result).to.be.null;
-        })
-
-        it('should return null if wrong prefix', () => {
-            mediaInfo[0].contentProtection[0].laUrl.__prefix = 'wrongprefix';
-            const result = CommonEncryption.getLicenseServerUrlFromMediaInfo(mediaInfo, schemeIdUri);
-
-            expect(result).to.be.null;
-        })
-
-        it('should return null if wrong attribute', () => {
-            delete mediaInfo[0].contentProtection[0].laUrl;
-            const result = CommonEncryption.getLicenseServerUrlFromMediaInfo(mediaInfo, schemeIdUri);
-
-            expect(result).to.be.null;
-        })
-
-        it('should return valid license server for dashif:laurl', () => {
-            const result = CommonEncryption.getLicenseServerUrlFromMediaInfo(mediaInfo, schemeIdUri);
-
-            expect(result).to.be.equal('license-server-url');
-        })
-
-        it('should return valid license server for clearkey:laurl', () => {
-            mediaInfo[0].contentProtection[0].__prefix = 'clearkey'
-            const result = CommonEncryption.getLicenseServerUrlFromMediaInfo(mediaInfo, schemeIdUri);
-
-            expect(result).to.be.equal('license-server-url');
-        })
-
-        it('should return valid license server for ck:laurl', () => {
-            mediaInfo[0].contentProtection[0].__prefix = 'ck'
-            const result = CommonEncryption.getLicenseServerUrlFromMediaInfo(mediaInfo, schemeIdUri);
-
-            expect(result).to.be.equal('license-server-url');
-        })
-
-    });
-
-    describe('getPSSHData', () => {
-        const SYSTEM_ID = [0xed, 0xef, 0x8b, 0xa9, 0x79, 0xd6, 0x4a, 0xce,
-            0xa3, 0xc8, 0x27, 0xdc, 0xd5, 0x1d, 0x21, 0xed];
-        const DATA = [1, 2, 3, 4];
-
-        // A pssh box: size, 'pssh', version and flags, system ID, for version 1 the key ID count and key IDs,
-        // data size, data
-        function createPsshBox({ version = 0, keyIdCount = 0, data = DATA, size } = {}) {
-            const keyIdBytes = version === 1 ? 4 + 16 * keyIdCount : 0;
-            const box = new Uint8Array(32 + keyIdBytes + data.length);
-            const view = new DataView(box.buffer);
-            view.setUint32(0, size === undefined ? box.length : size);
-            view.setUint32(4, 0x70737368);
-            view.setUint8(8, version);
-            box.set(SYSTEM_ID, 12);
-            if (version === 1) {
-                view.setUint32(28, keyIdCount);
-            }
-            view.setUint32(28 + keyIdBytes, data.length);
-            box.set(data, 32 + keyIdBytes);
-            return box;
-        }
 
         [
-            { description: 'a version 0 pssh box', box: createPsshBox() },
-            { description: 'a version 1 pssh box', box: createPsshBox({ version: 1, keyIdCount: 2 }) },
-            { description: 'a pssh box with size 0', box: createPsshBox({ size: 0 }) }
-        ].forEach(({ description, box }) => {
-            it(`returns the data of ${description}`, () => {
-                const psshData = CommonEncryption.getPSSHData(box.buffer);
+            { title: 'cenc', cp: { schemeIdUri: MP4_PROTECTION_SCHEME, value: 'cenc' } },
+            { title: 'cbcs', cp: { schemeIdUri: MP4_PROTECTION_SCHEME, value: 'cbcs' } },
+            { title: 'upper case values', cp: { schemeIdUri: MP4_PROTECTION_SCHEME.toUpperCase(), value: 'CENC' } }
+        ].forEach(({ title, cp }) => {
+            it(`returns the mp4protection element for ${title}`, () => {
+                const widevine = { schemeIdUri: `urn:uuid:${WIDEVINE_UUID}`, value: 'cenc' };
 
-                expect(psshData).to.be.instanceOf(ArrayBuffer);
-                expect(Array.from(new Uint8Array(psshData))).to.deep.equal(DATA);
+                const result = CommonEncryption.findMp4ProtectionElement([widevine, cp]);
+
+                expect(result).toBe(cp);
             });
         });
 
-        it('returns empty data for a pssh box without data', () => {
-            const psshData = CommonEncryption.getPSSHData(createPsshBox({ data: [] }).buffer);
-
-            expect(psshData.byteLength).to.equal(0);
+        [
+            { title: 'the scheme is not cenc or cbcs', cp: { schemeIdUri: MP4_PROTECTION_SCHEME, value: 'cens' } },
+            { title: 'the value is missing', cp: { schemeIdUri: MP4_PROTECTION_SCHEME } },
+            { title: 'the schemeIdUri is missing', cp: { value: 'cenc' } },
+            { title: 'the schemeIdUri is another one', cp: { schemeIdUri: `urn:uuid:${WIDEVINE_UUID}`, value: 'cenc' } }
+        ].forEach(({ title, cp }) => {
+            it(`returns null when ${title}`, () => {
+                expect(CommonEncryption.findMp4ProtectionElement([cp])).toBeNull();
+            });
         });
 
+        it('returns the last element when several elements match', () => {
+            const cenc = { schemeIdUri: MP4_PROTECTION_SCHEME, value: 'cenc' };
+            const cbcs = { schemeIdUri: MP4_PROTECTION_SCHEME, value: 'cbcs' };
+
+            expect(CommonEncryption.findMp4ProtectionElement([cenc, cbcs])).toBe(cbcs);
+        });
+    });
+
+    describe('getPSSHData', () => {
+        it('returns the data of a version 0 pssh box', () => {
+            const box = createPsshBox(WIDEVINE_UUID, [0x0a, 0x0b, 0x0c]);
+
+            const data = CommonEncryption.getPSSHData(box.buffer);
+
+            expect(new Uint8Array(data)).toEqual(new Uint8Array([0x0a, 0x0b, 0x0c]));
+        });
+
+        it('skips the KIDs of a version 1 pssh box', () => {
+            const box = createPsshBox(WIDEVINE_UUID, [0x0a, 0x0b], { version: 1, kids: [KID_1, KID_2] });
+
+            const data = CommonEncryption.getPSSHData(box.buffer);
+
+            expect(new Uint8Array(data)).toEqual(new Uint8Array([0x0a, 0x0b]));
+        });
+
+        it('returns the data of a pssh box with size 0', () => {
+            const box = withSize(createPsshBox(WIDEVINE_UUID, [0x0a, 0x0b, 0x0c]), 0);
+
+            const data = CommonEncryption.getPSSHData(box.buffer);
+
+            expect(new Uint8Array(data)).toEqual(new Uint8Array([0x0a, 0x0b, 0x0c]));
+        });
+
+        it('returns empty data for a pssh box without data', () => {
+            const box = createPsshBox(WIDEVINE_UUID, []);
+
+            const data = CommonEncryption.getPSSHData(box.buffer);
+
+            expect(data).toBeInstanceOf(ArrayBuffer);
+            expect(data.byteLength).toBe(0);
+        });
+
+        function withKidCount(box, kidCount) {
+            const copy = box.slice();
+            new DataView(copy.buffer).setUint32(28, kidCount);
+            return copy;
+        }
+
         [
-            { description: 'null', initData: null },
-            { description: 'a Uint8Array', initData: createPsshBox() },
-            { description: 'data shorter than the pssh header', initData: createPsshBox().buffer.slice(0, 31) },
-            { description: 'a box that is not a pssh box', initData: (() => {
-                const box = createPsshBox();
-                new DataView(box.buffer).setUint32(4, 0x66726565);
-                return box.buffer;
-            })() },
-            { description: 'a pssh box with a 64-bit size', initData: createPsshBox({ size: 1 }).buffer },
-            { description: 'a version 1 pssh box without room for the key ID count',
-                initData: createPsshBox({ version: 1 }).buffer.slice(0, 30) },
-            { description: 'a version 1 pssh box whose key IDs end after the data',
-                initData: createPsshBox({ version: 1, keyIdCount: 1 }).buffer.slice(0, 40) },
-            { description: 'a version 1 pssh box with a key ID count that ends after the data',
-                initData: (() => {
-                    const box = createPsshBox({ version: 1 });
-                    new DataView(box.buffer).setUint32(28, 0xffffffff);
-                    return box.buffer;
-                })() }
-        ].forEach(({ description, initData }) => {
-            it(`returns null for ${description}`, () => {
-                expect(CommonEncryption.getPSSHData(initData)).to.be.null;
+            { title: 'null', initData: null },
+            { title: 'a Uint8Array', initData: createPsshBox(WIDEVINE_UUID, [0x01]) },
+            { title: 'data shorter than the pssh header', initData: createPsshBox(WIDEVINE_UUID, [0x01]).buffer.slice(0, 31) },
+            { title: 'a box that is not a pssh box', initData: createBox('free', new Array(28).fill(0)).buffer },
+            { title: 'a pssh box with a 64-bit size', initData: withSize(createPsshBox(WIDEVINE_UUID, [0x01]), 1).buffer },
+            {
+                title: 'a version 1 pssh box without room for the KID count',
+                initData: createPsshBox(WIDEVINE_UUID, [], { version: 1 }).buffer.slice(0, 30)
+            },
+            {
+                title: 'a version 1 pssh box whose KIDs end after the data',
+                initData: createPsshBox(WIDEVINE_UUID, [0x01], { version: 1, kids: [KID_1] }).buffer.slice(0, 40)
+            },
+            {
+                title: 'a version 1 pssh box with a KID count that ends after the data',
+                initData: withKidCount(createPsshBox(WIDEVINE_UUID, [0x01], { version: 1 }), 0xffffffff).buffer
+            }
+        ].forEach(({ title, initData }) => {
+            it(`returns null for ${title}`, () => {
+                expect(CommonEncryption.getPSSHData(initData)).toBeNull();
             });
         });
     });
 
     describe('parsePSSHList', () => {
-        const WIDEVINE_UUID = 'edef8ba9-79d6-4ace-a3c8-27dcd51d21ed';
-        const PLAYREADY_UUID = '9a04f079-9840-4286-ab92-e65be0885f95';
-
-        // Version 0 pssh box with four bytes of data: size, 'pssh', version and flags, system id, data size, data
-        function createPsshBox(systemId) {
-            const box = new Uint8Array(36);
-            const view = new DataView(box.buffer);
-            view.setUint32(0, box.length);
-            view.setUint32(4, 0x70737368);
-            box.set(systemId.replace(/-/g, '').match(/../g).map((byte) => parseInt(byte, 16)), 12);
-            view.setUint32(28, 4);
-            box.set([1, 2, 3, 4], 32);
-            return box;
-        }
-
-        function concat(...parts) {
-            const result = new Uint8Array(parts.reduce((length, part) => length + part.length, 0));
-            let offset = 0;
-            parts.forEach((part) => {
-                result.set(part, offset);
-                offset += part.length;
+        [null, undefined].forEach((data) => {
+            it(`returns an empty object for ${data}`, () => {
+                expect(CommonEncryption.parsePSSHList(data)).toEqual({});
             });
-            return result;
-        }
+        });
 
-        function boxHeader(size, type) {
-            const header = new Uint8Array(8);
-            const view = new DataView(header.buffer);
-            view.setUint32(0, size);
-            header.set(Array.from(type, (char) => char.charCodeAt(0)), 4);
-            return header;
-        }
+        it('maps the lower case system ID of each pssh box to the complete box', () => {
+            const widevine = createPsshBox(WIDEVINE_UUID, [0x01]);
+            const playReady = createPsshBox(PLAYREADY_UUID, [0x02, 0x03], { version: 1, kids: [KID_1] });
 
-        // The 64-bit size that follows the box type of a box with size 1
-        function largeSize(size) {
-            const bytes = new Uint8Array(8);
-            const view = new DataView(bytes.buffer);
-            view.setUint32(0, Math.floor(size / 0x100000000));
-            view.setUint32(4, size % 0x100000000);
-            return bytes;
-        }
+            const psshList = CommonEncryption.parsePSSHList(concat(widevine, playReady).buffer);
 
-        function withSize(box, size) {
-            const copy = box.slice();
-            new DataView(copy.buffer).setUint32(0, size);
-            return copy;
-        }
+            expect(Object.keys(psshList)).toEqual([WIDEVINE_UUID, PLAYREADY_UUID]);
+            expect(new Uint8Array(psshList[WIDEVINE_UUID])).toEqual(widevine);
+            expect(new Uint8Array(psshList[PLAYREADY_UUID])).toEqual(playReady);
+        });
 
+        it('keeps the leading zeros of every system ID byte', () => {
+            const box = createPsshBox(LOW_BYTES_UUID, [0x01]);
+
+            const psshList = CommonEncryption.parsePSSHList(box.buffer);
+
+            expect(Object.keys(psshList)).toEqual([LOW_BYTES_UUID]);
+        });
+
+        it('skips boxes that are not pssh boxes', () => {
+            const free = createBox('free', [0x00, 0x00, 0x00, 0x00]);
+            const widevine = createPsshBox(WIDEVINE_UUID, [0x01]);
+
+            const psshList = CommonEncryption.parsePSSHList(concat(free, widevine).buffer);
+
+            expect(Object.keys(psshList)).toEqual([WIDEVINE_UUID]);
+            expect(new Uint8Array(psshList[WIDEVINE_UUID])).toEqual(widevine);
+        });
+
+        it('skips pssh boxes with a version other than 0 or 1', () => {
+            const version2 = createPsshBox(PLAYREADY_UUID, [0x01], { version: 2 });
+            const widevine = createPsshBox(WIDEVINE_UUID, [0x01]);
+
+            const psshList = CommonEncryption.parsePSSHList(concat(version2, widevine).buffer);
+
+            expect(Object.keys(psshList)).toEqual([WIDEVINE_UUID]);
+        });
+
+        it('reads the buffer of a Uint8Array', () => {
+            const box = createPsshBox(WIDEVINE_UUID, [0x01]);
+
+            const psshList = CommonEncryption.parsePSSHList(box);
+
+            expect(new Uint8Array(psshList[WIDEVINE_UUID])).toEqual(box);
+        });
+
+        it('parses only the bytes of a Uint8Array that is a view on a part of its buffer', () => {
+            const playReady = createPsshBox(PLAYREADY_UUID, [0x01]);
+            const widevine = createPsshBox(WIDEVINE_UUID, [0x02]);
+            const data = concat(playReady, widevine, playReady);
+            const view = data.subarray(playReady.length, playReady.length + widevine.length);
+
+            const psshList = CommonEncryption.parsePSSHList(view);
+
+            expect(Object.keys(psshList)).toEqual([WIDEVINE_UUID]);
+            expect(new Uint8Array(psshList[WIDEVINE_UUID])).toEqual(widevine);
+        });
         [
             { description: 'a box with a size below the header size', trailer: concat(boxHeader(4, 'free'), new Uint8Array(8)) },
             { description: 'a box with a 64-bit size below the header size', trailer: concat(boxHeader(1, 'free'), largeSize(8)) },
@@ -263,123 +239,93 @@ describe('CommonEncryption', () => {
             { description: 'trailing bytes too short for a box header', trailer: new Uint8Array(3) }
         ].forEach(({ description, trailer }) => {
             it(`stops at ${description} and returns the boxes before it`, () => {
-                const widevineBox = createPsshBox(WIDEVINE_UUID);
+                const widevineBox = createPsshBox(WIDEVINE_UUID, [1, 2, 3, 4]);
 
                 const psshList = CommonEncryption.parsePSSHList(concat(widevineBox, trailer).buffer);
 
-                expect(Object.keys(psshList)).to.deep.equal([WIDEVINE_UUID]);
-                expect(new Uint8Array(psshList[WIDEVINE_UUID])).to.deep.equal(widevineBox);
+                expect(Object.keys(psshList)).toEqual([WIDEVINE_UUID]);
+                expect(new Uint8Array(psshList[WIDEVINE_UUID])).toEqual(widevineBox);
             });
         });
 
         it('parses a last pssh box with size 0 up to the end of the data', () => {
-            const playReadyBox = createPsshBox(PLAYREADY_UUID);
-            const widevineBox = createPsshBox(WIDEVINE_UUID);
+            const playReadyBox = createPsshBox(PLAYREADY_UUID, [1, 2, 3, 4]);
+            const widevineBox = createPsshBox(WIDEVINE_UUID, [1, 2, 3, 4]);
 
             const psshList = CommonEncryption.parsePSSHList(concat(playReadyBox, withSize(widevineBox, 0)).buffer);
 
-            expect(Object.keys(psshList)).to.deep.equal([PLAYREADY_UUID, WIDEVINE_UUID]);
-            expect(new Uint8Array(psshList[WIDEVINE_UUID])).to.deep.equal(withSize(widevineBox, 0));
+            expect(Object.keys(psshList)).toEqual([PLAYREADY_UUID, WIDEVINE_UUID]);
+            expect(new Uint8Array(psshList[WIDEVINE_UUID])).toEqual(withSize(widevineBox, 0));
         });
 
         it('skips a box with size 0 that is not a pssh box', () => {
-            const widevineBox = createPsshBox(WIDEVINE_UUID);
+            const widevineBox = createPsshBox(WIDEVINE_UUID, [1, 2, 3, 4]);
 
             const psshList = CommonEncryption.parsePSSHList(concat(widevineBox, boxHeader(0, 'free'), new Uint8Array(8)).buffer);
 
-            expect(Object.keys(psshList)).to.deep.equal([WIDEVINE_UUID]);
+            expect(Object.keys(psshList)).toEqual([WIDEVINE_UUID]);
         });
 
         it('skips a pssh box that is shorter than the pssh header', () => {
-            const widevineBox = createPsshBox(WIDEVINE_UUID);
-            const playReadyBox = createPsshBox(PLAYREADY_UUID);
+            const widevineBox = createPsshBox(WIDEVINE_UUID, [1, 2, 3, 4]);
+            const playReadyBox = createPsshBox(PLAYREADY_UUID, [1, 2, 3, 4]);
 
             const psshList = CommonEncryption.parsePSSHList(concat(boxHeader(16, 'pssh'), new Uint8Array(8), widevineBox, boxHeader(16, 'pssh'), new Uint8Array(8), playReadyBox).buffer);
 
-            expect(Object.keys(psshList)).to.deep.equal([WIDEVINE_UUID, PLAYREADY_UUID]);
-        });
-
-        [null, undefined].forEach((data) => {
-            it(`returns an empty object for ${data}`, () => {
-                expect(CommonEncryption.parsePSSHList(data)).to.deep.equal({});
-            });
+            expect(Object.keys(psshList)).toEqual([WIDEVINE_UUID, PLAYREADY_UUID]);
         });
 
         it('returns a last pssh box that ends after the data up to the end of the data', () => {
-            const playReadyBox = createPsshBox(PLAYREADY_UUID);
-            const widevineBox = withSize(createPsshBox(WIDEVINE_UUID), 60);
+            const playReadyBox = createPsshBox(PLAYREADY_UUID, [1, 2, 3, 4]);
+            const widevineBox = withSize(createPsshBox(WIDEVINE_UUID, [1, 2, 3, 4]), 60);
 
             const psshList = CommonEncryption.parsePSSHList(concat(playReadyBox, widevineBox).buffer);
 
-            expect(Object.keys(psshList)).to.deep.equal([PLAYREADY_UUID, WIDEVINE_UUID]);
-            expect(new Uint8Array(psshList[WIDEVINE_UUID])).to.deep.equal(widevineBox);
+            expect(Object.keys(psshList)).toEqual([PLAYREADY_UUID, WIDEVINE_UUID]);
+            expect(new Uint8Array(psshList[WIDEVINE_UUID])).toEqual(widevineBox);
         });
 
         it('skips a pssh box that ends after the data but is shorter than the pssh header in the data', () => {
-            const widevineBox = createPsshBox(WIDEVINE_UUID);
-            const cutPlayReadyBox = withSize(createPsshBox(PLAYREADY_UUID), 60).subarray(0, 20);
+            const widevineBox = createPsshBox(WIDEVINE_UUID, [1, 2, 3, 4]);
+            const cutPlayReadyBox = withSize(createPsshBox(PLAYREADY_UUID, [1, 2, 3, 4]), 60).subarray(0, 20);
 
             const psshList = CommonEncryption.parsePSSHList(concat(widevineBox, cutPlayReadyBox).buffer);
 
-            expect(Object.keys(psshList)).to.deep.equal([WIDEVINE_UUID]);
+            expect(Object.keys(psshList)).toEqual([WIDEVINE_UUID]);
         });
 
         it('skips a box with a 64-bit size and parses the boxes after it', () => {
-            const playReadyBox = createPsshBox(PLAYREADY_UUID);
-            const widevineBox = createPsshBox(WIDEVINE_UUID);
+            const playReadyBox = createPsshBox(PLAYREADY_UUID, [1, 2, 3, 4]);
+            const widevineBox = createPsshBox(WIDEVINE_UUID, [1, 2, 3, 4]);
             const largeSizeBox = concat(boxHeader(1, 'free'), largeSize(24), new Uint8Array(8));
 
             const psshList = CommonEncryption.parsePSSHList(concat(playReadyBox, largeSizeBox, widevineBox).buffer);
 
-            expect(Object.keys(psshList)).to.deep.equal([PLAYREADY_UUID, WIDEVINE_UUID]);
-            expect(new Uint8Array(psshList[WIDEVINE_UUID])).to.deep.equal(widevineBox);
+            expect(Object.keys(psshList)).toEqual([PLAYREADY_UUID, WIDEVINE_UUID]);
+            expect(new Uint8Array(psshList[WIDEVINE_UUID])).toEqual(widevineBox);
         });
 
         it('skips a pssh box with a 64-bit size', () => {
-            const widevineBox = createPsshBox(WIDEVINE_UUID);
-            const playReadyBox = createPsshBox(PLAYREADY_UUID);
+            const widevineBox = createPsshBox(WIDEVINE_UUID, [1, 2, 3, 4]);
+            const playReadyBox = createPsshBox(PLAYREADY_UUID, [1, 2, 3, 4]);
             const largeSizePlayReadyBox = concat(boxHeader(1, 'pssh'), largeSize(16 + playReadyBox.length - 8), playReadyBox.subarray(8));
 
             const psshList = CommonEncryption.parsePSSHList(concat(largeSizePlayReadyBox, widevineBox).buffer);
 
-            expect(Object.keys(psshList)).to.deep.equal([WIDEVINE_UUID]);
+            expect(Object.keys(psshList)).toEqual([WIDEVINE_UUID]);
         });
 
         it('does not return bytes outside a Uint8Array view for a box that ends after the view', () => {
-            const playReadyBox = createPsshBox(PLAYREADY_UUID);
-            const widevineBox = withSize(createPsshBox(WIDEVINE_UUID), 60);
+            const playReadyBox = createPsshBox(PLAYREADY_UUID, [1, 2, 3, 4]);
+            const widevineBox = withSize(createPsshBox(WIDEVINE_UUID, [1, 2, 3, 4]), 60);
             const data = concat(playReadyBox, widevineBox, playReadyBox);
             const view = data.subarray(playReadyBox.length, playReadyBox.length + widevineBox.length);
 
             const psshList = CommonEncryption.parsePSSHList(view);
 
-            expect(Object.keys(psshList)).to.deep.equal([WIDEVINE_UUID]);
-            expect(new Uint8Array(psshList[WIDEVINE_UUID])).to.deep.equal(widevineBox);
+            expect(Object.keys(psshList)).toEqual([WIDEVINE_UUID]);
+            expect(new Uint8Array(psshList[WIDEVINE_UUID])).toEqual(widevineBox);
         });
-
-        it('parses only the bytes of a Uint8Array that is a view on a part of its buffer', () => {
-            const playReadyBox = createPsshBox(PLAYREADY_UUID);
-            const widevineBox = createPsshBox(WIDEVINE_UUID);
-            const data = concat(playReadyBox, widevineBox, playReadyBox);
-            const view = data.subarray(playReadyBox.length, playReadyBox.length + widevineBox.length);
-
-            const psshList = CommonEncryption.parsePSSHList(view);
-
-            expect(Object.keys(psshList)).to.deep.equal([WIDEVINE_UUID]);
-            expect(new Uint8Array(psshList[WIDEVINE_UUID])).to.deep.equal(widevineBox);
-        });
-
-        it('parses all pssh boxes of an ArrayBuffer', () => {
-            const playReadyBox = createPsshBox(PLAYREADY_UUID);
-            const widevineBox = createPsshBox(WIDEVINE_UUID);
-
-            const psshList = CommonEncryption.parsePSSHList(concat(playReadyBox, widevineBox).buffer);
-
-            expect(Object.keys(psshList)).to.deep.equal([PLAYREADY_UUID, WIDEVINE_UUID]);
-            expect(new Uint8Array(psshList[PLAYREADY_UUID])).to.deep.equal(playReadyBox);
-            expect(new Uint8Array(psshList[WIDEVINE_UUID])).to.deep.equal(widevineBox);
-        });
-
         describe('with random init data', () => {
             const SYSTEM_IDS = [WIDEVINE_UUID, PLAYREADY_UUID, '1077efec-c0b2-4d02-ace3-3c1e52e2fb4b'];
             const PADDING = 0xee;
@@ -497,7 +443,7 @@ describe('CommonEncryption', () => {
                             failures.push({ case: i, data: hex(data), actual, wanted });
                         }
                     }
-                    expect(failures).to.deep.equal([]);
+                    expect(failures).toEqual([]);
                 });
 
                 it(`never throws and returns only pssh boxes from inside the input for corrupted lists (seed ${seed})`, () => {
@@ -514,9 +460,186 @@ describe('CommonEncryption', () => {
                             failures.push({ case: i, data: hex(bytes), error: String(e) });
                         }
                     }
-                    expect(failures).to.deep.equal([]);
+                    expect(failures).toEqual([]);
                 });
             });
         });
     });
-})
+
+    describe('getPSSHForKeySystem', () => {
+        const initData = concat(createPsshBox(PLAYREADY_UUID, [0x01]), createPsshBox(WIDEVINE_UUID, [0x02]));
+
+        it('returns the pssh box of the key system, also for an upper case UUID', () => {
+            const keySystem = { uuid: WIDEVINE_UUID.toUpperCase() };
+
+            const pssh = CommonEncryption.getPSSHForKeySystem(keySystem, initData.buffer);
+
+            expect(new Uint8Array(pssh)).toEqual(createPsshBox(WIDEVINE_UUID, [0x02]));
+        });
+
+        [
+            { title: 'the init data has no box for the key system', keySystem: { uuid: LOW_BYTES_UUID }, data: initData },
+            { title: 'no key system is given', keySystem: null, data: initData },
+            { title: 'no init data is given', keySystem: { uuid: WIDEVINE_UUID }, data: null }
+        ].forEach(({ title, keySystem, data }) => {
+            it(`returns null when ${title}`, () => {
+                expect(CommonEncryption.getPSSHForKeySystem(keySystem, data ? data.buffer : data)).toBeNull();
+            });
+        });
+    });
+
+    describe('parseInitDataFromContentProtection', () => {
+        function createContentProtection(psshText) {
+            return {
+                pssh: { __text: psshText },
+                value: 'Widevine',
+                schemeIdUri: 'urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed',
+                KID: null
+            };
+        }
+
+        it('returns null when the ContentProtection element has no pssh', () => {
+            const result = CommonEncryption.parseInitDataFromContentProtection({}, Base64);
+
+            expect(result).toBeNull();
+        });
+
+        it('returns null when the pssh of the ContentProtection element is null', () => {
+            const result = CommonEncryption.parseInitDataFromContentProtection({ pssh: null }, Base64);
+
+            expect(result).toBeNull();
+        });
+
+        [
+            { title: 'the plain base64 pssh', psshText: PSSH },
+            { title: 'the pssh without newlines', psshText: `\n${PSSH}\n` },
+            {
+                title: 'the pssh without whitespace',
+                psshText: 'AAAANHBzc2gAAAAA7e+LqXnWSs6jy          Cfc1R0h7QAAABQIARABGgZlbHV2aW8iBmVsdXZpbw=='
+            },
+            {
+                title: 'the pssh without whitespace and newlines',
+                psshText: '\n\n\nAAAANHBzc2gAAAAA7e+LqXnWSs6jy          Cfc1R0h7QAAABQIARABGgZlbHV2aW8iBmVsdXZpbw==\n\n'
+            }
+        ].forEach(({ title, psshText }) => {
+            it(`returns the decoded bytes of ${title}`, () => {
+                const cpData = createContentProtection(psshText);
+
+                const result = CommonEncryption.parseInitDataFromContentProtection(cpData, Base64);
+
+                expect(new Uint8Array(result)).toEqual(Base64.decodeArray(PSSH));
+            });
+        });
+    });
+
+    describe('getLicenseServerUrlFromMediaInfo', () => {
+        const SCHEME_ID_URI = 'abcd-efgh';
+        let mediaInfo;
+
+        function createContentProtection(url, prefix = 'dashif') {
+            return { schemeIdUri: SCHEME_ID_URI, laUrl: { __prefix: prefix, __text: url } };
+        }
+
+        beforeEach(() => {
+            mediaInfo = [{
+                contentProtection: [{
+                    schemeIdUri: SCHEME_ID_URI,
+                    laUrl: {
+                        __prefix: 'dashif',
+                        __text: 'license-server-url'
+                    }
+                }]
+            }];
+        });
+
+        [null, []].forEach((mediaInfoArr) => {
+            it(`returns null for ${JSON.stringify(mediaInfoArr)}`, () => {
+                expect(CommonEncryption.getLicenseServerUrlFromMediaInfo(mediaInfoArr, SCHEME_ID_URI)).toBeNull();
+            });
+        });
+
+        it('returns null when no ContentProtection element matches the schemeIdUri', () => {
+            const result = CommonEncryption.getLicenseServerUrlFromMediaInfo(mediaInfo, 'nomatch');
+
+            expect(result).toBeNull();
+        });
+
+        it('returns null when the license server URL is empty', () => {
+            mediaInfo[0].contentProtection[0].laUrl.__text = '';
+
+            const result = CommonEncryption.getLicenseServerUrlFromMediaInfo(mediaInfo, SCHEME_ID_URI);
+
+            expect(result).toBeNull();
+        });
+
+        it('returns null when the laUrl element has an unknown prefix', () => {
+            mediaInfo[0].contentProtection[0].laUrl.__prefix = 'wrongprefix';
+
+            const result = CommonEncryption.getLicenseServerUrlFromMediaInfo(mediaInfo, SCHEME_ID_URI);
+
+            expect(result).toBeNull();
+        });
+
+        it('returns null when the laUrl element has no prefix', () => {
+            delete mediaInfo[0].contentProtection[0].laUrl.__prefix;
+
+            const result = CommonEncryption.getLicenseServerUrlFromMediaInfo(mediaInfo, SCHEME_ID_URI);
+
+            expect(result).toBeNull();
+        });
+
+        it('returns null when the ContentProtection element has no laUrl element', () => {
+            delete mediaInfo[0].contentProtection[0].laUrl;
+
+            const result = CommonEncryption.getLicenseServerUrlFromMediaInfo(mediaInfo, SCHEME_ID_URI);
+
+            expect(result).toBeNull();
+        });
+
+        ['dashif', 'clearkey', 'ck'].forEach((prefix) => {
+            it(`returns the license server URL of a ${prefix}:laurl element`, () => {
+                mediaInfo[0].contentProtection[0].laUrl.__prefix = prefix;
+
+                const result = CommonEncryption.getLicenseServerUrlFromMediaInfo(mediaInfo, SCHEME_ID_URI);
+
+                expect(result).toBe('license-server-url');
+            });
+        });
+
+        it('returns the first license server URL found in the media infos', () => {
+            const mediaInfoArr = [
+                null,
+                { contentProtection: [] },
+                { contentProtection: [createContentProtection('first-url', 'unknown')] },
+                { contentProtection: [createContentProtection('second-url'), createContentProtection('third-url')] },
+                { contentProtection: [createContentProtection('fourth-url')] }
+            ];
+
+            const result = CommonEncryption.getLicenseServerUrlFromMediaInfo(mediaInfoArr, SCHEME_ID_URI);
+
+            expect(result).toBe('second-url');
+        });
+
+        it('returns null when reading the media infos throws', () => {
+            // A string has a length but no filter function
+            const mediaInfoArr = [{ contentProtection: 'not-an-array' }];
+
+            expect(CommonEncryption.getLicenseServerUrlFromMediaInfo(mediaInfoArr, SCHEME_ID_URI)).toBeNull();
+        });
+    });
+
+    describe('hexKidToBufferSource', () => {
+        [
+            { title: 'a KID with dashes', kid: KID_1 },
+            { title: 'a KID without dashes', kid: KID_1.replace(/-/g, '') },
+            { title: 'an upper case KID', kid: KID_1.toUpperCase() }
+        ].forEach(({ title, kid }) => {
+            it(`returns the 16 bytes of ${title}`, () => {
+                const buffer = CommonEncryption.hexKidToBufferSource(kid);
+
+                expect(buffer).toBeInstanceOf(ArrayBuffer);
+                expect(new Uint8Array(buffer)).toEqual(new Uint8Array(uuidToBytes(KID_1)));
+            });
+        });
+    });
+});
