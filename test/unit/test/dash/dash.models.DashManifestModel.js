@@ -1,128 +1,139 @@
+import { describe, it, beforeEach, expect } from 'vite-plus/test';
 import DashManifestModel from '../../../../src/dash/models/DashManifestModel.js';
 import DashConstants from '../../../../src/dash/constants/DashConstants.js';
 import Constants from '../../../../src/streaming/constants/Constants.js';
 import BaseURL from '../../../../src/dash/vo/BaseURL.js';
+import DescriptorType from '../../../../src/dash/vo/DescriptorType.js';
 import MpdHelper from '../../helpers/MPDHelper.js';
 import VoHelper from '../../helpers/VOHelper.js';
 import ErrorHandlerMock from '../../mocks/ErrorHandlerMock.js';
-import DescriptorType from '../../../../src/dash/vo/DescriptorType.js';
-import {expect} from 'chai';
-
-const context = {};
-const errorHandlerMock = new ErrorHandlerMock();
-const dashManifestModel = DashManifestModel(context).getInstance();
 
 const TEST_URL = 'http://www.example.com/';
 const RELATIVE_TEST_URL = 'test/';
 const SERVICE_LOCATION = 'testServiceLocation';
-const EMPTY_STRING = '';
 
-const mpd_sample = {
-    'manifest': {
-        'Period': [
-            {
-                'id': '153199'
-            },
-            {
-                'id': '153202'
-            }
-        ],
-        'type': 'static'
-    },
-    'maxSegmentDuration': 4.5,
-    'mediaPresentationDuration': 300.0
-};
+// Two static Periods without @start and @duration, and no MPD@mediaPresentationDuration
+function createMpdWithoutDuration() {
+    return {
+        manifest: {
+            Period: [{ id: '153199' }, { id: '153202' }],
+            type: 'static'
+        },
+        maxSegmentDuration: 4.5,
+        mediaPresentationDuration: 300.0
+    };
+}
 
-describe('DashManifestModel', function () {
-    describe('SetConfig not previously called', function () {
-        it('should throw an exception when attempting to call getEndTimeForLastPeriod while setConfig has not been called', function () {
-            expect(dashManifestModel.getRegularPeriods.bind(dashManifestModel, mpd_sample))
-                .to.throw(Constants.MISSING_CONFIG_ERROR);
+describe('DashManifestModel', () => {
+    let context;
+    let errorHandlerMock;
+    let mpdHelper;
+    let voHelper;
+    let dashManifestModel;
+
+    function createUnderTest(config = { errHandler: errorHandlerMock }) {
+        const model = DashManifestModel(context).getInstance();
+        model.setConfig(config);
+        return model;
+    }
+
+    beforeEach(() => {
+        context = {};
+        errorHandlerMock = new ErrorHandlerMock();
+        mpdHelper = new MpdHelper();
+        voHelper = new VoHelper();
+    });
+
+    describe('without setConfig', () => {
+        it('throws the missing config error when getRegularPeriods needs the end time of the last Period', () => {
+            const model = createUnderTest(null);
+
+            expect(() => model.getRegularPeriods(createMpdWithoutDuration())).toThrow(Constants.MISSING_CONFIG_ERROR);
         });
     });
 
-    describe('SetConfig previously called', function () {
-        beforeEach(function () {
-            dashManifestModel.setConfig({
-                errHandler: errorHandlerMock
+    describe('with setConfig', () => {
+        beforeEach(() => {
+            dashManifestModel = createUnderTest();
+        });
+
+        describe('getIsTypeOf', () => {
+            it('throws when the adaptation or the type is missing', () => {
+                const adaptation = mpdHelper.composeAdaptation('video');
+
+                expect(() => dashManifestModel.getIsTypeOf()).toThrow('adaptation is not defined');
+                expect(() => dashManifestModel.getIsTypeOf(adaptation)).toThrow('type is not defined');
+                expect(() => dashManifestModel.getIsTypeOf(adaptation, '')).toThrow('type is not defined');
             });
         });
 
-        const mpdHelper = new MpdHelper();
-        const voHelper = new VoHelper();
+        describe('getSuggestedPresentationDelay', () => {
+            [
+                { title: 'null when the mpd is undefined', mpd: undefined, expected: null },
+                { title: 'null when the mpd is an empty object', mpd: {}, expected: null },
+                { title: '@suggestedPresentationDelay', mpd: { suggestedPresentationDelay: 5 }, expected: 5 }
+            ].forEach(({ title, mpd, expected }) => {
+                it(`returns ${title}`, () => {
+                    const suggestedPresentationDelay = dashManifestModel.getSuggestedPresentationDelay(mpd);
 
-        it('should throw an exception when attempting to call getIsTypeOf with undefined parameters', function () {
-            expect(dashManifestModel.getIsTypeOf.bind(dashManifestModel)).to.throw('adaptation is not defined');
-
-            const adaptation = mpdHelper.composeAdaptation('video');
-            expect(dashManifestModel.getIsTypeOf.bind(dashManifestModel, adaptation)).to.throw('type is not defined');
-
-            expect(dashManifestModel.getIsTypeOf.bind(dashManifestModel, adaptation, EMPTY_STRING)).to.throw('type is not defined');
+                    expect(suggestedPresentationDelay).toBe(expected);
+                });
+            });
         });
 
-        it('should return null when getSuggestedPresentationDelay is called and mpd is undefined', () => {
-            const suggestedPresentationDelay = dashManifestModel.getSuggestedPresentationDelay();
+        describe('getAvailabilityStartTime', () => {
+            [
+                { title: 'the mpd is undefined', mpd: undefined },
+                { title: 'the mpd is an empty object', mpd: {} }
+            ].forEach(({ title, mpd }) => {
+                it(`returns null when ${title}`, () => {
+                    const availabilityStartTime = dashManifestModel.getAvailabilityStartTime(mpd);
 
-            expect(suggestedPresentationDelay).to.be.null;
+                    expect(availabilityStartTime).toBeNull();
+                });
+            });
+
+            it('returns the availabilityStartTime in milliseconds when the mpd has one', () => {
+                const now = new Date();
+                const mpd = { availabilityStartTime: now };
+
+                const availabilityStartTime = dashManifestModel.getAvailabilityStartTime(mpd);
+
+                expect(availabilityStartTime).toBe(now.getTime());
+            });
         });
 
-        it('should return null when getSuggestedPresentationDelay is called and mpd is an empty object', () => {
-            const suggestedPresentationDelay = dashManifestModel.getSuggestedPresentationDelay({});
+        describe('getLanguageForAdaptation', () => {
+            it('returns an empty string when the adaptation is undefined', () => {
+                const language = dashManifestModel.getLanguageForAdaptation();
 
-            expect(suggestedPresentationDelay).to.be.null;
+                expect(language).toBe('');
+            });
         });
 
-        it('should return 5 when getSuggestedPresentationDelay is called and mpd is an object with suggestedPresentationDelay attribute', () => {
-            const suggestedPresentationDelay =
-                dashManifestModel.getSuggestedPresentationDelay({ suggestedPresentationDelay: 5 });
-
-            expect(suggestedPresentationDelay).to.be.equal(5);
-        });
-
-        it('should return null when getAvailabilityStartTime is called and mpd is undefined', () => {
-            const availabilityStartTime = dashManifestModel.getAvailabilityStartTime();
-
-            expect(availabilityStartTime).to.be.null;
-        });
-
-        it('should return null when getAvailabilityStartTime is called and mpd is an empty object', () => {
-            const availabilityStartTime = dashManifestModel.getAvailabilityStartTime({});
-
-            expect(availabilityStartTime).to.be.null;
-        });
-
-        it('should return correct value when getAvailabilityStartTime is called and mpd is object with the availabilityStartTime attribute', () => {
-            const now = new Date();
-            const availabilityStartTime = dashManifestModel.getAvailabilityStartTime({ availabilityStartTime: now });
-
-            expect(availabilityStartTime).to.be.equal(now.getTime());
-        });
-
-        it('should return empty string when getLanguageForAdaptation is called and adaptation is undefined', () => {
-            const language = dashManifestModel.getLanguageForAdaptation();
-
-            expect(language).to.equal(EMPTY_STRING);
-        });
-
-        describe('descriptor materialization', function () {
-            const descriptorGetterCases = [
+        describe('descriptor materialization', () => {
+            [
                 { methodName: 'getViewpointForAdaptation', propertyName: DashConstants.VIEWPOINT },
                 { methodName: 'getAccessibilityForAdaptation', propertyName: DashConstants.ACCESSIBILITY },
-                { methodName: 'getAudioChannelConfigurationForAdaptation', propertyName: DashConstants.AUDIO_CHANNEL_CONFIGURATION },
-                { methodName: 'getAudioChannelConfigurationForRepresentation', propertyName: DashConstants.AUDIO_CHANNEL_CONFIGURATION },
+                {
+                    methodName: 'getAudioChannelConfigurationForAdaptation',
+                    propertyName: DashConstants.AUDIO_CHANNEL_CONFIGURATION
+                },
+                {
+                    methodName: 'getAudioChannelConfigurationForRepresentation',
+                    propertyName: DashConstants.AUDIO_CHANNEL_CONFIGURATION
+                },
                 { methodName: 'getEssentialProperties', propertyName: DashConstants.ESSENTIAL_PROPERTY },
                 { methodName: 'getSupplementalProperties', propertyName: DashConstants.SUPPLEMENTAL_PROPERTY }
-            ];
-
-            descriptorGetterCases.forEach(({ methodName, propertyName }) => {
-                describe(methodName, function () {
-                    it('should return an empty array for missing descriptors', () => {
-                        expect(dashManifestModel[methodName]()).to.deep.equal([]);
-                        expect(dashManifestModel[methodName]({})).to.deep.equal([]);
-                        expect(dashManifestModel[methodName]({ [propertyName]: [] })).to.deep.equal([]);
+            ].forEach(({ methodName, propertyName }) => {
+                describe(methodName, () => {
+                    it('returns an empty array for missing descriptors', () => {
+                        expect(dashManifestModel[methodName]()).toEqual([]);
+                        expect(dashManifestModel[methodName]({})).toEqual([]);
+                        expect(dashManifestModel[methodName]({ [propertyName]: [] })).toEqual([]);
                     });
 
-                    it('should materialize a single DescriptorType without mutating the source', () => {
+                    it('materializes a single DescriptorType without mutating the source', () => {
                         const descriptor = Object.freeze({
                             schemeIdUri: 'test.scheme.single',
                             value: 0,
@@ -134,17 +145,17 @@ describe('DashManifestModel', function () {
 
                         const result = dashManifestModel[methodName](element);
 
-                        expect(result).to.have.lengthOf(1);
-                        expect(result[0]).to.be.instanceOf(DescriptorType);
-                        expect(result[0]).not.to.equal(descriptor);
-                        expect(result[0].schemeIdUri).to.equal('test.scheme.single');
-                        expect(result[0].value).to.equal('0');
-                        expect(result[0].id).to.equal('single');
-                        expect(result[0].dvbUrl).to.equal('https://example.com');
-                        expect(element[propertyName]).to.equal(descriptors);
+                        expect(result).toHaveLength(1);
+                        expect(result[0]).toBeInstanceOf(DescriptorType);
+                        expect(result[0]).not.toBe(descriptor);
+                        expect(result[0].schemeIdUri).toBe('test.scheme.single');
+                        expect(result[0].value).toBe('0');
+                        expect(result[0].id).toBe('single');
+                        expect(result[0].dvbUrl).toBe('https://example.com');
+                        expect(element[propertyName]).toBe(descriptors);
                     });
 
-                    it('should preserve descriptor order without mutating the source', () => {
+                    it('preserves the descriptor order without mutating the source', () => {
                         const firstDescriptor = Object.freeze({ schemeIdUri: 'test.scheme.first', value: 'first' });
                         const secondDescriptor = Object.freeze({ schemeIdUri: 'test.scheme.second', value: false });
                         const descriptors = Object.freeze([firstDescriptor, secondDescriptor]);
@@ -152,19 +163,17 @@ describe('DashManifestModel', function () {
 
                         const result = dashManifestModel[methodName](element);
 
-                        expect(result).to.have.lengthOf(2);
-                        expect(result.every(descriptor => descriptor instanceof DescriptorType)).to.be.true;
-                        expect(result.map(descriptor => descriptor.schemeIdUri)).to.deep.equal([
-                            'test.scheme.first',
-                            'test.scheme.second'
-                        ]);
-                        expect(result.map(descriptor => descriptor.value)).to.deep.equal(['first', 'false']);
-                        expect(result[0]).not.to.equal(firstDescriptor);
-                        expect(result[1]).not.to.equal(secondDescriptor);
-                        expect(element[propertyName]).to.equal(descriptors);
+                        expect(result).toHaveLength(2);
+                        expect(result.every(descriptor => descriptor instanceof DescriptorType)).toBe(true);
+                        expect(result.map(descriptor => descriptor.schemeIdUri))
+                            .toEqual(['test.scheme.first', 'test.scheme.second']);
+                        expect(result.map(descriptor => descriptor.value)).toEqual(['first', 'false']);
+                        expect(result[0]).not.toBe(firstDescriptor);
+                        expect(result[1]).not.toBe(secondDescriptor);
+                        expect(element[propertyName]).toBe(descriptors);
                     });
 
-                    it('should preserve descriptors sharing the same schemeIdUri', () => {
+                    it('preserves descriptors sharing the same schemeIdUri', () => {
                         const descriptors = Object.freeze([
                             Object.freeze({ schemeIdUri: 'test.scheme.shared', value: '1' }),
                             Object.freeze({ schemeIdUri: 'test.scheme.shared', value: '2' })
@@ -173,78 +182,75 @@ describe('DashManifestModel', function () {
 
                         const result = dashManifestModel[methodName](element);
 
-                        expect(result).to.have.lengthOf(2);
-                        expect(result.map(descriptor => descriptor.schemeIdUri)).to.deep.equal([
-                            'test.scheme.shared',
-                            'test.scheme.shared'
-                        ]);
-                        expect(result.map(descriptor => descriptor.value)).to.deep.equal(['1', '2']);
+                        expect(result).toHaveLength(2);
+                        expect(result.map(descriptor => descriptor.schemeIdUri))
+                            .toEqual(['test.scheme.shared', 'test.scheme.shared']);
+                        expect(result.map(descriptor => descriptor.value)).toEqual(['1', '2']);
                     });
                 });
             });
         });
 
-        describe('role descriptor normalization', function () {
-            it('should return an empty array when getRolesForAdaptation is called and adaptation is undefined', () => {
+        describe('getRolesForAdaptation', () => {
+            it('returns an empty array when the adaptation is undefined', () => {
                 const rolesArray = dashManifestModel.getRolesForAdaptation();
-    
-                expect(rolesArray).to.be.instanceOf(Array);
-                expect(rolesArray).to.be.empty;
+
+                expect(rolesArray).toEqual([]);
             });
-    
-            it('should return DescriptorTypes with sanitized value for Role-value set to Main only for MPEG-Role scheme', () => {
+
+            it('returns DescriptorTypes with the value Main sanitized only for the MPEG Role scheme', () => {
                 const adaptation = {
                     Role: [
                         Object.freeze({ schemeIdUri: Constants.DASH_ROLE_SCHEME_ID, value: 'Main' }),
-                        { schemeIdUri: 'my.own.scheme', value: 'Main' }]
+                        { schemeIdUri: 'my.own.scheme', value: 'Main' }
+                    ]
                 };
+
                 const rolesArray = dashManifestModel.getRolesForAdaptation(adaptation);
                 const rolesArrayFromSecondCall = dashManifestModel.getRolesForAdaptation(adaptation);
-    
-                expect(rolesArray).to.be.instanceOf(Array);
-                expect(rolesArray.length).to.equal(2);
-                expect(rolesArray[0]).to.be.instanceOf(DescriptorType);
-                expect(rolesArray[0].value).equals(DashConstants.MAIN);
-                expect(rolesArray[1].value).equals('Main');
-                expect(adaptation.Role[0].value).equals('Main');
-                expect(rolesArrayFromSecondCall[0]).to.be.instanceOf(DescriptorType);
-                expect(rolesArrayFromSecondCall[0].value).equals(DashConstants.MAIN);
+
+                expect(rolesArray).toHaveLength(2);
+                expect(rolesArray[0]).toBeInstanceOf(DescriptorType);
+                expect(rolesArray[0].value).toBe(DashConstants.MAIN);
+                expect(rolesArray[1].value).toBe('Main');
+                expect(adaptation.Role[0].value).toBe('Main');
+                expect(rolesArrayFromSecondCall[0]).toBeInstanceOf(DescriptorType);
+                expect(rolesArrayFromSecondCall[0].value).toBe(DashConstants.MAIN);
             });
         });
 
-        describe('handling of combined Property descriptors', function () {
-            it('should return correct array of DescriptorType when getCombinedEssentialPropertiesForAdaptationSet is called', () => {
-                const essPropArray = dashManifestModel.getCombinedEssentialPropertiesForAdaptationSet({
+        describe('combined Property descriptors', () => {
+            it('returns the EssentialProperties common to all Representations plus those of the AdaptationSet', () => {
+                const adaptation = {
                     Representation: [
                         {
                             EssentialProperty: [
-                                {schemeIdUri: 'test.scheme.A', value: '1'},
-                                {schemeIdUri: 'test.scheme.A', value: '2'},
-                                {schemeIdUri: 'test.scheme.B', value: 'XYZ'}
+                                { schemeIdUri: 'test.scheme.A', value: '1' },
+                                { schemeIdUri: 'test.scheme.A', value: '2' },
+                                { schemeIdUri: 'test.scheme.B', value: 'XYZ' }
                             ]
                         },
                         {
                             EssentialProperty: [
-                                {schemeIdUri: 'test.scheme.A', value: '1'},
-                                {schemeIdUri: 'test.scheme.A', value: '2'},
-                                {schemeIdUri: 'test.scheme.B', value: 'ABC'}
+                                { schemeIdUri: 'test.scheme.A', value: '1' },
+                                { schemeIdUri: 'test.scheme.A', value: '2' },
+                                { schemeIdUri: 'test.scheme.B', value: 'ABC' }
                             ]
                         }
                     ],
                     EssentialProperty: [
-                        {schemeIdUri: 'test.scheme.A', value: '1'},
-                        {schemeIdUri: 'test.scheme.B'}
+                        { schemeIdUri: 'test.scheme.A', value: '1' },
+                        { schemeIdUri: 'test.scheme.B' }
                     ]
-                });
+                };
 
-                expect(essPropArray).to.be.instanceOf(Array);
-                expect(essPropArray.length).to.equal(3);
-                expect(essPropArray[0].schemeIdUri).equals('test.scheme.A');
-                expect(essPropArray[0].value).equals('1');
-                expect(essPropArray[1].schemeIdUri).equals('test.scheme.A');
-                expect(essPropArray[1].value).equals('2');
-                expect(essPropArray[2].schemeIdUri).equals('test.scheme.B');
-                expect(essPropArray[2].value).equals(null);
+                const essPropArray = dashManifestModel.getCombinedEssentialPropertiesForAdaptationSet(adaptation);
+
+                expect(essPropArray.map(p => [p.schemeIdUri, p.value])).toEqual([
+                    ['test.scheme.A', '1'],
+                    ['test.scheme.A', '2'],
+                    ['test.scheme.B', null]
+                ]);
             });
 
             [
@@ -256,8 +262,8 @@ describe('DashManifestModel', function () {
                     propertyName: DashConstants.SUPPLEMENTAL_PROPERTY,
                     getterName: 'getCombinedSupplementalPropertiesForAdaptationSet'
                 }
-            ].forEach(({propertyName, getterName}) => {
-                it(`should combine ${propertyName} consistently without mutating Representations`, () => {
+            ].forEach(({ propertyName, getterName }) => {
+                it(`combines ${propertyName} consistently without mutating Representations`, () => {
                     const representationProperty = Object.freeze({
                         schemeIdUri: 'test.scheme.representation',
                         value: 'representation'
@@ -268,1525 +274,1108 @@ describe('DashManifestModel', function () {
                         value: 'adaptation'
                     });
                     const adaptationProperties = Object.freeze([
-                        {schemeIdUri: representationProperty.schemeIdUri, value: representationProperty.value},
+                        { schemeIdUri: representationProperty.schemeIdUri, value: representationProperty.value },
                         adaptationProperty
                     ]);
                     const singleRepresentationAdaptation = {
                         [propertyName]: adaptationProperties,
-                        Representation: [{[propertyName]: representationProperties}]
+                        Representation: [{ [propertyName]: representationProperties }]
                     };
                     const multipleRepresentationAdaptation = {
                         [propertyName]: adaptationProperties,
                         Representation: [
-                            {[propertyName]: [representationProperty]},
-                            {[propertyName]: [representationProperty]}
+                            { [propertyName]: [representationProperty] },
+                            { [propertyName]: [representationProperty] }
                         ]
                     };
-
-                    const singleRepresentationResult = dashManifestModel[getterName](singleRepresentationAdaptation);
-                    const multipleRepresentationResult =
-                        dashManifestModel[getterName](multipleRepresentationAdaptation);
                     const expectedValues = [
                         [representationProperty.schemeIdUri, representationProperty.value],
                         [adaptationProperty.schemeIdUri, adaptationProperty.value]
                     ];
 
-                    expect(singleRepresentationResult.every(property => property instanceof DescriptorType)).to.be.true;
+                    const singleRepresentationResult = dashManifestModel[getterName](singleRepresentationAdaptation);
+                    const multipleRepresentationResult =
+                        dashManifestModel[getterName](multipleRepresentationAdaptation);
+
+                    expect(singleRepresentationResult.every(property => property instanceof DescriptorType)).toBe(true);
                     expect(singleRepresentationResult.map(property => [property.schemeIdUri, property.value]))
-                        .to.deep.equal(expectedValues);
+                        .toEqual(expectedValues);
                     expect(multipleRepresentationResult.map(property => [property.schemeIdUri, property.value]))
-                        .to.deep.equal(expectedValues);
+                        .toEqual(expectedValues);
                     expect(singleRepresentationAdaptation.Representation[0][propertyName])
-                        .to.equal(representationProperties);
+                        .toBe(representationProperties);
                 });
             });
         });
-            
-        it('should return null when getAdaptationForId is called and id, manifest and periodIndex are undefined', () => {
-            const adaptation = dashManifestModel.getAdaptationForId(undefined, undefined, undefined);
 
-            expect(adaptation).to.be.null;
+        [
+            { methodName: 'getAdaptationForId' },
+            { methodName: 'getAdaptationForIndex' }
+        ].forEach(({ methodName }) => {
+            describe(methodName, () => {
+                [
+                    { title: 'the id, manifest and periodIndex are undefined', manifest: undefined },
+                    { title: 'the id and periodIndex are undefined', manifest: { Period: [] } },
+                    { title: 'the id is undefined and no Period exists', manifest: { Period: [] }, periodIndex: 2 },
+                    {
+                        title: 'the id is undefined and periodIndex is 0',
+                        manifest: { Period: [{ AdaptationSet: [{ id: 0 }] }] },
+                        periodIndex: 0
+                    }
+                ].forEach(({ title, manifest, periodIndex }) => {
+                    it(`returns null when ${title}`, () => {
+                        const adaptation = dashManifestModel[methodName](undefined, manifest, periodIndex);
+
+                        expect(adaptation).toBeNull();
+                    });
+                });
+
+                it('returns the AdaptationSet when the id is 0 and periodIndex is 0', () => {
+                    const manifest = { Period: [{ AdaptationSet: [{ id: 0 }] }] };
+
+                    const adaptation = dashManifestModel[methodName](0, manifest, 0);
+
+                    expect(adaptation.id).toBe(0);
+                });
+            });
         });
 
-        it('should return null when getAdaptationForId is called and id and periodIndex are undefined', () => {
-            const manifest = { Period: [] };
-            const adaptation = dashManifestModel.getAdaptationForId(undefined, manifest, undefined);
+        describe('getIndexForAdaptation', () => {
+            it('returns -1 when the adaptation, manifest and periodIndex are undefined', () => {
+                const index = dashManifestModel.getIndexForAdaptation(undefined, undefined, undefined);
 
-            expect(adaptation).to.be.null;
-        });
-
-        it('should return null when getAdaptationForId is called and id is undefined', () => {
-            const manifest = { Period: [] };
-            const adaptation = dashManifestModel.getAdaptationForId(undefined, manifest, 2);
-
-            expect(adaptation).to.be.null;
-        });
-
-        it('should return null when getAdaptationForId is called and id is undefined and periodIndex = 0', () => {
-            const manifest = { Period: [{ AdaptationSet: [{ id: 0 }] }] };
-            const adaptation = dashManifestModel.getAdaptationForId(undefined, manifest, 0);
-
-            expect(adaptation).to.be.null;
-        });
-
-        it('should return valid value when getAdaptationForId is called and id is 0 and periodIndex = 0', () => {
-            const manifest = { Period: [{ AdaptationSet: [{ id: 0 }] }] };
-            const adaptation = dashManifestModel.getAdaptationForId(0, manifest, 0);
-
-            expect(adaptation.id).to.equal(0);
-        });
-
-        it('should return null when getAdaptationForIndex is called and index, manifest and periodIndex are undefined', () => {
-            const adaptation = dashManifestModel.getAdaptationForIndex(undefined, undefined, undefined);
-
-            expect(adaptation).to.be.null;
-        });
-
-        it('should return null when getAdaptationForIndex is called and id and periodIndex are undefined', () => {
-            const manifest = { Period: [] };
-            const adaptation = dashManifestModel.getAdaptationForIndex(undefined, manifest, undefined);
-
-            expect(adaptation).to.be.null;
-        });
-
-        it('should return null when getAdaptationForIndex is called and id is undefined', () => {
-            const manifest = { Period: [] };
-            const adaptation = dashManifestModel.getAdaptationForIndex(undefined, manifest, 2);
-
-            expect(adaptation).to.be.null;
-        });
-
-        it('should return null when getAdaptationForIndex is called and id is undefined and periodIndex = 0', () => {
-            const manifest = { Period: [{ AdaptationSet: [{ id: 0 }] }] };
-            const adaptation = dashManifestModel.getAdaptationForIndex(undefined, manifest, 0);
-
-            expect(adaptation).to.be.null;
-        });
-
-        it('should return valid value when getAdaptationForIndex is called and id is 0 and periodIndex = 0', () => {
-            const manifest = { Period: [{ AdaptationSet: [{ id: 0 }] }] };
-            const adaptation = dashManifestModel.getAdaptationForIndex(0, manifest, 0);
-
-            expect(adaptation.id).to.equal(0);
-        });
-
-        it('should return -1 when getIndexForAdaptation is called and adaptation, manifest and periodIndex are undefined', () => {
-            const index = dashManifestModel.getIndexForAdaptation(undefined, undefined, undefined);
-
-            expect(index).to.equal(-1);
-        });
-
-        it('should return -1 when getIndexForAdaptation is called and manifest and periodIndex are undefined', () => {
-            const manifest = { Period: [] };
-            var adaptation = mpdHelper.composeAdaptation('video');
-            const index = dashManifestModel.getIndexForAdaptation(adaptation, manifest, undefined);
-
-            expect(index).to.equal(-1);
-        });
-
-        it('should return -1 when getIndexForAdaptation is called and periodIndex are undefined', () => {
-            var adaptation = mpdHelper.composeAdaptation('video');
-            const index = dashManifestModel.getIndexForAdaptation(adaptation, undefined, undefined);
-
-            expect(index).to.equal(-1);
-        });
-
-        it('should return an empty array when getAdaptationsForType is called and manifest, periodIndex and type are undefined', () => {
-            const adaptationsArray = dashManifestModel.getAdaptationsForType();
-
-            expect(adaptationsArray).to.be.instanceOf(Array);
-            expect(adaptationsArray).to.be.empty;
-        });
-
-        it('should return an empty array when getAdaptationsForType is called and periodIndex and type are undefined', () => {
-            const manifest = { Period: [] };
-            const adaptationsArray = dashManifestModel.getAdaptationsForType(manifest, undefined, undefined);
-
-            expect(adaptationsArray).to.be.instanceOf(Array);
-            expect(adaptationsArray).to.be.empty;
-        });
-
-        it('should return an empty array when getAdaptationsForType is called and type is undefined', () => {
-            const manifest = { Period: [{ AdaptationSet: [{ id: 0 }] }] };
-
-            expect(dashManifestModel.getAdaptationsForType.bind(dashManifestModel, manifest, 0, undefined)).to.throw('type is not defined');
-        });
-
-        it('should return null when getCodec is called and adaptation is undefined', () => {
-            const codec = dashManifestModel.getCodec();
-
-            expect(codec).to.be.null;
-        });
-
-        it('should return null when getCodec is called and adaptation.Representation is undefined', () => {
-            const codec = dashManifestModel.getCodec({});
-
-            expect(codec).to.be.null;
-        });
-
-        it('should return null when getCodec is called and adaptation.Representation.length is -1', () => {
-            const codec = dashManifestModel.getCodec({ Representation: { length: -1 } });
-
-            expect(codec).to.be.null;
-        });
-
-        it('should return null when getCodec is called and representationId is not an integer', () => {
-            const codec = dashManifestModel.getCodec({ Representation: { length: 1 } }, true);
-
-            expect(codec).to.be.null;
-        });
-
-        it('should return correct codec when getCodec is called and representationId is an integer and addResolutionInfo is true', () => {
-            const codec = dashManifestModel.getCodec({
-                Representation: [{
-                    mimeType: 'video/mp4',
-                    codecs: 'avc1.4D400D',
-                    width: 1080,
-                    height: 960
-                }]
-            }, 0, true);
-
-            expect(codec).to.be.equal('video/mp4;codecs="avc1.4D400D";width="1080";height="960"');
-        });
-
-        it('should return correct codec when getCodec is called and representationId is an integer and addResolutionInfo is false', () => {
-            const codec = dashManifestModel.getCodec({
-                Representation: [{
-                    mimeType: 'video/mp4',
-                    codecs: 'avc1.4D400D',
-                    width: 1080,
-                    height: 960
-                }]
-            }, 0, false);
-
-            expect(codec).to.be.equal('video/mp4;codecs="avc1.4D400D"');
-        });
-
-        it('should return correct codec without a correct mime type profile when getCodec is called and representationId is an integer and addResolutionInfo is false', () => {
-            const codec = dashManifestModel.getCodec({
-                Representation: [{
-                    mimeType: 'video/mp4 profiles="cmfc,cfhd"',
-                    codecs: 'avc1.4D400D',
-                    width: 1080,
-                    height: 960
-                }]
-            }, 0, false);
-
-            expect(codec).to.be.equal('video/mp4;codecs="avc1.4D400D"');
-        });
-
-        it('should return correct codec without an invalid mime type profile when getCodec is called and representationId is an integer and addResolutionInfo is false', () => {
-            const codec = dashManifestModel.getCodec({
-                Representation: [{
-                    mimeType: 'video/mp4 profiles="cmfc,cf',
-                    codecs: 'avc1.4D400D',
-                    width: 1080,
-                    height: 960
-                }]
-            }, 0, false);
-
-            expect(codec).to.be.equal('video/mp4;codecs="avc1.4D400D"');
-        });
-
-        it('should return null when getMimeType is called and adaptation is undefined', () => {
-            const mimeType = dashManifestModel.getMimeType();
-
-            expect(mimeType).to.be.null;
-        });
-
-        it('should return null when getMimeType is called and adaptation.Representation is undefined', () => {
-            const mimeType = dashManifestModel.getMimeType({});
-
-            expect(mimeType).to.be.null;
-        });
-
-        it('should return null when getMimeType is called and adaptation.Representation.length is -1', () => {
-            const mimeType = dashManifestModel.getMimeType({ Representation: { length: -1 } });
-
-            expect(mimeType).to.be.null;
-        });
-
-        it('should return empty array when getLabelsForAdaptation is called and adaptation is undefined', () => {
-            const labels = dashManifestModel.getLabelsForAdaptation();
-
-            expect(labels).to.be.instanceOf(Array);
-            expect(labels).to.be.empty;
-        });
-
-        it('should return empty array when getLabelsForAdaptation is called and adaptation is not well defined', () => {
-            const labels = dashManifestModel.getLabelsForAdaptation({});
-
-            expect(labels).to.be.instanceOf(Array);
-            expect(labels).to.be.empty;
-        });
-
-        it('should return empty array when getLabelsForAdaptation is called and Label is not an array', () => {
-            const labels = dashManifestModel.getLabelsForAdaptation({ Label: true });
-
-            expect(labels).to.be.instanceOf(Array);
-            expect(labels).to.be.empty;
-        });
-
-        it('should return empty array when getLabelsForAdaptation is called and adaptation is well defined with an empty Label', () => {
-            const labels = dashManifestModel.getLabelsForAdaptation({ Label: [] });
-
-            expect(labels).to.be.instanceOf(Array);
-            expect(labels).to.be.empty;
-        });
-
-        it('should return correct array when getLabelsForAdaptation() is called and adaptation is well defined', () => {
-            const labels = dashManifestModel.getLabelsForAdaptation({
-                Label: [{
-                    lang: 'fre',
-                    __text: 'french'
-                }, { lang: 'eng', __text: 'english' }]
+                expect(index).toBe(-1);
             });
 
-            expect(labels).to.be.instanceOf(Array);
-            expect(labels.length).to.equal(2);
-            expect(labels[0].lang).to.equal('fre');
+            [
+                { title: 'the periodIndex is undefined', manifest: { Period: [] } },
+                { title: 'the manifest and periodIndex are undefined', manifest: undefined }
+            ].forEach(({ title, manifest }) => {
+                it(`returns -1 when ${title}`, () => {
+                    const adaptation = mpdHelper.composeAdaptation('video');
+
+                    const index = dashManifestModel.getIndexForAdaptation(adaptation, manifest, undefined);
+
+                    expect(index).toBe(-1);
+                });
+            });
         });
 
-        it('should return an empty array when getContentProtectionByAdaptation() is called and adaptation is undefined', () => {
-            const contentProtection = dashManifestModel.getContentProtectionByAdaptation();
+        describe('getAdaptationsForType', () => {
+            it('returns an empty array when the manifest, periodIndex and type are undefined', () => {
+                const adaptationsArray = dashManifestModel.getAdaptationsForType();
 
-            expect(contentProtection).to.be.empty;
+                expect(adaptationsArray).toEqual([]);
+            });
+
+            it('returns an empty array when the periodIndex and type are undefined', () => {
+                const manifest = { Period: [] };
+
+                const adaptationsArray = dashManifestModel.getAdaptationsForType(manifest, undefined, undefined);
+
+                expect(adaptationsArray).toEqual([]);
+            });
+
+            it('throws when the type is undefined and the Period has AdaptationSets', () => {
+                const manifest = { Period: [{ AdaptationSet: [{ id: 0 }] }] };
+
+                expect(() => dashManifestModel.getAdaptationsForType(manifest, 0, undefined))
+                    .toThrow('type is not defined');
+            });
         });
 
-        it('should return an empty array when getContentProtectionByAdaptation() is called and adaptation is defined, but ContentProtection is an empty array', () => {
-            const adaptation = { ContentProtection: [] };
-            const contentProtection = dashManifestModel.getContentProtectionByAdaptation(adaptation);
+        describe('getCodec', () => {
+            const VIDEO_REPRESENTATION = { codecs: 'avc1.4D400D', width: 1080, height: 960 };
 
-            expect(contentProtection).to.be.empty;
+            [
+                { title: 'the adaptation is undefined', adaptation: undefined },
+                { title: 'adaptation.Representation is undefined', adaptation: {} },
+                { title: 'adaptation.Representation.length is -1', adaptation: { Representation: { length: -1 } } },
+                { title: 'the first Representation is missing', adaptation: { Representation: { length: 1 } } }
+            ].forEach(({ title, adaptation }) => {
+                it(`returns null when ${title}`, () => {
+                    const codec = dashManifestModel.getCodec(adaptation);
+
+                    expect(codec).toBeNull();
+                });
+            });
+
+            it('uses the first Representation when the representation index is not an integer', () => {
+                const adaptation = {
+                    Representation: [
+                        { mimeType: 'video/mp4', codecs: 'avc1.4D400D' },
+                        { mimeType: 'video/mp4', codecs: 'avc1.4D401E' }
+                    ]
+                };
+
+                const codec = dashManifestModel.getCodec(adaptation, true);
+
+                expect(codec).toBe('video/mp4;codecs="avc1.4D400D"');
+            });
+
+            [
+                {
+                    title: 'adds the resolution when addResolutionInfo is true',
+                    mimeType: 'video/mp4',
+                    addResolutionInfo: true,
+                    expected: 'video/mp4;codecs="avc1.4D400D";width="1080";height="960"'
+                },
+                {
+                    title: 'omits the resolution when addResolutionInfo is false',
+                    mimeType: 'video/mp4',
+                    addResolutionInfo: false,
+                    expected: 'video/mp4;codecs="avc1.4D400D"'
+                },
+                {
+                    title: 'removes a profiles parameter from the mime type',
+                    mimeType: 'video/mp4 profiles="cmfc,cfhd"',
+                    addResolutionInfo: false,
+                    expected: 'video/mp4;codecs="avc1.4D400D"'
+                },
+                {
+                    title: 'removes an unterminated profiles parameter from the mime type',
+                    mimeType: 'video/mp4 profiles="cmfc,cf',
+                    addResolutionInfo: false,
+                    expected: 'video/mp4;codecs="avc1.4D400D"'
+                }
+            ].forEach(({ title, mimeType, addResolutionInfo, expected }) => {
+                it(title, () => {
+                    const adaptation = { Representation: [{ ...VIDEO_REPRESENTATION, mimeType }] };
+
+                    const codec = dashManifestModel.getCodec(adaptation, 0, addResolutionInfo);
+
+                    expect(codec).toBe(expected);
+                });
+            });
         });
 
-        it('should return an empty array when getContentProtectionByManifest() is called and manifest is undefined', () => {
-            const contentProtection = dashManifestModel.getContentProtectionByManifest();
+        describe('getMimeType', () => {
+            [
+                { title: 'the adaptation is undefined', adaptation: undefined },
+                { title: 'adaptation.Representation is undefined', adaptation: {} },
+                { title: 'adaptation.Representation.length is -1', adaptation: { Representation: { length: -1 } } }
+            ].forEach(({ title, adaptation }) => {
+                it(`returns null when ${title}`, () => {
+                    const mimeType = dashManifestModel.getMimeType(adaptation);
 
-            expect(contentProtection).to.be.empty;
+                    expect(mimeType).toBeNull();
+                });
+            });
         });
 
-        it('should return an empty array when getContentProtectionByManifest() is called and manifest is defined, but ContentProtection is an empty array', () => {
-            const manifest = { ContentProtection: [] };
-            const contentProtection = dashManifestModel.getContentProtectionByManifest(manifest);
+        describe('getLabelsForAdaptation', () => {
+            [
+                { title: 'the adaptation is undefined', adaptation: undefined },
+                { title: 'the adaptation has no Label', adaptation: {} },
+                { title: 'Label is not an array', adaptation: { Label: true } },
+                { title: 'Label is an empty array', adaptation: { Label: [] } }
+            ].forEach(({ title, adaptation }) => {
+                it(`returns an empty array when ${title}`, () => {
+                    const labels = dashManifestModel.getLabelsForAdaptation(adaptation);
 
-            expect(contentProtection).to.be.empty;
+                    expect(labels).toEqual([]);
+                });
+            });
+
+            it('returns the labels with language and text', () => {
+                const adaptation = { Label: [{ lang: 'fre', __text: 'french' }, { lang: 'eng', __text: 'english' }] };
+
+                const labels = dashManifestModel.getLabelsForAdaptation(adaptation);
+
+                expect(labels).toHaveLength(2);
+                expect(labels[0].lang).toBe('fre');
+            });
         });
 
-        it('should return all content protection elements when getContentProtectionByManifest() is called and manifest is defined', () => {
-            const manifest = {
-                ContentProtection: [{
-                    'value': 'manifest_value',
-                    'schemeIdUri': 'manifest_scheme'
-                }],
-                Period: [{
-                    ContentProtection: [{
-                        'value': 'period_value',
-                        'schemeIdUri': 'period_scheme'
-                    }, {
-                        'value': 'period_value_2',
-                        'schemeIdUri': 'period_scheme_2'
-                    }],
-                    AdaptationSet: [{
-                        ContentProtection: [{
-                            'value': 'as_value',
-                            'schemeIdUri': 'as_scheme'
-                        }, {
-                            'value': 'as_value_2',
-                            'schemeIdUri': 'as_scheme_2'
+        describe('getContentProtectionByAdaptation', () => {
+            [
+                { title: 'the adaptation is undefined', adaptation: undefined },
+                { title: 'ContentProtection is an empty array', adaptation: { ContentProtection: [] } }
+            ].forEach(({ title, adaptation }) => {
+                it(`returns an empty array when ${title}`, () => {
+                    const contentProtection = dashManifestModel.getContentProtectionByAdaptation(adaptation);
+
+                    expect(contentProtection).toEqual([]);
+                });
+            });
+        });
+
+        describe('getContentProtectionByManifest', () => {
+            [
+                { title: 'the manifest is undefined', manifest: undefined },
+                { title: 'ContentProtection is an empty array', manifest: { ContentProtection: [] } }
+            ].forEach(({ title, manifest }) => {
+                it(`returns an empty array when ${title}`, () => {
+                    const contentProtection = dashManifestModel.getContentProtectionByManifest(manifest);
+
+                    expect(contentProtection).toEqual([]);
+                });
+            });
+
+            it('returns the ContentProtection elements of the MPD, its Periods and their AdaptationSets', () => {
+                const manifest = {
+                    ContentProtection: [{ value: 'manifest_value', schemeIdUri: 'manifest_scheme' }],
+                    Period: [{
+                        ContentProtection: [
+                            { value: 'period_value', schemeIdUri: 'period_scheme' },
+                            { value: 'period_value_2', schemeIdUri: 'period_scheme_2' }
+                        ],
+                        AdaptationSet: [{
+                            ContentProtection: [
+                                { value: 'as_value', schemeIdUri: 'as_scheme' },
+                                { value: 'as_value_2', schemeIdUri: 'as_scheme_2' }
+                            ]
                         }]
                     }]
-                }]
-            };
-            const contentProtection = dashManifestModel.getContentProtectionByManifest(manifest);
-
-            expect(contentProtection).to.have.lengthOf(5);
-        });
-
-        it('should return an empty array when getContentProtectionByPeriod() is called and period is undefined', () => {
-            const contentProtection = dashManifestModel.getContentProtectionByPeriod();
-
-            expect(contentProtection).to.be.empty;
-        });
-
-        it('should return an empty array when getContentProtectionByPeriod() is called and period is defined, but ContentProtection is an empty array', () => {
-            const period = { ContentProtection: [] };
-            const contentProtection = dashManifestModel.getContentProtectionByManifest(period);
-
-            expect(contentProtection).to.be.empty;
-        });
-
-        it('should return an empty array when getContentProtectionByPeriod() is called and period is defined, but ContentProtection in all child entities is an empty array', () => {
-            const period = { ContentProtection: [], AdaptationSet: { ContentProtection: [] } };
-            const contentProtection = dashManifestModel.getContentProtectionByManifest(period);
-
-            expect(contentProtection).to.be.empty;
-        });
-
-        it('should return all content protection elements when getContentProtectionByPeriod() is called and period is defined', () => {
-            const period = {
-                ContentProtection: [{
-                    'value': 'period_value',
-                    'schemeIdUri': 'period_scheme'
-                }],
-                AdaptationSet: [{
-                    ContentProtection: [{
-                        'value': 'as_value',
-                        'schemeIdUri': 'as_scheme'
-                    }, {
-                        'value': 'as_value_2',
-                        'schemeIdUri': 'as_scheme_2'
-                    }]
-                }]
-            };
-            const contentProtection = dashManifestModel.getContentProtectionByPeriod(period);
-
-            expect(contentProtection).to.have.lengthOf(3);
-        });
-
-        it('should return true when isPeriodEncrypted() is called and content protection is defined', () => {
-            const period = {
-                ContentProtection: [{
-                    'value': 'period_value',
-                    'schemeIdUri': 'period_scheme'
-                }],
-                AdaptationSet: [{
-                    ContentProtection: [{
-                        'value': 'as_value',
-                        'schemeIdUri': 'as_scheme'
-                    }, {
-                        'value': 'as_value_2',
-                        'schemeIdUri': 'as_scheme_2'
-                    }]
-                }]
-            };
-            const contentProtection = dashManifestModel.isPeriodEncrypted(period);
-
-            expect(contentProtection).to.be.true
-        });
-
-        it('should return false when isPeriodEncrypted() is called and content protection is empty', () => {
-            const period = {
-                ContentProtection: [],
-                AdaptationSet: [{
-                    ContentProtection: []
-                }]
-            };
-            const contentProtection = dashManifestModel.isPeriodEncrypted(period);
-
-            expect(contentProtection).to.be.false
-        });
-
-        it('should return false when isPeriodEncrypted() is called and content protection is not defined', () => {
-            const period = {
-                AdaptationSet: [{}]
-            };
-            const contentProtection = dashManifestModel.isPeriodEncrypted(period);
-
-            expect(contentProtection).to.be.false
-        });
-
-        it('should return false when getIsDynamic is called and manifest is undefined', () => {
-            const isDynamic = dashManifestModel.getIsDynamic();
-
-            expect(isDynamic).to.be.false;
-        });
-
-        it('should return Number.MAX_SAFE_NUMBER (or Number.MAX_VALUE in case MAX_SAFE_NUMBER is not defined) when getDuration is called and manifest is undefined', () => {
-            const duration = dashManifestModel.getDuration();
-
-            expect(duration).to.equal(Number.MAX_SAFE_INTEGER || Number.MAX_VALUE);
-        });
-
-        it('should return duration when getDuration is called and manifest has a defined mediaPresentationDuration', () => {
-            const duration = dashManifestModel.getDuration({ mediaPresentationDuration: 50 });
-
-            expect(duration).to.equal(50);
-        });
-
-        it('should return infinity when getDuration is called and manifest is a dynamic one', () => {
-            const duration = dashManifestModel.getDuration({ type: DashConstants.DYNAMIC });
-
-            expect(duration).to.equal(Infinity);
-        });
-
-        it('should return 0 when getRepresentationCount is called and adaptation is undefined', () => {
-            const representationCount = dashManifestModel.getRepresentationCount();
-
-            expect(representationCount).to.equal(0);
-        });
-
-        it('should return NaN when getBandwidth is called and representation is undefined', () => {
-            const bdtw = dashManifestModel.getBandwidth();
-
-            expect(bdtw).to.be.NaN;
-        });
-
-        it('should return correct value when getBandwidth is called and representation is defined', () => {
-            const bdtw = dashManifestModel.getBandwidth({ bandwidth: 9600 });
-
-            expect(bdtw).to.equal(9600);
-        });
-
-        it('should return empty array when getBitrateListForAdaptation is called and adaptation is undefined', () => {
-            const bitrateList = dashManifestModel.getBitrateListForAdaptation();
-
-            expect(bitrateList).to.be.instanceOf(Array);
-            expect(bitrateList).to.be.empty;
-        });
-
-        it('should not return empty array when getBitrateListForAdaptation is called and adaptation is defined', () => {
-            const realAdaptation = { Representation: [{}] };
-
-            const bitrateList = dashManifestModel.getBitrateListForAdaptation(realAdaptation);
-
-            expect(bitrateList).to.be.instanceOf(Array);
-            expect(bitrateList).not.to.be.empty;
-        });
-
-        it('should return null when getRepresentationFor is called and index and adaptation are undefined', () => {
-            const representation = dashManifestModel.getRepresentationFor();
-
-            expect(representation).to.be.null;
-        });
-
-        it('should return null when getRepresentationFor is called and index and andadaptation.Representation are undefined', () => {
-            const adaptation = {};
-            const representation = dashManifestModel.getRepresentationFor(undefined, adaptation);
-
-            expect(representation).to.be.null;
-        });
-
-        it('should return null when getRepresentationFor is called and index is undefined', () => {
-            var adaptation = mpdHelper.composeAdaptation('video');
-            const representation = dashManifestModel.getRepresentationFor(undefined, adaptation);
-
-            expect(representation).to.be.null;
-        });
-
-        it('should return representation.id = video20 when getRepresentationFor is called', () => {
-            var adaptation = mpdHelper.composeAdaptation('video');
-            const representation = dashManifestModel.getRepresentationFor(0, adaptation);
-
-            expect(representation.id).equal('video20');
-        });
-
-        it('should return undefined when getLocation is called and manifest is undefined', () => {
-            const location = dashManifestModel.getLocation();
-
-            expect(location).to.be.empty;
-        });
-
-        it('should return undefined when getLocation is called and manifest is an empty object', () => {
-            const location = dashManifestModel.getLocation({});
-
-            expect(location).to.be.empty;
-        });
-
-        it('should return valid location when getLocation is called and manifest is a valid object', () => {
-            const location = dashManifestModel.getLocation({ Location: ['location_1'] });
-
-            expect(location[0].url).to.be.equal('location_1');
-        });
-
-        it('should return undefined when getPatchLocation is called and manifest is undefined', () => {
-            const location = dashManifestModel.getPatchLocation();
-
-            expect(location).to.be.empty;
-        });
-
-        it('should return undefined when getPatchLocation is called and one is not present', () => {
-            const location = dashManifestModel.getPatchLocation({});
-
-            expect(location).to.be.empty;
-        });
-
-        it('should return valid patch location when getLocation is called and manifest contains complex location', () => {
-            const patchLocation = {
-                __text: 'http://example.com',
-                ttl: 60
-            };
-            const manifest = {
-                [DashConstants.PATCH_LOCATION]: patchLocation,
-                PatchLocation: [patchLocation]
-            };
-
-            const location = dashManifestModel.getPatchLocation(manifest);
-
-            expect(location[0].url).to.equal(patchLocation.__text);
-            expect(location[0].ttl).to.equal(patchLocation.ttl * 1000);
-        });
-
-        it('should return an empty Array when getUTCTimingSources is called and manifest is undefined', () => {
-            const utcSourceArray = dashManifestModel.getUTCTimingSources();
-
-            expect(utcSourceArray).to.be.instanceOf(Array);
-            expect(utcSourceArray).to.be.empty;
-        });
-
-        it('should return an empty Array when getEventStreamForRepresentation is called and manifest and representation are undefined', () => {
-            const eventsStream = dashManifestModel.getEventStreamForRepresentation();
-
-            expect(eventsStream).to.be.instanceOf(Array);
-            expect(eventsStream).to.be.empty;
-        });
-
-        it('should not return an empty Array when getEventStreamForRepresentation is called and manifest and representation are well defined', () => {
-            const manifest = {
-                Period: [
-                    {
-                        'id': '153199',
-                        AdaptationSet: [{ Representation: [{ InbandEventStream: [] }] }]
-                    },
-                    {
-                        'id': '153202',
-                        AdaptationSet: [{ Representation: [{ InbandEventStream: [] }] }]
-                    }
-                ],
-                'type': 'static'
-            };
-            const representation = { adaptation: { index: 0, period: { index: 0 } }, index: 0 };
-            const eventsStream = dashManifestModel.getEventStreamForRepresentation(manifest, representation);
-
-            expect(eventsStream).to.be.instanceOf(Array);
-            expect(eventsStream).to.be.empty;
-        });
-
-        it('should return an empty Array when getEventStreamForAdaptationSet is called and manifest and adaptation are undefined', () => {
-            const eventsStream = dashManifestModel.getEventStreamForAdaptationSet();
-
-            expect(eventsStream).to.be.instanceOf(Array);
-            expect(eventsStream).to.be.empty;
-        });
-
-        it('should return an empty Array when getEventsForPeriod is called and manifest and period are undefined', () => {
-            const eventsStream = dashManifestModel.getEventsForPeriod();
-
-            expect(eventsStream).to.be.instanceOf(Array);
-            expect(eventsStream).to.be.empty;
-        });
-
-        it('should return mpd.manifest = null when getMpd is called and manifest is undefined', () => {
-            const mpd = dashManifestModel.getMpd();
-
-            expect(mpd.manifest).to.be.null;
-        });
-
-        it('should return mpd.manifest not null when getMpd is called and manifest is defined', () => {
-            const mpd = dashManifestModel.getMpd({});
-
-            expect(mpd.manifest).not.to.be.null;
-            expect(mpd.manifest.availabilityStartTime).to.be.undefined;
-        });
-
-        it('should return an error when getRegularPeriods and getEndTimeForLastPeriod are called and duration is undefined', () => {
-            dashManifestModel.getRegularPeriods(mpd_sample);
-
-            expect(errorHandlerMock.errorValue).to.equal('Must have @mediaPresentationDuration on MPD or an explicit @duration on the last period.');
-        });
-
-        it('should return an empty array when getRegularPeriods is called and mpd is undefined', () => {
-            const periodsArray = dashManifestModel.getRegularPeriods();
-
-            expect(periodsArray).to.be.instanceOf(Array);
-            expect(periodsArray).to.be.empty;
-        });
-
-        it('should return just the first period when type is static and neither start nor duration period attributes are provided', () => {
-            const mpd = {
-                'manifest': {
-                    'Period': [
-                        {
-                            'id': '153199'
-                        },
-                        {
-                            'id': '153202'
-                        }
-                    ],
-                    'type': 'static',
-                    'mediaPresentationDuration': 300.0
-                },
-                'maxSegmentDuration': 4.5,
-                'mediaPresentationDuration': 300.0
-            };
-
-            const periodsArray = dashManifestModel.getRegularPeriods(mpd);
-
-            expect(periodsArray).to.be.instanceOf(Array);
-            expect(periodsArray).to.have.lengthOf(1);
-            expect(periodsArray[0].start).to.equals(0);
-            expect(periodsArray[0].duration).to.equals(300);
-        });
-
-        it('should calculate period start and duration properties of periods when duration properties are provided for all but the latest', () => {
-            const manifest = {
-                'manifest': {
-                    'Period': [
-                        {
-                            'id': '153199',
-                            'duration': 100
-                        },
-                        {
-                            'id': '153200',
-                            'duration': 50
-                        },
-                        {
-                            'id': '153201'
-                        }
-                    ],
-                    'type': 'static',
-                    'mediaPresentationDuration': 320.0
-                },
-                'maxSegmentDuration': 4.5,
-                'mediaPresentationDuration': 320.0
-            };
-            const periodsArray = dashManifestModel.getRegularPeriods(manifest);
-
-            expect(periodsArray).to.be.instanceOf(Array);
-            expect(periodsArray).to.have.lengthOf(3);
-
-            expect(periodsArray[0].start).to.equals(0);
-            expect(periodsArray[0].duration).to.equals(100);
-
-            expect(periodsArray[1].start).to.equals(100);
-            expect(periodsArray[1].duration).to.equals(50);
-
-            expect(periodsArray[2].start).to.equals(150);
-            expect(periodsArray[2].duration).to.equals(170);
-        });
-
-        it('should calculate period start and duration properties of periods when start properties are provided for all but the first', () => {
-            const manifest = {
-                'manifest': {
-                    'Period': [
-                        {
-                            'id': '153199'
-                        },
-                        {
-                            'id': '153200',
-                            'start': 80
-                        },
-                        {
-                            'id': '153201',
-                            'start': 120
-                        }
-                    ],
-                    'type': 'static',
-                    'mediaPresentationDuration': 300.0
-                },
-                'maxSegmentDuration': 4.5,
-                'mediaPresentationDuration': 300.0
-            };
-            const periodsArray = dashManifestModel.getRegularPeriods(manifest);
-
-            expect(periodsArray).to.be.instanceOf(Array);
-            expect(periodsArray).to.have.lengthOf(3);
-
-            expect(periodsArray[0].start).to.equals(0);
-            expect(periodsArray[0].duration).to.equals(80);
-
-            expect(periodsArray[1].start).to.equals(80);
-            expect(periodsArray[1].duration).to.equals(40);
-
-            expect(periodsArray[2].start).to.equals(120);
-            expect(periodsArray[2].duration).to.equals(180);
-        });
-
-        it('should return an empty array when getAdaptationsForPeriod is called and period is undefined', () => {
-            const adaptationArray = dashManifestModel.getAdaptationsForPeriod();
-
-            expect(adaptationArray).to.be.instanceOf(Array);
-            expect(adaptationArray).to.be.empty;
-        });
-
-        it('should not return an empty array when getAdaptationsForPeriod is called and period is defined', () => {
-            const period = voHelper.getDummyPeriod();
-            const adaptationArray = dashManifestModel.getAdaptationsForPeriod(period);
-
-            expect(adaptationArray).to.be.instanceOf(Array);
-            expect(adaptationArray).not.to.be.empty;
-            expect(adaptationArray[0].index).to.equals(0);
-        });
-
-        it('should return null when getId is called and manifest undefined', () => {
-            const id = dashManifestModel.getId();
-
-            expect(id).to.be.null;
-        });
-
-        it('should return null when getId is called and manifest is missing id', () => {
-            const id = dashManifestModel.getId({});
-
-            expect(id).to.be.null;
-        });
-
-        it('should return id when getId is called and manifest contains id', () => {
-            const manifest = {
-                [DashConstants.ID]: 'foobar'
-            };
-
-            const id = dashManifestModel.getId(manifest);
-
-            expect(id).to.equal('foobar');
-        });
-
-        it('should return false when hasProfile is called and manifest is undefined', () => {
-            const IsDVB = dashManifestModel.hasProfile();
-
-            expect(IsDVB).to.be.false;
-        });
-
-        it('should return true when hasProfile is called and manifest contains a valid DVB profile', () => {
-            const manifest = {
-                profiles: 'urn:dvb:dash:profile:dvb-dash:2014,urn:dvb:dash:profile:dvb-dash:isoff-ext-live:2014'
-            };
-
-            const isDVB = dashManifestModel.hasProfile(manifest, 'urn:dvb:dash:profile:dvb-dash:2014');
-
-            expect(isDVB).to.be.true;
-        });
-
-        it('should return false when hasProfile is called and manifest does not contain a valid DVB profile', () => {
-            const manifest = {
-                profiles: 'urn:mpeg:dash:profile:isoff-on-demand:2011, http://dashif.org/guildelines/dash264'
-            };
-
-            const isDVB = dashManifestModel.hasProfile(manifest, 'urn:dvb:dash:profile:dvb-dash:2014');
-
-            expect(isDVB).to.be.false;
-        });
-
-        it('should return null when getPublishTime is called and manifest is undefined', () => {
-            const publishTime = dashManifestModel.getPublishTime();
-
-            expect(publishTime).to.be.null;
-        });
-
-        it('should return valid date object when getPublishTime is called with manifest with valid date', () => {
-            const manifest = {
-                [DashConstants.PUBLISH_TIME]: '2020-11-11T05:13:19.514676331Z'
-            };
-
-            const publishTime = dashManifestModel.getPublishTime(manifest);
-
-            expect(publishTime).to.be.instanceOf(Date);
-            expect(publishTime.getTime()).to.not.be.NaN;
-        });
-
-        it('should return invalid date object when getPublishTime is called with manifest with invalid date', () => {
-            const manifest = {
-                [DashConstants.PUBLISH_TIME]: '<invalid-date-time>'
-            };
-
-            const publishTime = dashManifestModel.getPublishTime(manifest);
-
-            expect(publishTime).to.be.instanceOf(Date);
-            expect(publishTime.getTime()).to.be.NaN;
-        });
-
-        it('should return NaN when getManifestUpdatePeriod is called and manifest is undefined', () => {
-            const updatePeriod = dashManifestModel.getManifestUpdatePeriod();
-            expect(updatePeriod).to.be.NaN;
-        });
-
-        it('should return NaN when minimumUpdatePeriod is not present in manifest', () => {
-            const manifest = {};
-            const updatePeriod = dashManifestModel.getManifestUpdatePeriod(manifest);
-            expect(updatePeriod).to.be.NaN;
-        });
-
-        it('should return valid value when minimumUpdatePeriod is present in manifest and latencyOfLastUpdate is defined', () => {
-            const minimumUpdatePeriod = 30;
-            const latencyOfLastUpdate = 0.5;
-            const manifest = { minimumUpdatePeriod: minimumUpdatePeriod };
-            const expectedResult = minimumUpdatePeriod - latencyOfLastUpdate;
-            const updatePeriod = dashManifestModel.getManifestUpdatePeriod(manifest, latencyOfLastUpdate);
-            expect(updatePeriod).to.equal(expectedResult);
-        });
-
-        it('should return valid value when minimumUpdatePeriod is present in manifest and latencyOfLastUpdate is not defined', () => {
-            const minimumUpdatePeriod = 30;
-            const manifest = { minimumUpdatePeriod: minimumUpdatePeriod };
-            const expectedResult = minimumUpdatePeriod;
-            const updatePeriod = dashManifestModel.getManifestUpdatePeriod(manifest);
-            expect(updatePeriod).to.equal(expectedResult);
-        });
-
-        describe('getBaseUrlsFromElement', () => {
-            it('returns an empty Array when no BaseURLs or baseUri are present on a node', () => {
-                const node = {};
-
-                const obj = dashManifestModel.getBaseURLsFromElement(node);
-
-                expect(obj).to.be.instanceOf(Array);
-                expect(obj).to.be.empty;
-
-            });
-
-            it('returns an Array of BaseURLs when no BaseURLs are present on a node, but there is a baseUri', () => {
-                const node = {
-                    baseUri: TEST_URL
                 };
 
-                const obj = dashManifestModel.getBaseURLsFromElement(node);
+                const contentProtection = dashManifestModel.getContentProtectionByManifest(manifest);
 
-                expect(obj).to.be.instanceOf(Array);
-                expect(obj).to.have.lengthOf(1);
-                expect(obj[0]).to.be.instanceOf(BaseURL);
-                expect(obj[0].url).to.equal(TEST_URL);
+                expect(contentProtection).toHaveLength(5);
             });
+        });
 
-            it('returns an Array of BaseURLs with BaseURL[0] serviceLocation set to URL when no serviceLocation was specified', () => {
-                const node = {
-                    BaseURL: [{
-                        __text: TEST_URL
-                    }]
-                };
+        describe('getContentProtectionByPeriod', () => {
+            [
+                { title: 'the period is undefined', period: undefined },
+                { title: 'ContentProtection is an empty array', period: { ContentProtection: [] } },
+                {
+                    title: 'ContentProtection of the Period and its AdaptationSets is an empty array',
+                    period: { ContentProtection: [], AdaptationSet: [{ ContentProtection: [] }] }
+                }
+            ].forEach(({ title, period }) => {
+                it(`returns an empty array when ${title}`, () => {
+                    const contentProtection = dashManifestModel.getContentProtectionByPeriod(period);
 
-                const obj = dashManifestModel.getBaseURLsFromElement(node);
-
-                expect(obj).to.be.instanceOf(Array);
-                expect(obj).to.have.lengthOf(1);
-                expect(obj[0]).to.be.instanceOf(BaseURL);
-                expect(obj[0].url).to.equal(TEST_URL);
-                expect(obj[0].serviceLocation).to.equal(TEST_URL);
-            });
-
-            it('returns an Array of BaseURLs with length 1 when multiple relative BaseUrls were specified', () => {
-                const node = {
-                    BaseURL: [
-                        {
-                            __text: RELATIVE_TEST_URL + '0'
-                        },
-                        {
-                            __text: RELATIVE_TEST_URL + '1'
-                        }
-                    ]
-                };
-
-                const obj = dashManifestModel.getBaseURLsFromElement(node);
-
-                expect(obj).to.be.instanceOf(Array);
-                expect(obj).to.have.lengthOf(1);
-                expect(obj[0]).to.be.instanceOf(BaseURL);
-                expect(obj[0].url).to.equal(RELATIVE_TEST_URL + '0');
-            });
-
-            it('returns an Array of BaseURLs when multiple BaseUrls were specified', () => {
-                const node = {
-                    BaseURL: [
-                        {
-                            __text: TEST_URL + '0'
-                        },
-                        {
-                            __text: TEST_URL + '1'
-                        }
-                    ]
-                };
-
-                const obj = dashManifestModel.getBaseURLsFromElement(node);
-
-                expect(obj).to.be.instanceOf(Array);
-                expect(obj).to.have.lengthOf(2);
-                obj.forEach((o, i) => {
-                    expect(o).to.be.instanceOf(BaseURL);
-                    expect(o.url).to.equal(TEST_URL + i);
+                    expect(contentProtection).toEqual([]);
                 });
             });
 
-            it('returns an Array of BaseURLs with BaseURL[0] serviceLocation set when serviceLocation was specified', () => {
-                const node = {
-                    BaseURL: [{
-                        __text: TEST_URL,
-                        serviceLocation: SERVICE_LOCATION
+            it('returns the ContentProtection elements of the Period and its AdaptationSets', () => {
+                const period = {
+                    ContentProtection: [{ value: 'period_value', schemeIdUri: 'period_scheme' }],
+                    AdaptationSet: [{
+                        ContentProtection: [
+                            { value: 'as_value', schemeIdUri: 'as_scheme' },
+                            { value: 'as_value_2', schemeIdUri: 'as_scheme_2' }
+                        ]
                     }]
                 };
 
-                const obj = dashManifestModel.getBaseURLsFromElement(node);
+                const contentProtection = dashManifestModel.getContentProtectionByPeriod(period);
 
-                expect(obj).to.be.instanceOf(Array);
-                expect(obj).to.have.lengthOf(1);
-                expect(obj[0]).to.be.instanceOf(BaseURL);
-                expect(obj[0].url).to.equal(TEST_URL);
-                expect(obj[0].serviceLocation).to.equal(SERVICE_LOCATION);
+                expect(contentProtection).toHaveLength(3);
+            });
+        });
+
+        describe('isPeriodEncrypted', () => {
+            [
+                {
+                    title: 'true when ContentProtection is defined',
+                    period: {
+                        ContentProtection: [{ value: 'period_value', schemeIdUri: 'period_scheme' }],
+                        AdaptationSet: [{
+                            ContentProtection: [
+                                { value: 'as_value', schemeIdUri: 'as_scheme' },
+                                { value: 'as_value_2', schemeIdUri: 'as_scheme_2' }
+                            ]
+                        }]
+                    },
+                    expected: true
+                },
+                {
+                    title: 'false when ContentProtection is empty',
+                    period: { ContentProtection: [], AdaptationSet: [{ ContentProtection: [] }] },
+                    expected: false
+                },
+                {
+                    title: 'false when ContentProtection is not defined',
+                    period: { AdaptationSet: [{}] },
+                    expected: false
+                }
+            ].forEach(({ title, period, expected }) => {
+                it(`returns ${title}`, () => {
+                    const isEncrypted = dashManifestModel.isPeriodEncrypted(period);
+
+                    expect(isEncrypted).toBe(expected);
+                });
+            });
+        });
+
+        describe('getIsDynamic', () => {
+            it('returns false when the manifest is undefined', () => {
+                const isDynamic = dashManifestModel.getIsDynamic();
+
+                expect(isDynamic).toBe(false);
+            });
+        });
+
+        describe('getDuration', () => {
+            [
+                { title: 'MAX_SAFE_INTEGER without manifest', manifest: undefined, expected: Number.MAX_SAFE_INTEGER },
+                { title: '@mediaPresentationDuration', manifest: { mediaPresentationDuration: 50 }, expected: 50 },
+                { title: 'Infinity when dynamic', manifest: { type: DashConstants.DYNAMIC }, expected: Infinity }
+            ].forEach(({ title, manifest, expected }) => {
+                it(`returns ${title}`, () => {
+                    const duration = dashManifestModel.getDuration(manifest);
+
+                    expect(duration).toBe(expected);
+                });
+            });
+        });
+
+        describe('getRepresentationCount', () => {
+            it('returns 0 when the adaptation is undefined', () => {
+                const representationCount = dashManifestModel.getRepresentationCount();
+
+                expect(representationCount).toBe(0);
+            });
+        });
+
+        describe('getBandwidth', () => {
+            it('returns NaN when the representation is undefined', () => {
+                const bandwidth = dashManifestModel.getBandwidth();
+
+                expect(bandwidth).toBeNaN();
             });
 
-            it('returns an Array of BaseURLs with BaseURL[0] having correct defaults for DVB extensions when not specified', () => {
-                const node = {
-                    BaseURL: [{
-                        __text: TEST_URL
-                    }]
-                };
+            it('returns @bandwidth when the representation is defined', () => {
+                const bandwidth = dashManifestModel.getBandwidth({ bandwidth: 9600 });
 
-                const obj = dashManifestModel.getBaseURLsFromElement(node);
+                expect(bandwidth).toBe(9600);
+            });
+        });
 
-                expect(obj).to.be.instanceOf(Array);
-                expect(obj).to.have.lengthOf(1);
-                expect(obj[0].dvbPriority).to.equal(BaseURL.DEFAULT_DVB_PRIORITY);
-                expect(obj[0].dvbWeight).to.equal(BaseURL.DEFAULT_DVB_WEIGHT);
+        describe('getBitrateListForAdaptation', () => {
+            it('returns an empty array when the adaptation is undefined', () => {
+                const bitrateList = dashManifestModel.getBitrateListForAdaptation();
+
+                expect(bitrateList).toEqual([]);
             });
 
-            it('returns an Array of BaseURLs with BaseURL[0] having correct priority and weight for DVB extensions when specified', () => {
-                const TEST_PRIORITY = 3;
-                const TEST_WEIGHT = 2;
-                const node = {
-                    BaseURL: [{
-                        __text: TEST_URL,
-                        'dvb:priority': TEST_PRIORITY,
-                        'dvb:weight': TEST_WEIGHT
-                    }]
-                };
+            it('returns one entry with defaults per Representation when the adaptation is defined', () => {
+                const realAdaptation = { Representation: [{}] };
 
-                const obj = dashManifestModel.getBaseURLsFromElement(node);
+                const bitrateList = dashManifestModel.getBitrateListForAdaptation(realAdaptation);
 
-                expect(obj).to.be.instanceOf(Array);
-                expect(obj).to.have.lengthOf(1);
-                expect(obj[0].dvbPriority).to.equal(TEST_PRIORITY);
-                expect(obj[0].dvbWeight).to.equal(TEST_WEIGHT);
+                expect(bitrateList).toEqual([{ bandwidth: undefined, width: 0, height: 0, scanType: null, id: null }]);
+            });
+        });
+
+        describe('getRepresentationFor', () => {
+            it('returns null when the index and adaptation are undefined', () => {
+                const representation = dashManifestModel.getRepresentationFor();
+
+                expect(representation).toBeNull();
             });
 
-            it('returns an Array of BaseURLs with BaseURL[0] resolved to the document base uri when the base uri is specified and the input url is relative', () => {
-                const node = {
-                    baseUri: TEST_URL,
-                    BaseURL: [{
-                        __text: RELATIVE_TEST_URL
-                    }]
-                };
+            it('returns null when the index and adaptation.Representation are undefined', () => {
+                const representation = dashManifestModel.getRepresentationFor(undefined, {});
 
-                const obj = dashManifestModel.getBaseURLsFromElement(node);
-
-                expect(obj).to.be.instanceOf(Array);
-                expect(obj).to.have.lengthOf(1);
-                expect(obj[0].url).to.equal(TEST_URL + RELATIVE_TEST_URL);
+                expect(representation).toBeNull();
             });
 
-            it('returns an Array of BaseURLs with BaseURL[0] resolved to the document base uri when the base uri is the mpd and the input url is relative', () => {
-                const node = {
-                    baseUri: TEST_URL + 'example.mpd',
-                    BaseURL: [{
-                        __text: RELATIVE_TEST_URL
-                    }]
-                };
+            it('returns null when the index is undefined', () => {
+                const adaptation = mpdHelper.composeAdaptation('video');
 
-                const obj = dashManifestModel.getBaseURLsFromElement(node);
+                const representation = dashManifestModel.getRepresentationFor(undefined, adaptation);
 
-                expect(obj).to.be.instanceOf(Array);
-                expect(obj).to.have.lengthOf(1);
-                expect(obj[0].url).to.equal(TEST_URL + RELATIVE_TEST_URL);
+                expect(representation).toBeNull();
             });
 
-            it('returns an Array of BaseURLs with BaseURL[0] ignoring the document base uri when the base uri is specified and the input url is absolute', () => {
-                const node = {
-                    baseUri: TEST_URL,
-                    BaseURL: [{
-                        __text: TEST_URL
-                    }]
-                };
+            it('returns the Representation at the index', () => {
+                const adaptation = mpdHelper.composeAdaptation('video');
 
-                const obj = dashManifestModel.getBaseURLsFromElement(node);
+                const representation = dashManifestModel.getRepresentationFor(0, adaptation);
 
-                expect(obj).to.be.instanceOf(Array);
-                expect(obj).to.have.lengthOf(1);
-                expect(obj[0].url).to.equal(TEST_URL);
+                expect(representation).toBe(adaptation.Representation[0]);
+            });
+        });
+
+        describe('getLocation', () => {
+            [
+                { title: 'the manifest is undefined', manifest: undefined },
+                { title: 'the manifest has no Location', manifest: {} }
+            ].forEach(({ title, manifest }) => {
+                it(`returns an empty array when ${title}`, () => {
+                    const location = dashManifestModel.getLocation(manifest);
+
+                    expect(location).toEqual([]);
+                });
             });
 
-            it('returns an Array of BaseURLs with BaseURL[0] resolved to the document base uri when the base uri is specified but no other urls', () => {
-                const node = {
-                    baseUri: TEST_URL
+            it('returns the Location urls', () => {
+                const location = dashManifestModel.getLocation({ Location: ['location_1'] });
+
+                expect(location[0].url).toBe('location_1');
+            });
+        });
+
+        describe('getPatchLocation', () => {
+            [
+                { title: 'the manifest is undefined', manifest: undefined },
+                { title: 'the manifest has no PatchLocation', manifest: {} }
+            ].forEach(({ title, manifest }) => {
+                it(`returns an empty array when ${title}`, () => {
+                    const location = dashManifestModel.getPatchLocation(manifest);
+
+                    expect(location).toEqual([]);
+                });
+            });
+
+            it('returns the url and the ttl in milliseconds of a PatchLocation element', () => {
+                const patchLocation = { __text: 'http://example.com', ttl: 60 };
+                const manifest = { [DashConstants.PATCH_LOCATION]: [patchLocation] };
+
+                const location = dashManifestModel.getPatchLocation(manifest);
+
+                expect(location[0].url).toBe(patchLocation.__text);
+                expect(location[0].ttl).toBe(patchLocation.ttl * 1000);
+            });
+        });
+
+        describe('getUTCTimingSources', () => {
+            it('returns an empty array when the manifest is undefined', () => {
+                const utcSourceArray = dashManifestModel.getUTCTimingSources();
+
+                expect(utcSourceArray).toEqual([]);
+            });
+        });
+
+        describe('getEventStreamForRepresentation', () => {
+            it('returns an empty array when the manifest and representation are undefined', () => {
+                const eventStreams = dashManifestModel.getEventStreamForRepresentation();
+
+                expect(eventStreams).toEqual([]);
+            });
+
+            it('returns an empty array when the Representation has an empty InbandEventStream list', () => {
+                const manifest = {
+                    Period: [
+                        { id: '153199', AdaptationSet: [{ Representation: [{ InbandEventStream: [] }] }] },
+                        { id: '153202', AdaptationSet: [{ Representation: [{ InbandEventStream: [] }] }] }
+                    ],
+                    type: 'static'
+                };
+                const representation = { adaptation: { index: 0, period: { index: 0 } }, index: 0 };
+
+                const eventStreams = dashManifestModel.getEventStreamForRepresentation(manifest, representation);
+
+                expect(eventStreams).toEqual([]);
+            });
+        });
+
+        describe('getEventStreamForAdaptationSet', () => {
+            it('returns an empty array when the manifest and adaptation are undefined', () => {
+                const eventStreams = dashManifestModel.getEventStreamForAdaptationSet();
+
+                expect(eventStreams).toEqual([]);
+            });
+        });
+
+        describe('getEventsForPeriod', () => {
+            it('returns an empty array when the period is undefined', () => {
+                const events = dashManifestModel.getEventsForPeriod();
+
+                expect(events).toEqual([]);
+            });
+        });
+
+        describe('getMpd', () => {
+            it('returns an Mpd with a null manifest when the manifest is undefined', () => {
+                const mpd = dashManifestModel.getMpd();
+
+                expect(mpd.manifest).toBeNull();
+            });
+
+            it('returns an Mpd holding the manifest when the manifest is defined', () => {
+                const manifest = {};
+
+                const mpd = dashManifestModel.getMpd(manifest);
+
+                expect(mpd.manifest).toBe(manifest);
+                expect(mpd.manifest.availabilityStartTime).toBeUndefined();
+            });
+        });
+
+        describe('getRegularPeriods', () => {
+            it('reports a manifest error when the duration of the last Period cannot be derived', () => {
+                dashManifestModel.getRegularPeriods(createMpdWithoutDuration());
+
+                expect(errorHandlerMock.errorValue)
+                    .toBe('Must have @mediaPresentationDuration on MPD or an explicit @duration on the last period.');
+            });
+
+            it('returns an empty array when the mpd is undefined', () => {
+                const periodsArray = dashManifestModel.getRegularPeriods();
+
+                expect(periodsArray).toEqual([]);
+            });
+
+            it('returns only the first Period of a static mpd whose Periods have neither @start nor @duration', () => {
+                const mpd = createMpdWithoutDuration();
+                mpd.manifest.mediaPresentationDuration = 300.0;
+
+                const periodsArray = dashManifestModel.getRegularPeriods(mpd);
+
+                expect(periodsArray).toHaveLength(1);
+                expect(periodsArray[0].start).toBe(0);
+                expect(periodsArray[0].duration).toBe(300);
+            });
+
+            it('derives start and duration when all Periods but the last have @duration', () => {
+                const mpd = {
+                    manifest: {
+                        Period: [
+                            { id: '153199', duration: 100 },
+                            { id: '153200', duration: 50 },
+                            { id: '153201' }
+                        ],
+                        type: 'static',
+                        mediaPresentationDuration: 320.0
+                    },
+                    maxSegmentDuration: 4.5,
+                    mediaPresentationDuration: 320.0
                 };
 
-                const obj = dashManifestModel.getBaseURLsFromElement(node);
+                const periodsArray = dashManifestModel.getRegularPeriods(mpd);
 
-                expect(obj).to.be.instanceOf(Array);
-                expect(obj).to.have.lengthOf(1);
-                expect(obj[0].url).to.equal(TEST_URL);
+                expect(periodsArray.map(p => [p.start, p.duration])).toEqual([[0, 100], [100, 50], [150, 170]]);
+            });
+
+            it('derives start and duration when all Periods but the first have @start', () => {
+                const mpd = {
+                    manifest: {
+                        Period: [
+                            { id: '153199' },
+                            { id: '153200', start: 80 },
+                            { id: '153201', start: 120 }
+                        ],
+                        type: 'static',
+                        mediaPresentationDuration: 300.0
+                    },
+                    maxSegmentDuration: 4.5,
+                    mediaPresentationDuration: 300.0
+                };
+
+                const periodsArray = dashManifestModel.getRegularPeriods(mpd);
+
+                expect(periodsArray.map(p => [p.start, p.duration])).toEqual([[0, 80], [80, 40], [120, 180]]);
+            });
+        });
+
+        describe('getAdaptationsForPeriod', () => {
+            it('returns an empty array when the period is undefined', () => {
+                const adaptationArray = dashManifestModel.getAdaptationsForPeriod();
+
+                expect(adaptationArray).toEqual([]);
+            });
+
+            it('returns one AdaptationSet per AdaptationSet element of the Period', () => {
+                const period = voHelper.getDummyPeriod();
+
+                const adaptationArray = dashManifestModel.getAdaptationsForPeriod(period);
+
+                expect(adaptationArray).toHaveLength(1);
+                expect(adaptationArray[0].index).toBe(0);
+            });
+        });
+
+        describe('getId', () => {
+            [
+                { title: 'null when the manifest is undefined', manifest: undefined, expected: null },
+                { title: 'null when the manifest has no id', manifest: {}, expected: null },
+                { title: 'the id of the manifest', manifest: { [DashConstants.ID]: 'foobar' }, expected: 'foobar' }
+            ].forEach(({ title, manifest, expected }) => {
+                it(`returns ${title}`, () => {
+                    const id = dashManifestModel.getId(manifest);
+
+                    expect(id).toBe(expected);
+                });
+            });
+        });
+
+        describe('hasProfile', () => {
+            const DVB_PROFILE = 'urn:dvb:dash:profile:dvb-dash:2014';
+
+            [
+                { title: 'false when the manifest is undefined', manifest: undefined, expected: false },
+                {
+                    title: 'true when the manifest lists the profile',
+                    manifest: {
+                        profiles: 'urn:dvb:dash:profile:dvb-dash:2014,urn:dvb:dash:profile:dvb-dash:isoff-ext-live:2014'
+                    },
+                    expected: true
+                },
+                {
+                    title: 'false when the manifest does not list the profile',
+                    manifest: {
+                        profiles: 'urn:mpeg:dash:profile:isoff-on-demand:2011, http://dashif.org/guildelines/dash264'
+                    },
+                    expected: false
+                }
+            ].forEach(({ title, manifest, expected }) => {
+                it(`returns ${title}`, () => {
+                    const has = dashManifestModel.hasProfile(manifest, DVB_PROFILE);
+
+                    expect(has).toBe(expected);
+                });
+            });
+        });
+
+        describe('getPublishTime', () => {
+            it('returns null when the manifest is undefined', () => {
+                const publishTime = dashManifestModel.getPublishTime();
+
+                expect(publishTime).toBeNull();
+            });
+
+            it('returns a valid Date when @publishTime is a valid date', () => {
+                const manifest = { [DashConstants.PUBLISH_TIME]: '2020-11-11T05:13:19.514676331Z' };
+
+                const publishTime = dashManifestModel.getPublishTime(manifest);
+
+                expect(publishTime).toBeInstanceOf(Date);
+                expect(publishTime.getTime()).not.toBeNaN();
+            });
+
+            it('returns an invalid Date when @publishTime is not a valid date', () => {
+                const manifest = { [DashConstants.PUBLISH_TIME]: '<invalid-date-time>' };
+
+                const publishTime = dashManifestModel.getPublishTime(manifest);
+
+                expect(publishTime).toBeInstanceOf(Date);
+                expect(publishTime.getTime()).toBeNaN();
+            });
+        });
+
+        describe('getManifestUpdatePeriod', () => {
+            [
+                { title: 'the manifest is undefined', manifest: undefined },
+                { title: 'the manifest has no @minimumUpdatePeriod', manifest: {} }
+            ].forEach(({ title, manifest }) => {
+                it(`returns NaN when ${title}`, () => {
+                    const updatePeriod = dashManifestModel.getManifestUpdatePeriod(manifest);
+
+                    expect(updatePeriod).toBeNaN();
+                });
+            });
+
+            it('subtracts the latency of the last update from @minimumUpdatePeriod', () => {
+                const manifest = { minimumUpdatePeriod: 30 };
+
+                const updatePeriod = dashManifestModel.getManifestUpdatePeriod(manifest, 0.5);
+
+                expect(updatePeriod).toBe(29.5);
+            });
+
+            it('returns @minimumUpdatePeriod when the latency of the last update is not defined', () => {
+                const manifest = { minimumUpdatePeriod: 30 };
+
+                const updatePeriod = dashManifestModel.getManifestUpdatePeriod(manifest);
+
+                expect(updatePeriod).toBe(30);
+            });
+        });
+
+        describe('getBaseURLsFromElement', () => {
+            it('returns an empty array when the node has neither BaseURLs nor a baseUri', () => {
+                const baseUrls = dashManifestModel.getBaseURLsFromElement({});
+
+                expect(baseUrls).toEqual([]);
+            });
+
+            it('returns the baseUri as BaseURL when the node has no BaseURLs', () => {
+                const node = { baseUri: TEST_URL };
+
+                const baseUrls = dashManifestModel.getBaseURLsFromElement(node);
+
+                expect(baseUrls).toHaveLength(1);
+                expect(baseUrls[0]).toBeInstanceOf(BaseURL);
+                expect(baseUrls[0].url).toBe(TEST_URL);
+            });
+
+            it('uses the url as serviceLocation when no serviceLocation is specified', () => {
+                const node = { BaseURL: [{ __text: TEST_URL }] };
+
+                const baseUrls = dashManifestModel.getBaseURLsFromElement(node);
+
+                expect(baseUrls).toHaveLength(1);
+                expect(baseUrls[0]).toBeInstanceOf(BaseURL);
+                expect(baseUrls[0].url).toBe(TEST_URL);
+                expect(baseUrls[0].serviceLocation).toBe(TEST_URL);
+            });
+
+            it('returns only the first BaseURL when multiple relative BaseURLs are specified', () => {
+                const node = { BaseURL: [{ __text: RELATIVE_TEST_URL + '0' }, { __text: RELATIVE_TEST_URL + '1' }] };
+
+                const baseUrls = dashManifestModel.getBaseURLsFromElement(node);
+
+                expect(baseUrls).toHaveLength(1);
+                expect(baseUrls[0]).toBeInstanceOf(BaseURL);
+                expect(baseUrls[0].url).toBe(RELATIVE_TEST_URL + '0');
+            });
+
+            it('returns all BaseURLs when multiple absolute BaseURLs are specified', () => {
+                const node = { BaseURL: [{ __text: TEST_URL + '0' }, { __text: TEST_URL + '1' }] };
+
+                const baseUrls = dashManifestModel.getBaseURLsFromElement(node);
+
+                expect(baseUrls).toHaveLength(2);
+                expect(baseUrls.every(baseUrl => baseUrl instanceof BaseURL)).toBe(true);
+                expect(baseUrls.map(baseUrl => baseUrl.url)).toEqual([TEST_URL + '0', TEST_URL + '1']);
+            });
+
+            it('uses the serviceLocation when it is specified', () => {
+                const node = { BaseURL: [{ __text: TEST_URL, serviceLocation: SERVICE_LOCATION }] };
+
+                const baseUrls = dashManifestModel.getBaseURLsFromElement(node);
+
+                expect(baseUrls).toHaveLength(1);
+                expect(baseUrls[0]).toBeInstanceOf(BaseURL);
+                expect(baseUrls[0].url).toBe(TEST_URL);
+                expect(baseUrls[0].serviceLocation).toBe(SERVICE_LOCATION);
+            });
+
+            it('uses the default DVB priority and weight when they are not specified', () => {
+                const node = { BaseURL: [{ __text: TEST_URL }] };
+
+                const baseUrls = dashManifestModel.getBaseURLsFromElement(node);
+
+                expect(baseUrls).toHaveLength(1);
+                expect(baseUrls[0].dvbPriority).toBe(BaseURL.DEFAULT_DVB_PRIORITY);
+                expect(baseUrls[0].dvbWeight).toBe(BaseURL.DEFAULT_DVB_WEIGHT);
+            });
+
+            it('uses the DVB priority and weight when they are specified', () => {
+                const node = { BaseURL: [{ __text: TEST_URL, 'dvb:priority': 3, 'dvb:weight': 2 }] };
+
+                const baseUrls = dashManifestModel.getBaseURLsFromElement(node);
+
+                expect(baseUrls).toHaveLength(1);
+                expect(baseUrls[0].dvbPriority).toBe(3);
+                expect(baseUrls[0].dvbWeight).toBe(2);
+            });
+
+            [
+                { title: 'a directory', baseUri: TEST_URL },
+                { title: 'the mpd', baseUri: TEST_URL + 'example.mpd' }
+            ].forEach(({ title, baseUri }) => {
+                it(`resolves a relative BaseURL against the baseUri when the baseUri is ${title}`, () => {
+                    const node = { baseUri, BaseURL: [{ __text: RELATIVE_TEST_URL }] };
+
+                    const baseUrls = dashManifestModel.getBaseURLsFromElement(node);
+
+                    expect(baseUrls).toHaveLength(1);
+                    expect(baseUrls[0].url).toBe(TEST_URL + RELATIVE_TEST_URL);
+                });
+            });
+
+            it('ignores the baseUri when the BaseURL is absolute', () => {
+                const node = { baseUri: TEST_URL, BaseURL: [{ __text: TEST_URL }] };
+
+                const baseUrls = dashManifestModel.getBaseURLsFromElement(node);
+
+                expect(baseUrls).toHaveLength(1);
+                expect(baseUrls[0].url).toBe(TEST_URL);
+            });
+
+            it('returns the baseUri as url when the node has a baseUri but no other urls', () => {
+                const node = { baseUri: TEST_URL };
+
+                const baseUrls = dashManifestModel.getBaseURLsFromElement(node);
+
+                expect(baseUrls).toHaveLength(1);
+                expect(baseUrls[0].url).toBe(TEST_URL);
             });
         });
 
         describe('getProducerReferenceTimesForAdaptation', () => {
-            it('returns an empty Array when no ProducerReferenceTimes are present on a node', () => {
-                const node = {};
+            function createPrt(id, presentationTime) {
+                return {
+                    [DashConstants.ID]: id,
+                    [DashConstants.WALL_CLOCK_TIME]: `1970-01-01T00:00:0${id}Z`,
+                    [DashConstants.PRESENTATION_TIME]: presentationTime
+                };
+            }
 
-                const obj = dashManifestModel.getProducerReferenceTimesForAdaptation(node);
+            function toTuples(prts) {
+                return prts.map(prt => [
+                    prt[DashConstants.ID],
+                    prt[DashConstants.WALL_CLOCK_TIME],
+                    prt[DashConstants.PRESENTATION_TIME]
+                ]);
+            }
 
-                expect(obj).to.be.instanceOf(Array);
-                expect(obj).to.be.empty;
+            it('returns an empty array when the node has no ProducerReferenceTimes', () => {
+                const prts = dashManifestModel.getProducerReferenceTimesForAdaptation({});
+
+                expect(prts).toEqual([]);
             });
 
-            it('returns an empty Array where a single ProducerReferenceTime element on a node has missing mandatory attributes', () => {
+            it('returns an empty array when the only ProducerReferenceTime lacks a mandatory attribute', () => {
                 const node = {
-                    [DashConstants.PRODUCER_REFERENCE_TIME]: [
-                        {
-                            [DashConstants.ID]: 4,
-                            [DashConstants.WALL_CLOCK_TIME]: '1970-01-01T00:00:00Z'
-                            // missing presentationTime
-                        }
-                    ]
+                    [DashConstants.PRODUCER_REFERENCE_TIME]: [{
+                        [DashConstants.ID]: 4,
+                        [DashConstants.WALL_CLOCK_TIME]: '1970-01-01T00:00:00Z'
+                        // missing presentationTime
+                    }]
                 };
 
-                const obj = dashManifestModel.getProducerReferenceTimesForAdaptation(node);
+                const prts = dashManifestModel.getProducerReferenceTimesForAdaptation(node);
 
-                expect(obj).to.be.instanceOf(Array);
-                expect(obj).to.be.empty;
+                expect(prts).toEqual([]);
             });
 
-            it('returns an Array of ProducerReferenceTime elements with mandatory attributes', () => {
-                const node = {
-                    [DashConstants.PRODUCER_REFERENCE_TIME]: [
-                        {
-                            [DashConstants.ID]: 4,
-                            [DashConstants.WALL_CLOCK_TIME]: '1970-01-01T00:00:04Z',
-                            [DashConstants.PRESENTATION_TIME]: 0
-                        },
-                        {
-                            [DashConstants.ID]: 5,
-                            [DashConstants.WALL_CLOCK_TIME]: '1970-01-01T00:00:05Z',
-                            [DashConstants.PRESENTATION_TIME]: 1
-                        }
-                    ]
-                };
-                const obj = dashManifestModel.getProducerReferenceTimesForAdaptation(node);
+            it('returns the ProducerReferenceTimes with their mandatory attributes', () => {
+                const node = { [DashConstants.PRODUCER_REFERENCE_TIME]: [createPrt(4, 0), createPrt(5, 1)] };
 
-                /* jshint ignore:start */
-                expect(obj).to.be.instanceOf(Array);
-                expect(obj).to.have.lengthOf(2);
-                expect(obj[0][DashConstants.ID]).to.equal(4);
-                expect(obj[0][DashConstants.WALL_CLOCK_TIME]).to.equal('1970-01-01T00:00:04Z');
-                expect(obj[0][DashConstants.PRESENTATION_TIME]).to.equal(0);
-                expect(obj[1][DashConstants.ID]).to.equal(5);
-                expect(obj[1][DashConstants.WALL_CLOCK_TIME]).to.equal('1970-01-01T00:00:05Z');
-                expect(obj[1][DashConstants.PRESENTATION_TIME]).to.equal(1);
-                /* jshint ignore:end */
+                const prts = dashManifestModel.getProducerReferenceTimesForAdaptation(node);
+
+                expect(toTuples(prts)).toEqual([
+                    [4, '1970-01-01T00:00:04Z', 0],
+                    [5, '1970-01-01T00:00:05Z', 1]
+                ]);
             });
 
-            it('returns ProducerReferenceTimes with correct default attribute values', () => {
-                const node = {
-                    [DashConstants.PRODUCER_REFERENCE_TIME]: [
-                        {
-                            [DashConstants.ID]: 4,
-                            [DashConstants.WALL_CLOCK_TIME]: '1970-01-01T00:00:04Z',
-                            [DashConstants.PRESENTATION_TIME]: 0
-                        }
-                    ]
-                };
-                const obj = dashManifestModel.getProducerReferenceTimesForAdaptation(node);
+            it('uses encoder as the default type', () => {
+                const node = { [DashConstants.PRODUCER_REFERENCE_TIME]: [createPrt(4, 0)] };
 
-                expect(obj).to.be.instanceOf(Array);
-                expect(obj).to.have.lengthOf(1);
-                expect(obj[0].type).to.equal('encoder');
+                const prts = dashManifestModel.getProducerReferenceTimesForAdaptation(node);
+
+                expect(prts).toHaveLength(1);
+                expect(prts[0].type).toBe('encoder');
             });
 
-            it('returns ProducerReferenceTimes within representations', () => {
+            it('returns the ProducerReferenceTimes of the Representations', () => {
                 const node = {
                     [DashConstants.REPRESENTATION]: [
-                        {
-                            [DashConstants.PRODUCER_REFERENCE_TIME]: [
-                                {
-                                    [DashConstants.ID]: 1,
-                                    [DashConstants.WALL_CLOCK_TIME]: '1970-01-01T00:00:01Z',
-                                    [DashConstants.PRESENTATION_TIME]: 0
-                                }
-                            ]
-                        },
-                        {
-                            [DashConstants.PRODUCER_REFERENCE_TIME]: [
-                                {
-                                    [DashConstants.ID]: 2,
-                                    [DashConstants.WALL_CLOCK_TIME]: '1970-01-01T00:00:02Z',
-                                    [DashConstants.PRESENTATION_TIME]: 1
-                                }
-                            ]
-                        },
+                        { [DashConstants.PRODUCER_REFERENCE_TIME]: [createPrt(1, 0)] },
+                        { [DashConstants.PRODUCER_REFERENCE_TIME]: [createPrt(2, 1)] }
                     ]
                 };
-                const obj = dashManifestModel.getProducerReferenceTimesForAdaptation(node);
-                /* jshint ignore:start */
-                expect(obj).to.be.instanceOf(Array);
-                expect(obj).to.have.lengthOf(2);
-                expect(obj[0][DashConstants.ID]).to.equal(1);
-                expect(obj[0][DashConstants.WALL_CLOCK_TIME]).to.equal('1970-01-01T00:00:01Z');
-                expect(obj[0][DashConstants.PRESENTATION_TIME]).to.equal(0);
-                expect(obj[1][DashConstants.ID]).to.equal(2);
-                expect(obj[1][DashConstants.WALL_CLOCK_TIME]).to.equal('1970-01-01T00:00:02Z');
-                expect(obj[1][DashConstants.PRESENTATION_TIME]).to.equal(1);
-                /* jshint ignore:end */
 
+                const prts = dashManifestModel.getProducerReferenceTimesForAdaptation(node);
+
+                expect(toTuples(prts)).toEqual([
+                    [1, '1970-01-01T00:00:01Z', 0],
+                    [2, '1970-01-01T00:00:02Z', 1]
+                ]);
             });
 
-            it('returns ProducerReferenceTimes at both AdaptationSet and Representation level', () => {
+            it('returns the ProducerReferenceTimes of the AdaptationSet and its Representations', () => {
                 const node = {
-                    [DashConstants.PRODUCER_REFERENCE_TIME]: [
-                        {
-                            [DashConstants.ID]: 1,
-                            [DashConstants.WALL_CLOCK_TIME]: '1970-01-01T00:00:01Z',
-                            [DashConstants.PRESENTATION_TIME]: 1
-                        }
-                    ],
-                    [DashConstants.REPRESENTATION]: [
-                        {
-                            [DashConstants.PRODUCER_REFERENCE_TIME]: [
-                                {
-                                    [DashConstants.ID]: 2,
-                                    [DashConstants.WALL_CLOCK_TIME]: '1970-01-01T00:00:02Z',
-                                    [DashConstants.PRESENTATION_TIME]: 2
-                                }
-                            ]
-                        }
-                    ]
+                    [DashConstants.PRODUCER_REFERENCE_TIME]: [createPrt(1, 1)],
+                    [DashConstants.REPRESENTATION]: [{ [DashConstants.PRODUCER_REFERENCE_TIME]: [createPrt(2, 2)] }]
                 };
-                const obj = dashManifestModel.getProducerReferenceTimesForAdaptation(node);
-                /* jshint ignore:start */
-                expect(obj).to.be.instanceOf(Array);
-                expect(obj).to.have.lengthOf(2);
-                expect(obj[0][DashConstants.ID]).to.equal(1);
-                expect(obj[0][DashConstants.WALL_CLOCK_TIME]).to.equal('1970-01-01T00:00:01Z');
-                expect(obj[0][DashConstants.PRESENTATION_TIME]).to.equal(1);
-                expect(obj[1][DashConstants.ID]).to.equal(2);
-                expect(obj[1][DashConstants.WALL_CLOCK_TIME]).to.equal('1970-01-01T00:00:02Z');
-                expect(obj[1][DashConstants.PRESENTATION_TIME]).to.equal(2);
-                /* jshint ignore:end */
-            });
 
+                const prts = dashManifestModel.getProducerReferenceTimesForAdaptation(node);
+
+                expect(toTuples(prts)).toEqual([
+                    [1, '1970-01-01T00:00:01Z', 1],
+                    [2, '1970-01-01T00:00:02Z', 2]
+                ]);
+            });
         });
 
-
         describe('getSelectionPriority', () => {
+            [
+                { title: '1 when the adaptation is undefined', adaptation: undefined, expected: 1 },
+                { title: '1 when the adaptation has no @selectionPriority', adaptation: {}, expected: 1 },
+                { title: '1 when @selectionPriority is NaN', adaptation: { selectionPriority: 'xy' }, expected: 1 },
+                { title: '@selectionPriority as a number', adaptation: { selectionPriority: '5' }, expected: 5 }
+            ].forEach(({ title, adaptation, expected }) => {
+                it(`returns ${title}`, () => {
+                    const priority = dashManifestModel.getSelectionPriority(adaptation);
 
-            it('should return 1 when adaptation is not defined', () => {
-                const priority = dashManifestModel.getSelectionPriority();
-
-                expect(priority).to.equal(1);
-            })
-
-            it('should return 1 when adaptation does not have field selectionPriority', () => {
-                const priority = dashManifestModel.getSelectionPriority({});
-
-                expect(priority).to.equal(1);
-            })
-
-            it('should return 1 when selectionPriority is not a number', () => {
-                const priority = dashManifestModel.getSelectionPriority({ selectionPriority: 'xy' });
-
-                expect(priority).to.equal(1);
-            })
-
-            it('should return valid selectionPriority', () => {
-                const priority = dashManifestModel.getSelectionPriority({ selectionPriority: '5' });
-
-                expect(priority).to.equal(5);
-            })
-        })
+                    expect(priority).toBe(expected);
+                });
+            });
+        });
 
         describe('getContentSteering', () => {
+            [
+                { title: 'no manifest is given', manifest: undefined },
+                { title: 'the manifest has no ContentSteering element', manifest: {} }
+            ].forEach(({ title, manifest }) => {
+                it(`returns undefined when ${title}`, () => {
+                    const contentSteering = dashManifestModel.getContentSteering(manifest);
 
-            it('should return undefined if no manifest is given', () => {
-                expect(dashManifestModel.getContentSteering()).to.be.undefined;
-            })
+                    expect(contentSteering).toBeUndefined();
+                });
+            });
 
-            it('should return undefined if manifest is given but no content steering data is present', () => {
-                expect(dashManifestModel.getContentSteering({})).to.be.undefined;
-            })
+            it('returns the ContentSteering data of the manifest', () => {
+                const manifest = {
+                    ContentSteering: [{
+                        defaultServiceLocation: 'beta',
+                        queryBeforeStart: 'true',
+                        clientRequirement: 'false',
+                        proxyServerURL: 'http://someUrl',
+                        __text: 'http://localhost:3333/content-steering'
+                    }]
+                };
 
-            it('should return content steering data from manifest', () => {
-                const manifestData = {
+                const data = dashManifestModel.getContentSteering(manifest);
+
+                expect(data.defaultServiceLocation).toBe('beta');
+                expect(data.queryBeforeStart).toBe(true);
+                expect(data.clientRequirement).toBe(false);
+                expect(data.serverUrl).toBe('http://localhost:3333/content-steering');
+            });
+
+            it('returns the first ContentSteering element when the manifest has several', () => {
+                const manifest = {
                     ContentSteering: [
                         {
-                            'defaultServiceLocation': 'beta',
-                            'queryBeforeStart': 'true',
-                            'clientRequirement': 'false',
-                            'proxyServerURL': 'http://someUrl',
-                            '__text': 'http://localhost:3333/content-steering'
-                        }
-                    ]
-                }
-                const data = dashManifestModel.getContentSteering(manifestData);
-                expect(data.defaultServiceLocation).to.be.equal('beta');
-                expect(data.queryBeforeStart).to.be.true;
-                expect(data.clientRequirement).to.be.false;
-                expect(data.serverUrl).to.be.equal('http://localhost:3333/content-steering');
-            })
-
-            it('should return first content steering element from manifest if multiple elements are present', () => {
-                const manifestData = {
-                    ContentSteering: [
-                        {
-                            'defaultServiceLocation': 'beta',
-                            'queryBeforeStart': 'true',
-                            'clientRequirement': 'false',
-                            '__text': 'http://localhost:3333/content-steering'
+                            defaultServiceLocation: 'beta',
+                            queryBeforeStart: 'true',
+                            clientRequirement: 'false',
+                            __text: 'http://localhost:3333/content-steering'
                         },
                         {
-                            'defaultServiceLocation': 'alpha',
-                            'queryBeforeStart': 'false',
-                            'clientRequirement': 'true',
-                            '__text': 'http://localhost:3333/content-steering/2'
+                            defaultServiceLocation: 'alpha',
+                            queryBeforeStart: 'false',
+                            clientRequirement: 'true',
+                            __text: 'http://localhost:3333/content-steering/2'
                         }
                     ]
-                }
-                const data = dashManifestModel.getContentSteering(manifestData);
-                expect(data.defaultServiceLocation).to.be.equal('beta');
-                expect(data.queryBeforeStart).to.be.true;
-                expect(data.clientRequirement).to.be.false;
-                expect(data.serverUrl).to.be.equal('http://localhost:3333/content-steering');
-            })
+                };
 
-        })
+                const data = dashManifestModel.getContentSteering(manifest);
 
-        describe('get CMCD data from Manifest', () => {
+                expect(data.defaultServiceLocation).toBe('beta');
+                expect(data.queryBeforeStart).toBe(true);
+                expect(data.clientRequirement).toBe(false);
+                expect(data.serverUrl).toBe('http://localhost:3333/content-steering');
+            });
+        });
 
-            it('should return client data reporting from manifest', () => {
-                const manifestData = {
+        describe('getServiceDescriptions with ClientDataReporting', () => {
+            function createManifest(cmcdParameters, serviceLocations = 'cdn-a cdn-b', adaptationSets = 'test1 test2') {
+                return {
                     ServiceDescription: [{
-                        'ClientDataReporting': {
-                            'CMCDParameters': { schemeIdUri: 'urn:mpeg:dash:cta-5004:2023' },
-                            'serviceLocations': 'cdn-a cdn-b',
-                            'adaptationSets': 'test1 test2'
-                        },
-                    }],
-                }
-                const data = dashManifestModel.getServiceDescriptions(manifestData);
-                const clientDataReporting = data[0].clientDataReporting;
-
-                expect(clientDataReporting.cmcdParameters.mode).to.be.equal('query');
-                expect(clientDataReporting.cmcdParameters.includeInRequests.length).to.be.equal(1);
-                expect(clientDataReporting.cmcdParameters.includeInRequests[0]).to.be.equal('segment');
-
-                expect(clientDataReporting.serviceLocations).to.be.equal('cdn-a cdn-b');
-                expect(clientDataReporting.serviceLocationsArray.length).to.be.equal(2);
-                expect(clientDataReporting.serviceLocationsArray[0]).to.be.equal('cdn-a');
-                expect(clientDataReporting.serviceLocationsArray[1]).to.be.equal('cdn-b');
-
-                expect(clientDataReporting.adaptationSets).to.be.equal('test1 test2');
-                expect(clientDataReporting.adaptationSetsArray.length).to.be.equal(2);
-                expect(clientDataReporting.adaptationSetsArray[0]).to.be.equal('test1');
-                expect(clientDataReporting.adaptationSetsArray[1]).to.be.equal('test2');
-            })
-
-            it('should NOT return client data reporting if schemeIdUri is missed in manifest', () => {
-                const manifestData = {
-                    ServiceDescription: [{
-                        'ClientDataReporting': {
-                            'CMCDParameters': {},
-                            'serviceLocations': 'cdn-a cdn-b',
-                            'adaptationSets': 'test1 test2'
-                        },
-                    }],
-                }
-                const data = dashManifestModel.getServiceDescriptions(manifestData);
-                const clientDataReporting = data[0].clientDataReporting;
-
-                expect(clientDataReporting.cmcdParameters).to.be.null;
-
-                expect(clientDataReporting.serviceLocations).to.be.equal('cdn-a cdn-b');
-                expect(clientDataReporting.serviceLocationsArray.length).to.be.equal(2);
-                expect(clientDataReporting.serviceLocationsArray[0]).to.be.equal('cdn-a');
-                expect(clientDataReporting.serviceLocationsArray[1]).to.be.equal('cdn-b');
-
-                expect(clientDataReporting.adaptationSets).to.be.equal('test1 test2');
-                expect(clientDataReporting.adaptationSetsArray.length).to.be.equal(2);
-                expect(clientDataReporting.adaptationSetsArray[0]).to.be.equal('test1');
-                expect(clientDataReporting.adaptationSetsArray[1]).to.be.equal('test2');
-            })
-
-            it('should NOT return client data reporting if schemeIdUri is invalid in manifest', () => {
-                const manifestData = {
-                    ServiceDescription: [{
-                        'ClientDataReporting': {
-                            'CMCDParameters': { schemeIdUri: 'urn:mpeg:daaash:ctaa-5003:2003' },
-                            'serviceLocations': 'cdn-a cdn-b',
-                            'adaptationSets': 'test1 test2'
-                        },
-                    }],
-                }
-                const data = dashManifestModel.getServiceDescriptions(manifestData);
-                const clientDataReporting = data[0].clientDataReporting;
-
-                expect(clientDataReporting.cmcdParameters).to.be.null;
-
-                expect(clientDataReporting.serviceLocations).to.be.equal('cdn-a cdn-b');
-                expect(clientDataReporting.serviceLocationsArray.length).to.be.equal(2);
-                expect(clientDataReporting.serviceLocationsArray[0]).to.be.equal('cdn-a');
-                expect(clientDataReporting.serviceLocationsArray[1]).to.be.equal('cdn-b');
-
-                expect(clientDataReporting.adaptationSets).to.be.equal('test1 test2');
-                expect(clientDataReporting.adaptationSetsArray.length).to.be.equal(2);
-                expect(clientDataReporting.adaptationSetsArray[0]).to.be.equal('test1');
-                expect(clientDataReporting.adaptationSetsArray[1]).to.be.equal('test2');
-            })
-
-            it('should return cmcd data from manifest', () => {
-                const contentID = 1;
-                const includeInRequests = '*';
-                const keys = 'br sid cid';
-                const mode = 'query';
-                const sessionID = 2;
-                const manifestData = {
-                    ServiceDescription: [{
-                        'ClientDataReporting': {
-                            'CMCDParameters': {
-                                'contentID': contentID,
-                                'includeInRequests': includeInRequests,
-                                'keys': keys,
-                                'mode': mode,
-                                'sessionID': sessionID,
-                                'version': 1,
-                                'schemeIdUri': 'urn:mpeg:dash:cta-5004:2023'
-                            },
-                            'serviceLocations': 'cdn-a cdn-b',
-                            'adaptationSets': 'test1 test2'
-                        },
-                    }],
-                }
-                const data = dashManifestModel.getServiceDescriptions(manifestData);
-                const cmcdParameters = data[0].clientDataReporting.cmcdParameters;
-                expect(cmcdParameters.contentID).to.be.equal(contentID);
-                expect(cmcdParameters.includeInRequests).to.have.length(1);
-                expect(cmcdParameters.includeInRequests[0]).to.be.equal(includeInRequests);
-                expect(cmcdParameters.keys).to.have.same.members(keys.split(' '));
-                expect(cmcdParameters.mode).to.be.equal(mode);
-                expect(cmcdParameters.sessionID).to.be.equal(sessionID);
-            })
-
-            it('should return client data reporting and cmcd data from manifest', () => {
-                const contentID = 1;
-                const includeInRequests = '*';
-                const keys = 'br sid cid';
-                const mode = 'query';
-                const sessionID = 2;
-                const serviceLocations = 'cdn-a cdn-b';
-                const adaptationSets = 'test1 test2';
-                const manifestData = {
-                    ServiceDescription: [{
-                        'ClientDataReporting': {
-                            'CMCDParameters': {
-                                'contentID': contentID,
-                                'includeInRequests': includeInRequests,
-                                'keys': keys,
-                                'mode': mode,
-                                'sessionID': sessionID,
-                                'schemeIdUri': 'urn:mpeg:dash:cta-5004:2023'
-                            },
-                            'serviceLocations': serviceLocations,
-                            'adaptationSets': adaptationSets
-                        },
-                    }],
-                }
-                const data = dashManifestModel.getServiceDescriptions(manifestData);
-                const cmcdParameters = data[0].clientDataReporting.cmcdParameters;
-                const clientDataReporting = data[0].clientDataReporting;
-                expect(clientDataReporting.serviceLocations).to.be.equal(serviceLocations);
-                expect(clientDataReporting.adaptationSets).to.be.equal(adaptationSets);
-                expect(cmcdParameters.contentID).to.be.equal(contentID);
-                expect(cmcdParameters.includeInRequests).to.have.length(1);
-                expect(cmcdParameters.includeInRequests[0]).to.be.equal(includeInRequests);
-                expect(cmcdParameters.keys).to.have.same.members(keys.split(' '));
-                expect(cmcdParameters.mode).to.be.equal(mode);
-                expect(cmcdParameters.sessionID).to.be.equal(sessionID);
-            })
-
-        })
-
-        describe('getFramerate()', () => {
-
-            it('Should be null when no Representation is provided', () => {
-                const framerate = dashManifestModel.getFramerate();
-                expect(framerate).to.be.null;
-            })
-
-            it('Should be null when not defined', () => {
-                const framerate = dashManifestModel.getFramerate({});
-                expect(framerate).to.be.null;
-            })
-
-            it('Should parse single integer', () => {
-                const framerate = dashManifestModel.getFramerate({ frameRate: '24' });
-                expect(framerate).to.be.equal(24);
-            })
-
-            it('Should parse two separated Integers', () => {
-                const framerate = dashManifestModel.getFramerate({ frameRate: '48/2' });
-                expect(framerate).to.be.equal(24);
-            })
-        })
-
-        describe('getSegmentSequencePropertiesForAdaptationSet()', () => {
-
-            it('should return empty object if no manifest is given', () => {
-                const segmentSequenceProperties = dashManifestModel.getSegmentSequencePropertiesForAdaptationSet()
-                expect(segmentSequenceProperties).to.be.empty;
-            })
-
-            it('should return SSP for AdaptationSet', () => {
-                const adaptationSet = {
-                    SegmentSequenceProperties: [
-                        {
-                            cadence: 5,
-                            sapType: 3,
-                            event: false,
-                            alignment: 'someAlignment'
-                        }
-                    ]
-                }
-                const segmentSequenceProperties =
-                    dashManifestModel.getSegmentSequencePropertiesForAdaptationSet(adaptationSet)
-                expect(segmentSequenceProperties).to.have.length(1);
-                expect(segmentSequenceProperties[0].cadence).to.equal(5);
-                expect(segmentSequenceProperties[0].sapType).to.equal(3);
-                expect(segmentSequenceProperties[0].event).to.be.false;
-                expect(segmentSequenceProperties[0].alignment).to.equal('someAlignment');
-            })
-
-            it('should return SSP for Representations', () => {
-                const adaptationSet = {
-                    Representation: [{
-                        SegmentSequenceProperties: [
-                            {
-                                cadence: 5,
-                                sapType: 3,
-                                event: false,
-                                alignment: 'someAlignment'
-                            }
-                        ]
+                        ClientDataReporting: { CMCDParameters: cmcdParameters, serviceLocations, adaptationSets }
                     }]
-                }
-                const segmentSequenceProperties =
-                    dashManifestModel.getSegmentSequencePropertiesForAdaptationSet(adaptationSet)
-                expect(segmentSequenceProperties).to.have.length(1);
-                expect(segmentSequenceProperties[0].cadence).to.equal(5);
-                expect(segmentSequenceProperties[0].sapType).to.equal(3);
-                expect(segmentSequenceProperties[0].event).to.be.false;
-                expect(segmentSequenceProperties[0].alignment).to.equal('someAlignment');
-            })
+                };
+            }
 
-            it('should return SSP for Adaptation Set and Representations', () => {
-                const adaptationSet = {
-                    SegmentSequenceProperties: [
-                        {
-                            cadence: 5,
-                            sapType: 3,
-                            event: false,
-                            alignment: 'someAlignment'
-                        }
-                    ],
-                    Representation: [{
-                        SegmentSequenceProperties: [
-                            {
-                                cadence: 5,
-                                sapType: 3,
-                                event: false,
-                                alignment: 'someAlignment'
-                            }
-                        ]
-                    }]
+            function expectServiceLocationsAndAdaptationSets(clientDataReporting) {
+                expect(clientDataReporting.serviceLocations).toBe('cdn-a cdn-b');
+                expect(clientDataReporting.serviceLocationsArray).toEqual(['cdn-a', 'cdn-b']);
+                expect(clientDataReporting.adaptationSets).toBe('test1 test2');
+                expect(clientDataReporting.adaptationSetsArray).toEqual(['test1', 'test2']);
+            }
+
+            it('returns the ClientDataReporting with default CMCD parameters', () => {
+                const manifest = createManifest({ schemeIdUri: 'urn:mpeg:dash:cta-5004:2023' });
+
+                const clientDataReporting = dashManifestModel.getServiceDescriptions(manifest)[0].clientDataReporting;
+
+                expect(clientDataReporting.cmcdParameters.mode).toBe('query');
+                expect(clientDataReporting.cmcdParameters.includeInRequests).toEqual(['segment']);
+                expectServiceLocationsAndAdaptationSets(clientDataReporting);
+            });
+
+            [
+                { title: 'missing', cmcdParameters: {} },
+                { title: 'not supported', cmcdParameters: { schemeIdUri: 'urn:mpeg:daaash:ctaa-5003:2003' } }
+            ].forEach(({ title, cmcdParameters }) => {
+                it(`returns no CMCD parameters when the schemeIdUri is ${title}`, () => {
+                    const manifest = createManifest(cmcdParameters);
+
+                    const clientDataReporting =
+                        dashManifestModel.getServiceDescriptions(manifest)[0].clientDataReporting;
+
+                    expect(clientDataReporting.cmcdParameters).toBeNull();
+                    expectServiceLocationsAndAdaptationSets(clientDataReporting);
+                });
+            });
+
+            [
+                { title: 'the CMCD parameters', version: 1 },
+                { title: 'the ClientDataReporting and the CMCD parameters', version: undefined }
+            ].forEach(({ title, version }) => {
+                it(`returns ${title} of the manifest`, () => {
+                    const manifest = createManifest({
+                        contentID: 1,
+                        includeInRequests: '*',
+                        keys: 'br sid cid',
+                        mode: 'query',
+                        sessionID: 2,
+                        version,
+                        schemeIdUri: 'urn:mpeg:dash:cta-5004:2023'
+                    });
+
+                    const clientDataReporting =
+                        dashManifestModel.getServiceDescriptions(manifest)[0].clientDataReporting;
+
+                    const cmcdParameters = clientDataReporting.cmcdParameters;
+                    expect(clientDataReporting.serviceLocations).toBe('cdn-a cdn-b');
+                    expect(clientDataReporting.adaptationSets).toBe('test1 test2');
+                    expect(cmcdParameters.contentID).toBe(1);
+                    expect(cmcdParameters.includeInRequests).toEqual(['*']);
+                    expect([...cmcdParameters.keys].sort()).toEqual(['br', 'cid', 'sid']);
+                    expect(cmcdParameters.mode).toBe('query');
+                    expect(cmcdParameters.sessionID).toBe(2);
+                });
+            });
+        });
+
+        describe('getFramerate', () => {
+            [
+                { title: 'null when no Representation is given', representation: undefined, expected: null },
+                { title: 'null when @frameRate is not defined', representation: {}, expected: null },
+                { title: 'a single integer', representation: { frameRate: '24' }, expected: 24 },
+                { title: 'the quotient of two integers', representation: { frameRate: '48/2' }, expected: 24 }
+            ].forEach(({ title, representation, expected }) => {
+                it(`returns ${title}`, () => {
+                    const framerate = dashManifestModel.getFramerate(representation);
+
+                    expect(framerate).toBe(expected);
+                });
+            });
+        });
+
+        describe('getSegmentSequencePropertiesForAdaptationSet', () => {
+            const SSP = { cadence: 5, sapType: 3, event: false, alignment: 'someAlignment' };
+
+            function expectSsp(ssp) {
+                expect(ssp.cadence).toBe(5);
+                expect(ssp.sapType).toBe(3);
+                expect(ssp.event).toBe(false);
+                expect(ssp.alignment).toBe('someAlignment');
+            }
+
+            it('returns an empty array when no adaptation is given', () => {
+                const ssps = dashManifestModel.getSegmentSequencePropertiesForAdaptationSet();
+
+                expect(ssps).toEqual([]);
+            });
+
+            [
+                { title: 'the AdaptationSet', adaptationSet: { SegmentSequenceProperties: [SSP] }, count: 1 },
+                {
+                    title: 'the Representations',
+                    adaptationSet: { Representation: [{ SegmentSequenceProperties: [SSP] }] },
+                    count: 1
+                },
+                {
+                    title: 'the AdaptationSet and the Representations',
+                    adaptationSet: {
+                        SegmentSequenceProperties: [SSP],
+                        Representation: [{ SegmentSequenceProperties: [SSP] }]
+                    },
+                    count: 2
                 }
-                const segmentSequenceProperties =
-                    dashManifestModel.getSegmentSequencePropertiesForAdaptationSet(adaptationSet)
-                expect(segmentSequenceProperties).to.have.length(2);
-                expect(segmentSequenceProperties[0].cadence).to.equal(5);
-                expect(segmentSequenceProperties[0].sapType).to.equal(3);
-                expect(segmentSequenceProperties[0].event).to.be.false;
-                expect(segmentSequenceProperties[0].alignment).to.equal('someAlignment');
-            })
-        })
+            ].forEach(({ title, adaptationSet, count }) => {
+                it(`returns the SegmentSequenceProperties of ${title}`, () => {
+                    const ssps = dashManifestModel.getSegmentSequencePropertiesForAdaptationSet(adaptationSet);
+
+                    expect(ssps).toHaveLength(count);
+                    expectSsp(ssps[0]);
+                });
+            });
+        });
     });
 });
