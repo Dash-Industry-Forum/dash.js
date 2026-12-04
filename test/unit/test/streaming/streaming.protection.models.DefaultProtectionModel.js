@@ -333,8 +333,9 @@ describe('DefaultProtectionModel', () => {
     describe('setMediaElement', () => {
         [
             { description: 'an ArrayBuffer', initData: new Uint8Array([1, 2, 3]).buffer },
-            // Typed arrays are unwrapped to their underlying ArrayBuffer
-            { description: 'a typed array', initData: new Uint8Array([1, 2, 3]) }
+            // Typed arrays are passed on as an ArrayBuffer with only the bytes of the view
+            { description: 'a typed array', initData: new Uint8Array([1, 2, 3]) },
+            { description: 'a typed array that is a view on a part of its buffer', initData: new Uint8Array([9, 1, 2, 3, 9]).subarray(1, 4) }
         ].forEach(({ description, initData }) => {
             it(`dispatches NEED_KEY with the init data when the element fires encrypted with ${description}`, () => {
                 const videoElement = new FakeVideoElement();
@@ -343,11 +344,11 @@ describe('DefaultProtectionModel', () => {
 
                 videoElement.fireEncrypted(initData, 'cenc');
 
-                const expectedBuffer = ArrayBuffer.isView(initData) ? initData.buffer : initData;
                 expect(onNeedKey).toHaveBeenCalledOnce();
                 const needKey = onNeedKey.mock.calls[0][0].key;
                 expect(needKey).toBeInstanceOf(NeedKey);
-                expect(needKey.initData).toBe(expectedBuffer);
+                expect(needKey.initData).toBeInstanceOf(ArrayBuffer);
+                expect(new Uint8Array(needKey.initData)).toEqual(new Uint8Array([1, 2, 3]));
                 expect(needKey.initDataType).toBe('cenc');
             });
         });
@@ -563,19 +564,20 @@ describe('DefaultProtectionModel', () => {
 
         [
             { description: 'an ArrayBuffer', message: new Uint8Array([7, 8]).buffer },
-            // Typed arrays are unwrapped to their underlying ArrayBuffer
-            { description: 'a typed array', message: new Uint8Array([7, 8]) }
+            // Typed arrays are passed on as an ArrayBuffer with only the bytes of the view
+            { description: 'a typed array', message: new Uint8Array([7, 8]) },
+            { description: 'a typed array that is a view on a part of its buffer', message: new Uint8Array([9, 7, 8, 9]).subarray(1, 3) }
         ].forEach(({ description, message }) => {
             it(`dispatches INTERNAL_KEY_MESSAGE when the session fires a message with ${description}`, () => {
                 const onKeyMessage = listen(ProtectionEvents.INTERNAL_KEY_MESSAGE);
 
                 session.fireMessage(message, 'license-renewal');
 
-                const expectedBuffer = ArrayBuffer.isView(message) ? message.buffer : message;
                 expect(onKeyMessage).toHaveBeenCalledOnce();
-                expect(onKeyMessage.mock.calls[0][0].data).toEqual(
-                    new KeyMessage(token, expectedBuffer, undefined, 'license-renewal'));
-                expect(onKeyMessage.mock.calls[0][0].data.message).toBe(expectedBuffer);
+                const keyMessage = onKeyMessage.mock.calls[0][0].data;
+                expect(keyMessage).toEqual(new KeyMessage(token, keyMessage.message, undefined, 'license-renewal'));
+                expect(keyMessage.message).toBeInstanceOf(ArrayBuffer);
+                expect(new Uint8Array(keyMessage.message)).toEqual(new Uint8Array([7, 8]));
             });
         });
 

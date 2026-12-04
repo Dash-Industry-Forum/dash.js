@@ -3,6 +3,7 @@ import KeySystemPlayReady from '../../../../src/streaming/protection/drm/KeySyst
 import ProtectionConstants from '../../../../src/streaming/constants/ProtectionConstants.js';
 import BASE64 from '../../../../externals/base64.js';
 import Settings from '../../../../src/core/Settings.js';
+import { arrayBufferFromOtherWindow } from '../../helpers/OtherWindow.js';
 
 const PLAYREADY_SYSTEM_ID = [0x9a, 0x04, 0xf0, 0x79, 0x98, 0x40, 0x42, 0x86,
     0xab, 0x92, 0xe6, 0x5b, 0xe0, 0x88, 0x5f, 0x95];
@@ -95,18 +96,22 @@ describe('KeySystemPlayReady', () => {
     });
 
     describe('with an incomplete BASE64', () => {
-        it('throws from getInitData when BASE64 has no decodeArray', () => {
-            const keySystem = KeySystemPlayReady(context).getInstance({ BASE64: { decode: BASE64.decode } });
+        const METHODS = [
+            ['getInitData', (keySystem) => keySystem.getInitData({})],
+            ['getLicenseRequestFromMessage', (keySystem) => keySystem.getLicenseRequestFromMessage(new ArrayBuffer(0))],
+            ['getCDMData', (keySystem) => keySystem.getCDMData(CDM_DATA)]
+        ];
 
-            expect(() => keySystem.getInitData({})).toThrow('Missing config parameter(s)');
-        });
+        ['decode', 'decodeArray', 'encode'].forEach((missing) => {
+            METHODS.forEach(([method, call]) => {
+                it(`throws from ${method} when BASE64 has no ${missing}`, () => {
+                    const incomplete = { ...BASE64 };
+                    delete incomplete[missing];
+                    const keySystem = KeySystemPlayReady(context).getInstance({ BASE64: incomplete });
 
-        it('throws a TypeError from getCDMData when BASE64 has decodeArray but no encode', () => {
-            const keySystem = KeySystemPlayReady(context).getInstance({ BASE64: { decodeArray: BASE64.decodeArray } });
-
-            // Current behaviour, not the intended one (#5257): checkConfig tests decodeArray twice, so a BASE64
-            // without encode or decode passes the check and the call fails later with a TypeError
-            expect(() => keySystem.getCDMData(CDM_DATA)).toThrow(TypeError);
+                    expect(() => call(keySystem)).toThrow('Missing config parameter(s)');
+                });
+            });
         });
     });
 
@@ -337,15 +342,57 @@ describe('KeySystemPlayReady', () => {
                 expect(keySystem.getLicenseServerURLFromInitData(initData)).toBeNull();
             });
 
-            it('throws a TypeError when the LA_URL element is empty', () => {
+            it('returns the LA_URL of a PlayReady Object in an ArrayBuffer of another window', () => {
+                const initData = arrayBufferFromOtherWindow(createPlayReadyObject([
+                    { type: 1, value: createWrmHeader('<LA_URL>https://la.example.com/</LA_URL>') }
+                ]));
+
+                expect(initData instanceof ArrayBuffer).toBe(false);
+                expect(keySystem.getLicenseServerURLFromInitData(initData)).toBe('https://la.example.com/');
+            });
+
+            it('returns the LUI_URL when the LA_URL element is empty', () => {
                 const initData = createPlayReadyObject([{
                     type: 1,
                     value: createWrmHeader('<LA_URL></LA_URL><LUI_URL>https://lui.example.com/</LUI_URL>')
                 }]);
 
-                // Current behaviour, not the intended one (#5257): childNodes[0] of an empty LA_URL is undefined,
-                // so reading nodeValue throws before the LUI_URL fallback is tried
-                expect(() => keySystem.getLicenseServerURLFromInitData(initData)).toThrow(TypeError);
+                expect(keySystem.getLicenseServerURLFromInitData(initData)).toBe('https://lui.example.com/');
+            });
+
+            it('returns the LA_URL of a PlayReady Header after a PlayReady Header without a URL', () => {
+                const initData = createPlayReadyObject([
+                    { type: 1, value: createWrmHeader('<KID>a2lk</KID>') },
+                    { type: 1, value: createWrmHeader('<LA_URL>https://la.example.com/</LA_URL>') }
+                ]);
+
+                expect(keySystem.getLicenseServerURLFromInitData(initData)).toBe('https://la.example.com/');
+            });
+
+            describe('with init data that does not hold complete records', () => {
+                const validObject = createPlayReadyObject([
+                    { type: 1, value: createWrmHeader('<LA_URL>https://la.example.com/</LA_URL>') }
+                ]);
+
+                function withRecordCount(pro, recordCount) {
+                    const copy = pro.slice(0);
+                    new DataView(copy).setUint16(4, recordCount, true);
+                    return copy;
+                }
+
+                [
+                    { title: 'null', initData: null },
+                    { title: 'a Uint8Array', initData: new Uint8Array(validObject) },
+                    { title: 'data shorter than the record count', initData: validObject.slice(0, 5) },
+                    { title: 'a record count larger than the records in the data', initData: withRecordCount(createPlayReadyObject([]), 3) },
+                    { title: 'a record header that ends after the data', initData: validObject.slice(0, 8) },
+                    { title: 'a PlayReady Header that ends after the data', initData: validObject.slice(0, validObject.byteLength - 2) },
+                    { title: 'a PlayReady Header with an odd length', initData: createPlayReadyObject([{ type: 1, value: new Uint8Array(7) }]) }
+                ].forEach(({ title, initData }) => {
+                    it(`returns null for ${title}`, () => {
+                        expect(keySystem.getLicenseServerURLFromInitData(initData)).toBeNull();
+                    });
+                });
             });
         });
     });

@@ -2117,6 +2117,17 @@ describe('ProtectionController', () => {
                 expect(bytesOf(protectionModel.createKeySession.mock.calls[0][0].initData)).toEqual(WIDEVINE_PSSH);
             });
 
+            it('reads only the bytes of a typed array that is a view on a part of its buffer', async () => {
+                protectionController.initializeForMedia(createMediaInfo());
+                const buffer = new Uint8Array(WIDEVINE_PSSH.length + 8).fill(0xee);
+                buffer.set(WIDEVINE_PSSH, 4);
+
+                triggerNeedKey(buffer.subarray(4, 4 + WIDEVINE_PSSH.length));
+                await flushPromises();
+
+                expect(bytesOf(protectionModel.createKeySession.mock.calls[0][0].initData)).toEqual(WIDEVINE_PSSH);
+            });
+
             [
                 {
                     title: 'ignoreEmeEncryptedEvent is set',

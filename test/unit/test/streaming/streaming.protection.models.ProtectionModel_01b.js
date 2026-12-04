@@ -29,6 +29,13 @@ const VIDEO_TYPE = 'video/mp4;codecs="avc1.4d401f"';
 const AUDIO_TYPE = 'audio/mp4;codecs="mp4a.40.2"';
 const UNSUPPORTED_TYPE = 'video/webm;codecs="vp9"';
 
+// A typed array that is a view on a part of a larger buffer, with other bytes before and after it
+function partOfLargerBuffer(bytes) {
+    const buffer = new Uint8Array(bytes.length + 4).fill(0xee);
+    buffer.set(bytes, 2);
+    return buffer.subarray(2, 2 + bytes.length);
+}
+
 function fire(target, type, properties = {}) {
     target.dispatchEvent(Object.assign(new Event(type), properties));
 }
@@ -260,6 +267,7 @@ describe('ProtectionModel_01b', () => {
     describe('needkey event', () => {
         [
             { name: 'a typed array', toInitData: (bytes) => bytes },
+            { name: 'a typed array that is a view on a part of its buffer', toInitData: partOfLargerBuffer },
             { name: 'an ArrayBuffer', toInitData: (bytes) => bytes.buffer }
         ].forEach(({ name, toInitData }) => {
             it(`dispatches NEED_KEY with the cenc init data when the init data is ${name}`, () => {
@@ -273,7 +281,8 @@ describe('ProtectionModel_01b', () => {
                 expect(onNeedKey).toHaveBeenCalledOnce();
                 const needKey = onNeedKey.mock.calls[0][0].key;
                 expect(needKey).toBeInstanceOf(NeedKey);
-                expect(needKey.initData).toBe(bytes.buffer);
+                expect(needKey.initData).toBeInstanceOf(ArrayBuffer);
+                expect(new Uint8Array(needKey.initData)).toEqual(bytes);
                 expect(needKey.initDataType).toBe(ProtectionConstants.INITIALIZATION_DATA_TYPE_CENC);
             });
         });
@@ -382,6 +391,7 @@ describe('ProtectionModel_01b', () => {
 
         [
             { name: 'a typed array', toMessage: (bytes) => bytes },
+            { name: 'a typed array that is a view on a part of its buffer', toMessage: partOfLargerBuffer },
             { name: 'an ArrayBuffer', toMessage: (bytes) => bytes.buffer }
         ].forEach(({ name, toMessage }) => {
             it(`dispatches INTERNAL_KEY_MESSAGE and keeps the message on the token when the message is ${name}`, () => {
@@ -399,9 +409,10 @@ describe('ProtectionModel_01b', () => {
                 const keyMessage = onMessage.mock.calls[0][0].data;
                 expect(keyMessage).toBeInstanceOf(KeyMessage);
                 expect(keyMessage.sessionToken).toBe(token);
-                expect(keyMessage.message).toBe(bytes.buffer);
+                expect(keyMessage.message).toBeInstanceOf(ArrayBuffer);
+                expect(new Uint8Array(keyMessage.message)).toEqual(bytes);
                 expect(keyMessage.defaultURL).toBe('https://license.example.com/');
-                expect(token.keyMessage).toBe(bytes.buffer);
+                expect(token.keyMessage).toBe(keyMessage.message);
             });
         });
 

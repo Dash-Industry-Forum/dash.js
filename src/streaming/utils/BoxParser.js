@@ -32,6 +32,7 @@
 import Debug from '../../core/Debug.js';
 import IsoFile from './IsoFile.js';
 import FactoryMaker from '../../core/FactoryMaker.js';
+import Utils from '../../core/Utils.js';
 import ISOBoxer from 'codem-isoboxer';
 
 import IsoBoxSearchInfo from '../vo/IsoBoxSearchInfo.js';
@@ -87,7 +88,7 @@ function BoxParser(/*config*/) {
             return new IsoBoxSearchInfo({ found: false });
         }
 
-        const data = (buffer instanceof ArrayBuffer) ? new Uint8Array(buffer) : buffer;
+        const data = Utils.isArrayBuffer(buffer) ? new Uint8Array(buffer) : buffer;
         let boxInfo;
         let startOffsetOfLastCompletedBox = 0;
         let sizeOfLastCompletedBox = 0;

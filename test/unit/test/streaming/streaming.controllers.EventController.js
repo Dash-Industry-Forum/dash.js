@@ -6,6 +6,8 @@ import ManifestUpdaterMock from '../../mocks/ManifestUpdaterMock.js';
 import Settings from '../../../../src/core/Settings.js';
 
 import {expect} from 'chai';
+import { vi } from 'vite-plus/test';
+import { uint8ArrayFromOtherWindow } from '../../helpers/OtherWindow.js';
 const context = {};
 const eventBus = EventBus(context).getInstance();
 
@@ -323,6 +325,36 @@ describe('EventController', function () {
 
             eventController.addInbandEvents(events, periodId);
             eventController.start();
+        });
+
+        [
+            { title: 'a string', toMessageData: (url) => url },
+            { title: 'a Uint8Array', toMessageData: (url) => new TextEncoder().encode(url) },
+            { title: 'a Uint8Array of another window', toMessageData: (url) => uint8ArrayFromOtherWindow(new TextEncoder().encode(url)) }
+        ].forEach(({ title, toMessageData }) => {
+            it(`sends the callback request to the URL of a callback event whose message data is ${title}`, () => {
+                const url = 'https://callback.example.com/event';
+                const open = vi.spyOn(XMLHttpRequest.prototype, 'open');
+                vi.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(() => {});
+                vi.useFakeTimers();
+                const periodId = 'periodId';
+                const events = [{
+                    eventStream: { timescale: 1, schemeIdUri: 'urn:mpeg:dash:event:callback:2015', value: 1, period: { id: periodId } },
+                    id: 'event0',
+                    messageData: toMessageData(url),
+                    calculatedPresentationTime: 0
+                }];
+
+                try {
+                    eventController.addInbandEvents(events, periodId);
+                    eventController.start();
+                    vi.advanceTimersByTime(settings.get().streaming.events.eventControllerRefreshDelay);
+                } finally {
+                    vi.useRealTimers();
+                }
+
+                expect(open.mock.calls.map(([, requestUrl]) => requestUrl)).to.deep.equal([url]);
+            });
         });
 
         it('should trigger added inline events', function (done) {

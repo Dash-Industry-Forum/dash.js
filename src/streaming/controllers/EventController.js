@@ -521,7 +521,7 @@ function EventController() {
                 } else if (event.eventStream.schemeIdUri === MPD_CALLBACK_SCHEME &&
                     event.eventStream.value == MPD_CALLBACK_VALUE) {
                     logger.debug(`Starting callback event ${eventId} at ${currentVideoTime}`);
-                    const url = event.messageData instanceof Uint8Array
+                    const url = ArrayBuffer.isView(event.messageData)
                         ? Utils.uint8ArrayToString(event.messageData)
                         : event.messageData;
                     _sendCallbackRequest(url);
