@@ -6,7 +6,7 @@ title: Microsoft Smooth Streaming
 
 ## Description
 
-In adition to playback of MPEG-DASH content, dash.js supports playback of the legacy Smooth Streaming format. For that reason,
+In addition to playback of MPEG-DASH content, dash.js supports playback of the legacy Smooth Streaming format. For that reason,
 a conversion of the Smooth Streaming manifest files and media segments is performed directly in dash.js on the client side.
 
 ## Example
