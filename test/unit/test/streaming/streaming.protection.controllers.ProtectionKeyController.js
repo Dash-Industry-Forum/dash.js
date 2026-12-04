@@ -311,7 +311,7 @@ describe('ProtectionKeyController', () => {
             expect(result[1].protData).toBeNull();
         });
 
-        it('reverses the player priority order among key systems that all have protection data', () => {
+        it('keeps the player priority order among key systems that all have protection data', () => {
             const contentProtections = [
                 createPsshContentProtection(ProtectionConstants.PLAYREADY_UUID),
                 createPsshContentProtection(ProtectionConstants.WIDEVINE_UUID)
@@ -320,9 +320,7 @@ describe('ProtectionKeyController', () => {
 
             const result = controller.getSupportedKeySystemMetadataFromContentProtection(contentProtections, protData);
 
-            // Current behaviour, not the intended one (#5253): unshift() puts the last configured key system first,
-            // so PlayReady loses its default priority over Widevine as soon as both have protection data
-            expect(result.map((metadata) => metadata.ks.systemString)).toEqual([WIDEVINE, PLAYREADY]);
+            expect(result.map((metadata) => metadata.ks.systemString)).toEqual([PLAYREADY, WIDEVINE]);
         });
 
         it('takes sessionId and sessionType from the protection data when it defines them', () => {
