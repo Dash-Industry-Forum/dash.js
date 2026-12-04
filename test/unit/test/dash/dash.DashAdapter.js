@@ -6,6 +6,12 @@ import DescriptorType from '../../../../src/dash/vo/DescriptorType.js';
 import Event from '../../../../src/dash/vo/Event.js';
 import VoHelper from '../../helpers/VOHelper.js';
 import PatchHelper from '../../helpers/PatchHelper.js';
+import DashManifestModel from '../../../../src/dash/models/DashManifestModel.js';
+import PatchManifestModel from '../../../../src/dash/models/PatchManifestModel.js';
+import Settings from '../../../../src/core/Settings.js';
+import Debug from '../../../../src/core/Debug.js';
+import MediaInfo from '../../../../src/dash/vo/MediaInfo.js';
+import Representation from '../../../../src/dash/vo/Representation.js';
 
 describe('DashAdapter', () => {
     const STREAM_INFO = { id: 'defaultId_0', index: 0 };
@@ -66,6 +72,41 @@ describe('DashAdapter', () => {
         });
     }
 
+    function createTwoPeriodManifest() {
+        return {
+            loadedTime: new Date(),
+            mediaPresentationDuration: 10,
+            Period: [
+                {
+                    id: 'p0',
+                    start: 0,
+                    duration: 5,
+                    AdaptationSet: [{
+                        id: 'v0',
+                        mimeType: Constants.VIDEO,
+                        Representation: [{ id: 'r0', bandwidth: 1000 }, { id: 'r1', bandwidth: 2000 }]
+                    }]
+                },
+                {
+                    id: 'p1',
+                    start: 5,
+                    duration: 5,
+                    AdaptationSet: [{
+                        id: 'a0',
+                        mimeType: Constants.AUDIO,
+                        Representation: [{ id: 'r2', bandwidth: 64000 }]
+                    }]
+                }
+            ]
+        };
+    }
+
+    function createLoadedAdapter(manifest) {
+        const dashAdapter = createUnderTest();
+        dashAdapter.updatePeriods(manifest);
+        return dashAdapter;
+    }
+
     beforeEach(() => {
         context = {};
     });
@@ -82,6 +123,36 @@ describe('DashAdapter', () => {
                 expect(() => dashAdapter[method](...args)).toThrow('setConfig function has to be called previously');
             });
         });
+
+        it('stays unconfigured when no config is given', () => {
+            const dashAdapter = createUnderTest(null);
+
+            dashAdapter.setConfig(undefined);
+
+            expect(() => dashAdapter.getStreamsInfo({})).toThrow('setConfig function has to be called previously');
+        });
+
+        it('forwards errHandler and BASE64 to the DashManifestModel', () => {
+            const dashAdapter = createUnderTest(null);
+            const setConfigSpy = vi.spyOn(DashManifestModel(context).getInstance(), 'setConfig');
+            const errHandler = { error: vi.fn() };
+            const BASE64 = { decode: vi.fn() };
+
+            dashAdapter.setConfig({ errHandler, BASE64 });
+
+            expect(setConfigSpy).toHaveBeenCalledTimes(2);
+            expect(setConfigSpy).toHaveBeenCalledWith({ errHandler });
+            expect(setConfigSpy).toHaveBeenCalledWith({ BASE64 });
+        });
+
+        it('does not configure the DashManifestModel when neither errHandler nor BASE64 is given', () => {
+            const dashAdapter = createUnderTest(null);
+            const setConfigSpy = vi.spyOn(DashManifestModel(context).getInstance(), 'setConfig');
+
+            dashAdapter.setConfig({ constants: Constants });
+
+            expect(setConfigSpy).not.toHaveBeenCalled();
+        });
     });
 
     describe('updatePeriods', () => {
@@ -89,6 +160,22 @@ describe('DashAdapter', () => {
             const dashAdapter = createUnderTest(null);
 
             expect(dashAdapter.updatePeriods()).toBeNull();
+        });
+
+        it('replaces the loaded periods with the periods of the new manifest', () => {
+            const dashAdapter = createLoadedAdapter(createAudioManifest());
+
+            dashAdapter.updatePeriods(createTwoPeriodManifest());
+
+            expect(dashAdapter.getStreamsInfo().map((streamInfo) => streamInfo.id)).toEqual(['p0', 'p1']);
+        });
+
+        it('removes all loaded periods on reset', () => {
+            const dashAdapter = createLoadedAdapter(createTwoPeriodManifest());
+
+            dashAdapter.reset();
+
+            expect(dashAdapter.getStreamsInfo()).toEqual([]);
         });
     });
 
@@ -104,6 +191,64 @@ describe('DashAdapter', () => {
             dashAdapter.updatePeriods(createAudioManifest());
 
             expect(dashAdapter.getEventsFor()).toEqual([]);
+        });
+
+        describe('with events in the manifest', () => {
+            let dashAdapter;
+            let streamInfo;
+
+            beforeEach(() => {
+                dashAdapter = createLoadedAdapter(createManifest([{
+                    id: 'v0',
+                    mimeType: Constants.VIDEO,
+                    InbandEventStream: [{ schemeIdUri: 'urn:adaptation:scheme', value: 'a' }],
+                    Representation: [{
+                        id: 'r0',
+                        bandwidth: 1000,
+                        InbandEventStream: [{ schemeIdUri: 'urn:representation:scheme', value: 'r' }]
+                    }]
+                }], {
+                    EventStream: [{
+                        schemeIdUri: 'urn:period:scheme',
+                        value: 'p',
+                        Event: [{ id: 1, presentationTime: 2 }]
+                    }]
+                }));
+                streamInfo = dashAdapter.getStreamsInfo()[0];
+            });
+
+            it('returns the events of the period for a StreamInfo', () => {
+                const events = dashAdapter.getEventsFor(streamInfo);
+
+                expect(events).toHaveLength(1);
+                expect(events[0]).toBeInstanceOf(Event);
+                expect(events[0].eventStream).toEqual(expect.objectContaining({
+                    schemeIdUri: 'urn:period:scheme',
+                    value: 'p'
+                }));
+            });
+
+            it('returns the inband event streams of the AdaptationSet for a MediaInfo', () => {
+                const mediaInfo = dashAdapter.getMediaInfoForType(streamInfo, Constants.VIDEO);
+
+                const eventStreams = dashAdapter.getEventsFor(mediaInfo, null, streamInfo);
+
+                expect(eventStreams).toHaveLength(1);
+                expect(eventStreams[0].schemeIdUri).toBe('urn:adaptation:scheme');
+                expect(eventStreams[0].period.id).toBe(streamInfo.id);
+            });
+
+            it('returns the inband event streams of the Representation for a Representation', () => {
+                const mediaInfo = dashAdapter.getMediaInfoForType(streamInfo, Constants.VIDEO);
+                const voRepresentation = dashAdapter.getVoRepresentations(mediaInfo)[0];
+
+                const eventStreams = dashAdapter.getEventsFor(voRepresentation, voRepresentation, streamInfo);
+
+                expect(voRepresentation).toBeInstanceOf(Representation);
+                expect(eventStreams).toHaveLength(1);
+                expect(eventStreams[0].schemeIdUri).toBe('urn:representation:scheme');
+                expect(eventStreams[0].representation).toBe(voRepresentation);
+            });
         });
     });
 
@@ -138,6 +283,35 @@ describe('DashAdapter', () => {
 
             expect(mediaInfo).not.toBeNull();
         });
+
+        it('returns null when the period has no AdaptationSet of the type', () => {
+            const dashAdapter = createLoadedAdapter(createAudioManifest());
+
+            expect(dashAdapter.getMediaInfoForType({ ...STREAM_INFO }, Constants.VIDEO)).toBeNull();
+        });
+
+        it('returns the mediaInfo of the AdaptationSet with the main role', () => {
+            const dashAdapter = createLoadedAdapter(createManifest([
+                { id: 'a0', mimeType: Constants.AUDIO, lang: 'en' },
+                {
+                    id: 'a1',
+                    mimeType: Constants.AUDIO,
+                    lang: 'de',
+                    Role: [{ schemeIdUri: Constants.DASH_ROLE_SCHEME_ID, value: DashConstants.MAIN }]
+                }
+            ]));
+
+            const mediaInfo = dashAdapter.getMediaInfoForType({ ...STREAM_INFO }, Constants.AUDIO);
+
+            expect(mediaInfo).toBeInstanceOf(MediaInfo);
+            expect(mediaInfo).toEqual(expect.objectContaining({
+                id: 'a1',
+                index: 1,
+                lang: 'de',
+                type: Constants.AUDIO
+            }));
+            expect(mediaInfo.streamInfo.id).toBe('defaultId_0');
+        });
     });
 
     describe('getEvent', () => {
@@ -145,7 +319,10 @@ describe('DashAdapter', () => {
             { title: 'no parameter is given', args: [] },
             { title: 'the eventStreams are missing', args: [{}] },
             { title: 'the eventBox is empty', args: [{}, []] },
-            { title: 'the media start time is missing', args: [{ scheme_id_uri: 'id', value: 'value' }, { 'id/value': {} }] },
+            {
+                title: 'the media start time is missing',
+                args: [{ scheme_id_uri: 'id', value: 'value' }, { 'id/value': {} }]
+            },
             {
                 title: 'the representation is missing',
                 args: [{ scheme_id_uri: 'id', value: 'value' }, { 'id/value': {} }, 0]
@@ -224,7 +401,11 @@ describe('DashAdapter', () => {
 
         [
             { title: 'divides the event duration by the timescale', eventDuration: 100, expected: 10 },
-            { title: 'sets the duration to NaN for an unknown duration of 0xFFFFFFFF', eventDuration: 0xFFFFFFFF, expected: NaN }
+            {
+                title: 'sets the duration to NaN for an unknown duration of 0xFFFFFFFF',
+                eventDuration: 0xFFFFFFFF,
+                expected: NaN
+            }
         ].forEach(({ title, eventDuration, expected }) => {
             it(title, () => {
                 const dashAdapter = createUnderTest();
@@ -242,6 +423,66 @@ describe('DashAdapter', () => {
 
                 expect(event.duration).toBe(expected);
             });
+        });
+
+        it('returns null when no event stream matches the scheme and value of the eventBox', () => {
+            const dashAdapter = createUnderTest();
+            const representation = { adaptation: { period: { start: 0 } } };
+
+            const event = dashAdapter.getEvent({ scheme_id_uri: 'id', value: 'other' }, { 'id/value': {} }, 0,
+                representation);
+
+            expect(event).toBeNull();
+        });
+
+        it('fills the event from the eventBox and the matching event stream', () => {
+            const dashAdapter = createUnderTest();
+            const eventStream = {};
+            const messageData = new Uint8Array([1, 2, 3]);
+            const eventBox = {
+                scheme_id_uri: 'id',
+                value: 'value',
+                presentation_time_delta: 20,
+                event_duration: 30,
+                timescale: 10,
+                id: 7,
+                message_data: messageData,
+                version: 0
+            };
+
+            const event = dashAdapter.getEvent(eventBox, { 'id/value': eventStream }, 5,
+                { adaptation: { period: { start: 0 } } });
+
+            expect(event.eventStream).toBe(eventStream);
+            expect(eventStream).toEqual({ value: 'value', timescale: 10 });
+            expect(event).toEqual(expect.objectContaining({
+                duration: 3,
+                id: 7,
+                messageData,
+                presentationTimeDelta: 2,
+                calculatedPresentationTime: 7,
+                parsedMessageData: null
+            }));
+        });
+
+        it('parses the message data of ID3 events', () => {
+            const dashAdapter = createUnderTest();
+            const text = [0x03, ...new TextEncoder().encode('hello')];
+            const frame = [...new TextEncoder().encode('TIT2'), 0, 0, 0, text.length, 0, 0, ...text];
+            const id3Tag = new Uint8Array([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, frame.length, ...frame]);
+            const eventBox = {
+                scheme_id_uri: Constants.ID3_SCHEME_ID_URI,
+                value: '',
+                presentation_time_delta: 0,
+                event_duration: 0xFFFFFFFF,
+                message_data: id3Tag,
+                version: 1
+            };
+
+            const event = dashAdapter.getEvent(eventBox, { [Constants.ID3_SCHEME_ID_URI + '/']: {} }, 0,
+                { adaptation: { period: { start: 0 } } });
+
+            expect(event.parsedMessageData).toEqual([expect.objectContaining({ key: 'TIT2', data: 'hello' })]);
         });
     });
 
@@ -264,6 +505,34 @@ describe('DashAdapter', () => {
 
             expect(dashAdapter.getRealAdaptation(null, voHelper.getDummyMediaInfo(Constants.VIDEO))).toBeUndefined();
         });
+
+        describe('with loaded periods', () => {
+            let manifest;
+            let dashAdapter;
+            let streamInfos;
+
+            beforeEach(() => {
+                manifest = createTwoPeriodManifest();
+                dashAdapter = createLoadedAdapter(manifest);
+                streamInfos = dashAdapter.getStreamsInfo();
+            });
+
+            it('returns the AdaptationSet with the id of the mediaInfo', () => {
+                const realAdaptation = dashAdapter.getRealAdaptation(streamInfos[1], { id: 'a0' });
+
+                expect(realAdaptation).toBe(manifest.Period[1].AdaptationSet[0]);
+            });
+
+            it('returns the AdaptationSet at the index of the mediaInfo when it has no id', () => {
+                const realAdaptation = dashAdapter.getRealAdaptation(streamInfos[0], { id: null, index: 0 });
+
+                expect(realAdaptation).toBe(manifest.Period[0].AdaptationSet[0]);
+            });
+
+            it('returns null when no mediaInfo is given', () => {
+                expect(dashAdapter.getRealAdaptation(streamInfos[0], null)).toBeNull();
+            });
+        });
     });
 
     describe('getProducerReferenceTimes', () => {
@@ -277,6 +546,51 @@ describe('DashAdapter', () => {
             const dashAdapter = createUnderTest(null);
 
             expect(dashAdapter.getProducerReferenceTimes(voHelper.getDummyStreamInfo(), null)).toEqual([]);
+        });
+
+        describe('with loaded periods', () => {
+            let dashAdapter;
+            let streamInfo;
+
+            beforeEach(() => {
+                dashAdapter = createLoadedAdapter(createManifest([{
+                    id: 'v0',
+                    mimeType: Constants.VIDEO,
+                    ProducerReferenceTime: [{
+                        id: '3',
+                        wallClockTime: '2026-01-01T00:00:00Z',
+                        presentationTime: 10,
+                        type: 'encoder'
+                    }],
+                    Representation: [{ id: 'r0', bandwidth: 1000 }]
+                }]));
+                streamInfo = dashAdapter.getStreamsInfo()[0];
+            });
+
+            [
+                { title: 'with the id of the mediaInfo', mediaInfo: { id: 'v0' } },
+                { title: 'at the index of the mediaInfo when it has no id', mediaInfo: { id: null, index: 0 } }
+            ].forEach(({ title, mediaInfo }) => {
+                it(`returns the ProducerReferenceTimes of the AdaptationSet ${title}`, () => {
+                    const producerReferenceTimes = dashAdapter.getProducerReferenceTimes(streamInfo, mediaInfo);
+
+                    expect(producerReferenceTimes).toEqual([expect.objectContaining({
+                        id: 3,
+                        wallClockTime: '2026-01-01T00:00:00Z',
+                        presentationTime: 10,
+                        type: 'encoder'
+                    })]);
+                });
+            });
+
+            [
+                { title: 'no AdaptationSet has the id of the mediaInfo', mediaInfo: { id: 'unknown' } },
+                { title: 'no mediaInfo is given', mediaInfo: null }
+            ].forEach(({ title, mediaInfo }) => {
+                it(`returns an empty array when ${title}`, () => {
+                    expect(dashAdapter.getProducerReferenceTimes(streamInfo, mediaInfo)).toEqual([]);
+                });
+            });
         });
     });
 
@@ -297,11 +611,226 @@ describe('DashAdapter', () => {
         });
     });
 
+    describe('manifest getters with loaded periods', () => {
+        const AVAILABILITY_START_TIME = new Date('2026-01-01T00:00:00Z');
+
+        function createLiveManifest() {
+            return {
+                ...createManifest([{ id: 'v0', mimeType: Constants.VIDEO }], { id: 'p0', start: 0 }),
+                type: DashConstants.DYNAMIC,
+                availabilityStartTime: AVAILABILITY_START_TIME,
+                suggestedPresentationDelay: 5,
+                UTCTiming: [{ schemeIdUri: 'urn:mpeg:dash:utc:http-xsdate:2014', value: 'https://time.example.com' }]
+            };
+        }
+
+        it('reads the values of the loaded manifest', () => {
+            const dashAdapter = createLoadedAdapter(createLiveManifest());
+
+            expect(dashAdapter.getUTCTimingSources()).toEqual([expect.objectContaining({
+                schemeIdUri: 'urn:mpeg:dash:utc:http-xsdate:2014',
+                value: 'https://time.example.com'
+            })]);
+            expect(dashAdapter.getSuggestedPresentationDelay()).toBe(5);
+            expect(dashAdapter.getIsDynamic()).toBe(true);
+            expect(dashAdapter.getDuration()).toBe(10);
+            expect(dashAdapter.getAvailabilityStartTime()).toBe(AVAILABILITY_START_TIME.getTime());
+            expect(dashAdapter.getRegularPeriods().map((period) => period.id)).toEqual(['p0']);
+        });
+
+        it('reads the values of an external manifest instead of the loaded one', () => {
+            const dashAdapter = createLoadedAdapter(createTwoPeriodManifest());
+            const externalManifest = createLiveManifest();
+
+            expect(dashAdapter.getIsDynamic(externalManifest)).toBe(true);
+            expect(dashAdapter.getAvailabilityStartTime(externalManifest)).toBe(AVAILABILITY_START_TIME.getTime());
+            expect(dashAdapter.getRegularPeriods(externalManifest).map((period) => period.id)).toEqual(['p0']);
+            expect(dashAdapter.getMpd(externalManifest).manifest).toBe(externalManifest);
+        });
+    });
+
+    describe('methods delegating to the manifest models', () => {
+        const ADAPTATION = { id: 'adaptation' };
+        const ADAPTATIONS = [ADAPTATION];
+        const MANIFEST = { id: 'manifest' };
+        const PRESELECTION = { id: 'preselection' };
+        const RESULT = { result: true };
+
+        [
+            { method: 'getIsTextTrack', args: [ADAPTATION], target: 'getIsText' },
+            { method: 'getContentSteering', args: [MANIFEST], target: 'getContentSteering' },
+            { method: 'getLocation', args: [MANIFEST], target: 'getLocation' },
+            { method: 'getManifestUpdatePeriod', args: [MANIFEST, 3], target: 'getManifestUpdatePeriod' },
+            {
+                method: 'getManifestUpdatePeriod',
+                args: [MANIFEST],
+                target: 'getManifestUpdatePeriod',
+                expectedArgs: [MANIFEST, 0]
+            },
+            { method: 'getPublishTime', args: [MANIFEST], target: 'getPublishTime' },
+            {
+                method: 'getIsDVB',
+                args: [MANIFEST],
+                target: 'hasProfile',
+                expectedArgs: [MANIFEST, 'urn:dvb:dash:profile:dvb-dash:2014']
+            },
+            { method: 'getBaseURLsFromElement', args: [ADAPTATION], target: 'getBaseURLsFromElement' },
+            { method: 'getRepresentationSortFunction', args: [], target: 'getRepresentationSortFunction' },
+            { method: 'getCodec', args: [ADAPTATION, 1, true], target: 'getCodec' },
+            { method: 'getCodecForPreselection', args: [PRESELECTION, ADAPTATIONS], target: 'getCodecForPreselection' },
+            { method: 'getFramerate', args: [ADAPTATION], target: 'getFramerate' },
+            { method: 'getIsTypeOf', args: [ADAPTATION, Constants.VIDEO], target: 'getIsTypeOf' },
+            {
+                method: 'getPreselectionIsTypeOf',
+                args: [PRESELECTION, ADAPTATIONS, Constants.AUDIO],
+                target: 'getPreselectionIsTypeOf'
+            },
+            {
+                method: 'getMainAdaptationSetForPreselection',
+                args: [PRESELECTION, ADAPTATIONS],
+                target: 'getMainAdaptationSetForPreselection'
+            },
+            {
+                method: 'getCommonRepresentationForPreselection',
+                args: [PRESELECTION, ADAPTATIONS],
+                target: 'getCommonRepresentationForPreselection'
+            },
+            { method: 'getEssentialProperties', args: [ADAPTATION], target: 'getEssentialProperties' }
+        ].forEach(({ method, args, target, expectedArgs = args }) => {
+            it(`${method}(${args.length} arguments) returns the result of DashManifestModel.${target}`, () => {
+                const dashAdapter = createUnderTest();
+                const targetSpy = vi.spyOn(DashManifestModel(context).getInstance(), target).mockReturnValue(RESULT);
+
+                const result = dashAdapter[method](...args);
+
+                expect(result).toBe(RESULT);
+                expect(targetSpy).toHaveBeenCalledWith(...expectedArgs);
+            });
+        });
+
+        it('getIsPatch returns the result of PatchManifestModel.getIsPatch', () => {
+            const dashAdapter = createUnderTest();
+            const getIsPatchSpy = vi.spyOn(PatchManifestModel(context).getInstance(), 'getIsPatch')
+                .mockReturnValue(true);
+
+            const result = dashAdapter.getIsPatch(MANIFEST);
+
+            expect(result).toBe(true);
+            expect(getIsPatchSpy).toHaveBeenCalledWith(MANIFEST);
+        });
+
+        it('getEssentialProperties returns an empty array when the DashManifestModel throws', () => {
+            const dashAdapter = createUnderTest();
+            vi.spyOn(DashManifestModel(context).getInstance(), 'getEssentialProperties').mockImplementation(() => {
+                throw new Error('invalid element');
+            });
+
+            expect(dashAdapter.getEssentialProperties(ADAPTATION)).toEqual([]);
+        });
+    });
+
+    describe('getEssentialProperties', () => {
+        it('returns the EssentialProperty descriptors of the element', () => {
+            const dashAdapter = createUnderTest();
+
+            const essentialProperties = dashAdapter.getEssentialProperties({
+                EssentialProperty: [{ schemeIdUri: 'urn:scheme', value: 'v' }]
+            });
+
+            expect(essentialProperties).toEqual([expect.objectContaining({ schemeIdUri: 'urn:scheme', value: 'v' })]);
+        });
+    });
+
+    describe('getSupplementalCodecs', () => {
+        [
+            { title: 'an empty array when the Representation has none', supplementalCodecs: undefined, expected: [] },
+            {
+                title: 'one MIME type per supplemental codec',
+                supplementalCodecs: 'dvh1.08.07 ec-3',
+                expected: ['video/mp4;codecs="dvh1.08.07"', 'video/mp4;codecs="ec-3"']
+            }
+        ].forEach(({ title, supplementalCodecs, expected }) => {
+            it(`returns ${title}`, () => {
+                const dashAdapter = createUnderTest();
+                const representation = { mimeType: 'video/mp4' };
+                if (supplementalCodecs) {
+                    representation[DashConstants.SUPPLEMENTAL_CODECS] = supplementalCodecs;
+                }
+
+                expect(dashAdapter.getSupplementalCodecs(representation)).toEqual(expected);
+            });
+        });
+    });
+
+    describe('getRealPeriodByIndex', () => {
+        it('returns the Period of the loaded manifest at the index', () => {
+            const manifest = createTwoPeriodManifest();
+            const dashAdapter = createLoadedAdapter(manifest);
+
+            expect(dashAdapter.getRealPeriodByIndex(1)).toBe(manifest.Period[1]);
+        });
+    });
+
+    describe('getPeriodById', () => {
+        [
+            { title: 'the period with the id', loaded: true, id: 'p1', expectedId: 'p1' },
+            { title: 'null when no period has the id', loaded: true, id: 'unknown', expectedId: null },
+            { title: 'null when no id is given', loaded: true, id: undefined, expectedId: null },
+            { title: 'null when no periods are loaded', loaded: false, id: 'p1', expectedId: null }
+        ].forEach(({ title, loaded, id, expectedId }) => {
+            it(`returns ${title}`, () => {
+                const dashAdapter = loaded ? createLoadedAdapter(createTwoPeriodManifest()) : createUnderTest();
+
+                const period = dashAdapter.getPeriodById(id);
+
+                expect(period ? period.id : null).toBe(expectedId);
+            });
+        });
+    });
+
+    describe('destroy', () => {
+        it('keeps flagging embedded captions after the CEA-608 parser was released', () => {
+            const dashAdapter = createUnderTest();
+
+            dashAdapter.destroy();
+            const mediaInfos = dashAdapter.getAllMediaInfoForType({ ...STREAM_INFO }, Constants.VIDEO,
+                createVideoWithEmbeddedSubtitlesManifest());
+
+            // Current behaviour, not the intended one: destroy() sets the parser to null, but the check
+            // typeof cea608parser !== 'undefined' still treats null as an available parser
+            expect(mediaInfos[0].embeddedCaptions).toBe(true);
+        });
+    });
+
     describe('getVoRepresentations', () => {
         it('returns an empty array when no mediaInfo is given', () => {
             const dashAdapter = createUnderTest();
 
             expect(dashAdapter.getVoRepresentations()).toEqual([]);
+        });
+
+        it('returns the Representations of the AdaptationSet of the mediaInfo', () => {
+            const dashAdapter = createLoadedAdapter(createTwoPeriodManifest());
+            const streamInfo = dashAdapter.getStreamsInfo()[0];
+            const mediaInfo = dashAdapter.getMediaInfoForType(streamInfo, Constants.VIDEO);
+
+            const voRepresentations = dashAdapter.getVoRepresentations(mediaInfo);
+
+            expect(voRepresentations.map((voRepresentation) => voRepresentation.id)).toEqual(['r0', 'r1']);
+            expect(voRepresentations[0].mediaInfo).toBe(mediaInfo);
+        });
+
+        [
+            { title: 'the streamInfo of the mediaInfo has no id', streamInfo: { index: 0 } },
+            { title: 'the mediaInfo has no streamInfo', streamInfo: undefined }
+        ].forEach(({ title, streamInfo }) => {
+            it(`returns an empty array when ${title}`, () => {
+                const dashAdapter = createLoadedAdapter(createTwoPeriodManifest());
+                const mediaInfo = dashAdapter.getMediaInfoForType(dashAdapter.getStreamsInfo()[0], Constants.VIDEO);
+                mediaInfo.streamInfo = streamInfo;
+
+                expect(dashAdapter.getVoRepresentations(mediaInfo)).toEqual([]);
+            });
         });
     });
 
@@ -339,6 +868,46 @@ describe('DashAdapter', () => {
             const adaptation = dashAdapter.getMainAdaptationForType(Constants.VIDEO);
 
             expect(adaptation.id).toBe(0);
+        });
+
+        it('returns null when no AdaptationSet of the type exists', () => {
+            const dashAdapter = createLoadedAdapter(createAudioManifest());
+
+            expect(dashAdapter.getMainAdaptationForType(Constants.VIDEO, { index: 0 })).toBeNull();
+        });
+
+        it('returns the first AdaptationSet when none has the main role', () => {
+            const dashAdapter = createLoadedAdapter(createManifest([
+                {
+                    id: 1,
+                    mimeType: Constants.VIDEO,
+                    Role: [{ schemeIdUri: Constants.DASH_ROLE_SCHEME_ID, value: 'alternate' }]
+                },
+                {
+                    id: 2,
+                    mimeType: Constants.VIDEO,
+                    Role: [{ schemeIdUri: Constants.DASH_ROLE_SCHEME_ID, value: 'dub' }]
+                }
+            ]));
+
+            const adaptation = dashAdapter.getMainAdaptationForType(Constants.VIDEO, { index: 0 });
+
+            expect(adaptation.id).toBe(1);
+        });
+
+        it('ignores a main role of another scheme', () => {
+            const dashAdapter = createLoadedAdapter(createManifest([
+                { id: 1, mimeType: Constants.VIDEO },
+                {
+                    id: 2,
+                    mimeType: Constants.VIDEO,
+                    Role: [{ schemeIdUri: 'urn:other:role', value: DashConstants.MAIN }]
+                }
+            ]));
+
+            const adaptation = dashAdapter.getMainAdaptationForType(Constants.VIDEO, { index: 0 });
+
+            expect(adaptation.id).toBe(1);
         });
     });
 
@@ -384,6 +953,56 @@ describe('DashAdapter', () => {
             }));
             expect(serviceDescriptions[0].playbackRate).toEqual(expect.objectContaining({ max: 1.5, min: 0.5 }));
         });
+
+        it('returns the streamInfos of the loaded periods when no external manifest is given', () => {
+            const dashAdapter = createLoadedAdapter(createTwoPeriodManifest());
+
+            const streamInfos = dashAdapter.getStreamsInfo();
+
+            expect(streamInfos.map((streamInfo) => streamInfo.id)).toEqual(['p0', 'p1']);
+        });
+
+        it('limits the number of streamInfos to maxStreamsInfo', () => {
+            const dashAdapter = createLoadedAdapter(createTwoPeriodManifest());
+
+            const streamInfos = dashAdapter.getStreamsInfo(undefined, 1);
+
+            expect(streamInfos.map((streamInfo) => streamInfo.id)).toEqual(['p0']);
+        });
+
+        it('marks only the streamInfo that ends with the presentation as last', () => {
+            const dashAdapter = createLoadedAdapter(createTwoPeriodManifest());
+
+            const streamInfos = dashAdapter.getStreamsInfo();
+
+            expect(streamInfos.map((streamInfo) => streamInfo.isLast)).toEqual([false, true]);
+        });
+
+        it('converts the period and the MPD into the streamInfo', () => {
+            const loadedTime = new Date('2026-01-01T00:00:00Z');
+            const manifest = {
+                ...createTwoPeriodManifest(),
+                loadedTime,
+                minBufferTime: 2,
+                maxSegmentDuration: 4,
+                timeShiftBufferDepth: 30,
+                protocol: 'https'
+            };
+            const dashAdapter = createUnderTest();
+
+            const streamInfo = dashAdapter.getStreamsInfo(manifest)[1];
+
+            expect(streamInfo).toEqual(expect.objectContaining({ id: 'p1', index: 1, start: 5, duration: 5 }));
+            expect(streamInfo.manifestInfo).toEqual(expect.objectContaining({
+                loadedTime,
+                minBufferTime: 2,
+                maxFragmentDuration: 4,
+                dvrWindowSize: 30,
+                duration: 10,
+                isDynamic: false,
+                protocol: 'https'
+            }));
+        });
     });
 
     describe('getBandwidthForRepresentation', () => {
@@ -393,6 +1012,32 @@ describe('DashAdapter', () => {
 
             expect(dashAdapter.getBandwidthForRepresentation()).toBeNull();
         });
+
+        [
+            { title: 'the bandwidth of a Representation in period 1', id: 'r1', periodIdx: 0, expected: 2000 },
+            { title: 'the bandwidth of a Representation in period 2', id: 'r2', periodIdx: 1, expected: 64000 },
+            { title: 'null when the period has no Representation with the id', id: 'r2', periodIdx: 0, expected: null }
+        ].forEach(({ title, id, periodIdx, expected }) => {
+            it(`returns ${title}`, () => {
+                const dashAdapter = createLoadedAdapter(createTwoPeriodManifest());
+
+                expect(dashAdapter.getBandwidthForRepresentation(id, periodIdx)).toBe(expected);
+            });
+        });
+
+        it('returns null when no periods are loaded', () => {
+            const dashAdapter = createUnderTest();
+
+            expect(dashAdapter.getBandwidthForRepresentation('r1', 0)).toBeNull();
+        });
+
+        it('throws when an AdaptationSet of the period has no Representation', () => {
+            const dashAdapter = createLoadedAdapter(createAudioManifest());
+
+            // Current behaviour, not the intended one: findRepresentation() reads Representation.length of every
+            // AdaptationSet without checking that the AdaptationSet has Representations
+            expect(() => dashAdapter.getBandwidthForRepresentation('r1', 0)).toThrow(TypeError);
+        });
     });
 
     describe('getIndexForRepresentation', () => {
@@ -401,6 +1046,24 @@ describe('DashAdapter', () => {
             dashAdapter.updatePeriods(createAudioManifest());
 
             expect(dashAdapter.getIndexForRepresentation()).toBe(-1);
+        });
+
+        [
+            { title: 'the index of the Representation in its AdaptationSet', id: 'r1', periodIdx: 0, expected: 1 },
+            { title: 'the index of the first Representation', id: 'r0', periodIdx: 0, expected: 0 },
+            { title: '-1 when the period has no Representation with the id', id: 'r2', periodIdx: 0, expected: -1 }
+        ].forEach(({ title, id, periodIdx, expected }) => {
+            it(`returns ${title}`, () => {
+                const dashAdapter = createLoadedAdapter(createTwoPeriodManifest());
+
+                expect(dashAdapter.getIndexForRepresentation(id, periodIdx)).toBe(expected);
+            });
+        });
+
+        it('returns -1 when no periods are loaded', () => {
+            const dashAdapter = createUnderTest();
+
+            expect(dashAdapter.getIndexForRepresentation('r1', 0)).toBe(-1);
         });
     });
 
@@ -753,6 +1416,207 @@ describe('DashAdapter', () => {
                 expect(mediaInfos[1].accessibility).toHaveLength(0);
             });
         });
+
+        it('returns no mediaInfo when the streamInfo does not belong to a period of the manifest', () => {
+            const dashAdapter = createUnderTest();
+
+            const mediaInfos = dashAdapter.getAllMediaInfoForType({ id: 'unknown', index: 0 }, Constants.AUDIO,
+                createAudioManifest());
+
+            expect(mediaInfos).toEqual([]);
+        });
+
+        it('returns an empty array for type text when no streamInfo is given', () => {
+            const dashAdapter = createLoadedAdapter(createVideoWithEmbeddedSubtitlesManifest());
+
+            expect(dashAdapter.getAllMediaInfoForType(null, Constants.TEXT)).toEqual([]);
+        });
+
+        describe('embedded CEA-608 captions', () => {
+            const CEA_608_SCHEME = 'urn:scte:dash:cc:cea-608:2015';
+
+            function getEmbeddedTextTracks(accessibility) {
+                const dashAdapter = createUnderTest();
+                const manifest = createManifest([
+                    { id: 'v0', mimeType: Constants.VIDEO, Accessibility: accessibility }
+                ]);
+                return dashAdapter.getAllMediaInfoForType({ ...STREAM_INFO }, Constants.TEXT, manifest);
+            }
+
+            [
+                {
+                    title: 'channels with languages',
+                    accessibility: [{ schemeIdUri: CEA_608_SCHEME, value: 'CC1=eng;CC3=swe' }],
+                    expected: [{ id: 'CC1', index: 101, lang: 'en' }, { id: 'CC3', index: 103, lang: 'sv' }]
+                },
+                {
+                    title: 'languages only, numbering the channels',
+                    accessibility: [{ schemeIdUri: CEA_608_SCHEME, value: 'eng;deu' }],
+                    expected: [{ id: 'CC1', index: 101, lang: 'en' }, { id: 'CC2', index: 102, lang: 'de' }]
+                },
+                {
+                    title: 'no value, as CC1 in English',
+                    accessibility: [{ schemeIdUri: CEA_608_SCHEME }],
+                    expected: [{ id: 'CC1', index: 101, lang: 'en' }]
+                },
+                {
+                    title: 'no value followed by a second descriptor, using only the first one',
+                    accessibility: [{ schemeIdUri: CEA_608_SCHEME }, { schemeIdUri: CEA_608_SCHEME, value: 'CC2=deu' }],
+                    expected: [{ id: 'CC1', index: 101, lang: 'en' }]
+                },
+                {
+                    title: 'another accessibility scheme, creating no track',
+                    accessibility: [{ schemeIdUri: 'urn:tva:metadata:cs:AudioPurposeCS:2007', value: '1' }],
+                    expected: []
+                }
+            ].forEach(({ title, accessibility, expected }) => {
+                it(`creates the text tracks for a descriptor with ${title}`, () => {
+                    const mediaInfos = getEmbeddedTextTracks(accessibility);
+
+                    expect(mediaInfos.map(({ id, index, lang }) => ({ id, index, lang }))).toEqual(expected);
+                });
+            });
+
+            it('marks the embedded tracks as caption text tracks', () => {
+                const mediaInfos = getEmbeddedTextTracks([{ schemeIdUri: CEA_608_SCHEME, value: 'CC1=eng' }]);
+
+                expect(mediaInfos).toEqual([expect.objectContaining({
+                    type: Constants.TEXT,
+                    codec: 'cea-608-in-SEI',
+                    isEmbedded: true,
+                    isFragmented: false,
+                    roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'caption' }]
+                })]);
+            });
+        });
+
+        it('returns the thumbnail AdaptationSets as image mediaInfos', () => {
+            const dashAdapter = createUnderTest();
+            const manifest = createManifest([{
+                id: 'i0',
+                mimeType: 'image/jpeg',
+                contentType: Constants.IMAGE,
+                Representation: [{
+                    id: 'thumbnails',
+                    bandwidth: 1000,
+                    EssentialProperty: [{ schemeIdUri: 'http://dashif.org/thumbnail_tile', value: '10x1' }]
+                }]
+            }]);
+
+            const mediaInfos = dashAdapter.getAllMediaInfoForType({ ...STREAM_INFO }, Constants.IMAGE, manifest);
+
+            expect(mediaInfos).toEqual([expect.objectContaining({ id: 'i0', type: Constants.IMAGE })]);
+        });
+
+        it('returns the type enhancement for an AdaptationSet with an enhancement codec', () => {
+            const dashAdapter = createUnderTest();
+            const manifest = createManifest([{
+                id: 'e0',
+                mimeType: 'video/mp4',
+                Representation: [{ id: 'r0', bandwidth: 1000, codecs: 'lvc1.1' }]
+            }]);
+
+            const mediaInfos = dashAdapter.getAllMediaInfoForType({ ...STREAM_INFO }, Constants.VIDEO, manifest);
+
+            expect(mediaInfos).toEqual([expect.objectContaining({ id: 'e0', type: Constants.ENHANCEMENT })]);
+        });
+
+        describe('preselections', () => {
+            function createPreselectionManifest() {
+                return createManifest([
+                    { id: '0', mimeType: Constants.VIDEO },
+                    {
+                        id: '1',
+                        mimeType: Constants.AUDIO,
+                        Representation: [{ id: 101, mimeType: Constants.AUDIO, codecs: 'codec1', bandwidth: 128000 }]
+                    }
+                ], { Preselection: [{ id: '10', tag: 't10', preselectionComponents: '1' }] });
+            }
+
+            it('adds the preselections of the type to the mediaInfos', () => {
+                const dashAdapter = createUnderTest();
+
+                const mediaInfos = dashAdapter.getAllMediaInfoForType({ ...STREAM_INFO }, Constants.AUDIO,
+                    createPreselectionManifest());
+
+                expect(mediaInfos.map(({ id, isPreselection }) => ({ id, isPreselection }))).toEqual([
+                    { id: '1', isPreselection: false },
+                    { id: '10', isPreselection: true }
+                ]);
+                expect(mediaInfos[1].tag).toBe('t10');
+            });
+
+            it('does not add preselections of another type', () => {
+                const dashAdapter = createUnderTest();
+
+                const mediaInfos = dashAdapter.getAllMediaInfoForType({ ...STREAM_INFO }, Constants.VIDEO,
+                    createPreselectionManifest());
+
+                expect(mediaInfos.map(({ id }) => id)).toEqual(['0']);
+            });
+
+            it('does not add preselections when includePreselectionsInMediainfoArray is disabled', () => {
+                Settings(context).getInstance().update({ streaming: { includePreselectionsInMediainfoArray: false } });
+                const dashAdapter = createUnderTest();
+
+                const mediaInfos = dashAdapter.getAllMediaInfoForType({ ...STREAM_INFO }, Constants.AUDIO,
+                    createPreselectionManifest());
+
+                expect(mediaInfos.map(({ id }) => id)).toEqual(['1']);
+            });
+        });
+
+        describe('content protection', () => {
+            const WIDEVINE_SCHEME = 'urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed';
+            const PLAYREADY_SCHEME = 'urn:uuid:9a04f079-9840-4286-ab92-e65be0885f95';
+
+            function getProtectedMediaInfo(adaptationContentProtection) {
+                const dashAdapter = createUnderTest();
+                const manifest = createManifest([{
+                    id: 'v0',
+                    mimeType: Constants.VIDEO,
+                    ContentProtection: adaptationContentProtection,
+                    Representation: [{ id: 'r0', bandwidth: 1000 }]
+                }], {
+                    ContentProtection: [
+                        { schemeIdUri: WIDEVINE_SCHEME, refId: 'widevine', value: 'Widevine', pssh: 'AAAA' }
+                    ]
+                });
+                return dashAdapter.getAllMediaInfoForType({ ...STREAM_INFO }, Constants.VIDEO, manifest)[0];
+            }
+
+            it('resolves references, applies the default KID and collects the normalized key ids', () => {
+                const mediaInfo = getProtectedMediaInfo([
+                    {
+                        schemeIdUri: 'urn:mpeg:dash:mp4protection:2011',
+                        value: 'cenc',
+                        'cenc:default_KID': '10000000-1000-1000-1000-1000000000AB'
+                    },
+                    { ref: 'widevine' },
+                    { schemeIdUri: PLAYREADY_SCHEME, ref: 'unknown' }
+                ]);
+
+                const contentProtection = mediaInfo.contentProtection;
+                expect(contentProtection).toHaveLength(3);
+                expect(contentProtection[1]).toEqual(expect.objectContaining({
+                    schemeIdUri: WIDEVINE_SCHEME,
+                    value: 'Widevine',
+                    pssh: 'AAAA'
+                }));
+                expect(contentProtection[2]).toEqual(
+                    expect.objectContaining({ schemeIdUri: PLAYREADY_SCHEME, pssh: null }));
+                expect(contentProtection.map((cp) => cp.keyId)).toEqual(new Array(3).fill(
+                    '10000000-1000-1000-1000-1000000000AB'));
+                expect([...mediaInfo.normalizedKeyIds]).toEqual(['100000001000100010001000000000ab']);
+            });
+
+            it('leaves the key ids empty when no ContentProtection has a default KID', () => {
+                const mediaInfo = getProtectedMediaInfo([{ schemeIdUri: PLAYREADY_SCHEME, value: 'MSPR 2.0' }]);
+
+                expect(mediaInfo.contentProtection.map((cp) => cp.keyId)).toEqual([null]);
+                expect(mediaInfo.normalizedKeyIds.size).toBe(0);
+            });
+        });
     });
 
     describe('getFragmentDurationForLiveDelayCalculation', () => {
@@ -892,6 +1756,56 @@ describe('DashAdapter', () => {
 
             expect(dashAdapter.getFragmentDurationForLiveDelayCalculation(createStreamInfo())).toBeNaN();
         });
+
+        it('returns NaN when no streamInfo is given', () => {
+            const dashAdapter = createLoadedAdapter(createManifest(structuredClone([ssrVideoAdaptation])));
+
+            expect(dashAdapter.getFragmentDurationForLiveDelayCalculation(null)).toBeNaN();
+        });
+
+        it('ignores AdaptationSets that are not audio, video or text', () => {
+            const thumbnailAdaptation = {
+                id: 3,
+                mimeType: 'image/jpeg',
+                contentType: Constants.IMAGE,
+                [DashConstants.REPRESENTATION]: [{
+                    id: 'i0',
+                    bandwidth: 1000,
+                    EssentialProperty: [{ schemeIdUri: 'http://dashif.org/thumbnail_tile', value: '10x1' }],
+                    SegmentTemplate: { duration: 8000, timescale: 1000, media: '$Number$.jpg' }
+                }]
+            };
+            const dashAdapter = createLoadedAdapter(createManifest(
+                structuredClone([ssrVideoAdaptation, ssrAudioAdaptation, thumbnailAdaptation])));
+
+            expect(dashAdapter.getFragmentDurationForLiveDelayCalculation(createStreamInfo(8))).toBe(0.5);
+        });
+
+        it('ignores Representations without a segment duration', () => {
+            const videoWithoutSegmentDuration = {
+                id: 4,
+                mimeType: Constants.VIDEO,
+                [DashConstants.REPRESENTATION]: [{ id: 'v1', bandwidth: 2000000 }]
+            };
+            const dashAdapter = createLoadedAdapter(createManifest(
+                structuredClone([ssrVideoAdaptation, ssrAudioAdaptation, videoWithoutSegmentDuration])));
+
+            expect(dashAdapter.getFragmentDurationForLiveDelayCalculation(createStreamInfo(8))).toBe(0.5);
+        });
+
+        it('falls back to manifestInfo.maxFragmentDuration and warns when the AdaptationSets cannot be read', () => {
+            const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn() };
+            vi.spyOn(Debug(context).getInstance(), 'getLogger').mockReturnValue(logger);
+            const dashAdapter = createLoadedAdapter(createManifest(structuredClone([ssrVideoAdaptation])));
+            vi.spyOn(DashManifestModel(context).getInstance(), 'getAdaptationsForPeriod').mockImplementation(() => {
+                throw new Error('broken period');
+            });
+
+            const duration = dashAdapter.getFragmentDurationForLiveDelayCalculation(createStreamInfo(6));
+
+            expect(duration).toBe(6);
+            expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('broken period'));
+        });
     });
 
     describe('getPatchLocation', () => {
@@ -944,7 +1858,10 @@ describe('DashAdapter', () => {
                 })
             },
             { title: 'it is not present', manifest: () => ({ [DashConstants.PUBLISH_TIME]: NOW.toISOString() }) },
-            { title: 'the manifest has no publish time', manifest: () => ({ PatchLocation: [{ ...patchLocationWithTtl }] }) }
+            {
+                title: 'the manifest has no publish time',
+                manifest: () => ({ PatchLocation: [{ ...patchLocationWithTtl }] })
+            }
         ].forEach(({ title, manifest }) => {
             it(`returns no patch location when ${title}`, () => {
                 const dashAdapter = createUnderTest();
@@ -1220,6 +2137,52 @@ describe('DashAdapter', () => {
             expect(originalPeriods[1].id).toBe('baz');
             expect(manifest.Period).toEqual(originalPeriods);
         });
+
+        it('removes an element that is not stored as an array', () => {
+            const manifest = { Location: 'https://cdn.example.com/manifest.mpd', Period: [{ id: 'foo' }] };
+
+            applyPatch(manifest, [{ action: 'remove', selector: '/MPD/Location' }]);
+
+            expect(manifest).not.toHaveProperty('Location');
+            expect(manifest.Period).toEqual([{ id: 'foo' }]);
+        });
+
+        it('replaces the text of an element', () => {
+            const location = { __text: 'https://cdn-a.example.com/manifest.mpd' };
+            const manifest = { Location: [location] };
+
+            applyPatch(manifest, [{
+                action: 'replace',
+                selector: '/MPD/Location[1]/text()',
+                text: 'https://cdn-b.example.com/manifest.mpd'
+            }]);
+
+            expect(location.__text).toBe('https://cdn-b.example.com/manifest.mpd');
+        });
+
+        it('adds an element of another type after the existing children', () => {
+            const period = { id: 'foo', AdaptationSet: [{ id: 'a' }] };
+            const manifest = { Period: [period] };
+            const addedSet = { id: 'b', tagName: 'AdaptationSet' };
+
+            applyPatch(manifest, [{ action: 'add', selector: '/MPD/Period[1]', children: [addedSet] }]);
+
+            expect(period.AdaptationSet.map((adaptationSet) => adaptationSet.id)).toEqual(['a', 'b']);
+        });
+
+        it('throws when replacing an element that is not stored as an array', () => {
+            const adaptationSet = { id: 'a', SegmentTemplate: { media: 'old_$Number$.m4s' } };
+            const manifest = { Period: [{ id: 'foo', AdaptationSet: [adaptationSet] }] };
+
+            // Current behaviour, not the intended one: single child elements (for example SegmentTemplate) are
+            // objects in the parsed manifest, and (target[name] || []).indexOf(leaf) fails on them
+            expect(() => applyPatch(manifest, [{
+                action: 'replace',
+                selector: '/MPD/Period[1]/AdaptationSet[1]/SegmentTemplate',
+                children: [{ media: 'new_$Number$.m4s', tagName: 'SegmentTemplate' }]
+            }])).toThrow(TypeError);
+            expect(adaptationSet.SegmentTemplate).toEqual({ media: 'old_$Number$.m4s' });
+        });
     });
 
     describe('areMediaInfosEqual', () => {
@@ -1359,6 +2322,21 @@ describe('DashAdapter', () => {
 
                 expect(mediaInfo.adaptationSetSwitchingCompatibleIds).toEqual(expected);
             });
+        });
+
+        it('does not flag embedded captions when no CEA-608 parser was configured', () => {
+            const dashAdapter = createUnderTest({ constants: Constants, errHandler: { error: vi.fn() } });
+
+            const mediaInfos = dashAdapter.getAllMediaInfoForType({ ...STREAM_INFO }, Constants.VIDEO,
+                createVideoWithEmbeddedSubtitlesManifest());
+
+            expect(mediaInfos[0].embeddedCaptions).toBeUndefined();
+        });
+
+        it('returns null when no adaptation is given', () => {
+            const dashAdapter = createUnderTest();
+
+            expect(dashAdapter.convertAdaptationToMediaInfo(null)).toBeNull();
         });
     });
 });
