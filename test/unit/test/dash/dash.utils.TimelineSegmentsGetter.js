@@ -184,6 +184,38 @@ describe('TimelineSegmentsGetter', () => {
             expect(seg.duration).to.equal(1);
         });
 
+        [
+            {
+                name: 'jump to n=104 after startNumber=100, through repeats and later S elements',
+                startNumber: 100,
+                S: [{ t: 0, d: 90000, r: 1 }, { d: 90000, n: 104, r: 1 }, { d: 90000 }],
+                expected: [[0, 100], [1, 101], [2, 104], [3, 105], [4, 106]]
+            },
+            {
+                name: 'n=50 on the first S overrides startNumber=1',
+                startNumber: 1,
+                S: [{ t: 0, d: 90000, n: 50, r: 1 }, { d: 90000 }],
+                expected: [[0, 50], [1, 51], [2, 52]]
+            }
+        ].forEach(({ name, startNumber, S, expected }) => {
+            it(`uses S@n as $Number$ and keeps counting: ${name}`, () => {
+                const representation = createRepresentationMock();
+                representation.startNumber = startNumber;
+                representation.SegmentTemplate = {
+                    timescale: 90000,
+                    media: '$Number$.m4s',
+                    SegmentTimeline: { S }
+                };
+
+                const actual = expected.map((_, i) => {
+                    const seg = timelineSegmentsGetter.getSegmentByTime(representation, i + 0.5);
+                    return [seg.index, seg.replacementNumber, seg.media];
+                });
+
+                expect(actual).to.deep.equal(expected.map(([index, number]) => [index, number, `${number}.m4s`]));
+            });
+        });
+
         it('should return null if segment is out of range', () => {
             const representation = createRepresentationMock();
 
