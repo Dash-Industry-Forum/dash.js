@@ -11,6 +11,8 @@ class ManifestUpdaterMock {
 
     refreshManifest() {}
 
+    requestRefresh() {}
+
     getIsUpdating() {}
 }
 

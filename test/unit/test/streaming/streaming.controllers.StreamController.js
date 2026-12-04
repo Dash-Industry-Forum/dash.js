@@ -148,6 +148,11 @@ describe('StreamController', function () {
         });
 
         describe('event management', () => {
+            // initialize() creates a new ManifestUpdater. Reset it so that it does not react to events of later tests.
+            afterEach(function () {
+                streamController.reset();
+            });
+
             it('should trigger MANIFEST_UPDATED event when loadWithManifest is called', function () {
                 let spy = chai.spy();
                 eventBus.on(Events.MANIFEST_UPDATED, spy);
@@ -553,29 +558,17 @@ describe('StreamController', function () {
             streamController.setConfig({
                 manifestUpdater: manifestUpdaterMock
             });
-            sinon.spy(manifestUpdaterMock, 'refreshManifest');
-            sinon.stub(manifestUpdaterMock, 'getIsUpdating');
+            sinon.spy(manifestUpdaterMock, 'requestRefresh');
         });
-
 
         afterEach(function () {
-            manifestUpdaterMock.refreshManifest.restore();
-            manifestUpdaterMock.getIsUpdating.restore();
+            manifestUpdaterMock.requestRefresh.restore();
         });
 
-
-        it('calls refreshManifest on ManifestUpdater', function () {
+        it('requests a refresh from the ManifestUpdater, which postpones it while an update is in progress', function () {
             streamController.refreshManifest();
 
-            expect(manifestUpdaterMock.refreshManifest.calledOnce).to.be.true;
+            expect(manifestUpdaterMock.requestRefresh.calledOnce).to.be.true;
         });
-
-        it('does not call refreshManifest on ManifrstUpdater if it is already updating', function () {
-            manifestUpdaterMock.getIsUpdating.returns(true)
-
-            streamController.refreshManifest();
-
-            expect(manifestUpdaterMock.refreshManifest.notCalled).to.be.true;
-        })
     });
 });

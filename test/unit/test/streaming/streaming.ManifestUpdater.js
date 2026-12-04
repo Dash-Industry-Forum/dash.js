@@ -285,7 +285,7 @@ describe('ManifestUpdater', function () {
         let refreshManifestUpdater, updatePeriodStub, loadStub;
 
         // The initial pause state is derived from the settings, so they have to be applied before calling this function
-        function createManifestUpdater() {
+        function createManifestUpdater(streamController) {
             refreshManifestUpdater = ManifestUpdater(refreshContext).create();
             refreshManifestUpdater.setConfig({
                 adapter: adapterMock,
@@ -293,7 +293,8 @@ describe('ManifestUpdater', function () {
                 manifestLoader: refreshManifestLoaderMock,
                 errHandler: errHandlerMock,
                 contentSteeringController: contentSteeringControllerMock,
-                settings: refreshSettings
+                settings: refreshSettings,
+                streamController
             });
             refreshManifestUpdater.initialize();
         }
@@ -359,7 +360,7 @@ describe('ManifestUpdater', function () {
             expect(loadStub.calledTwice).to.be.true;
         });
 
-        it('should postpone the refresh until the streams of the initial manifest are composed', function () {
+        it('should arm the refresh timer only after the streams of the initial manifest are composed', function () {
             createManifestUpdater();
             const manifest = createDynamicManifest();
             manifestModelMock.setValue(manifest);
@@ -367,13 +368,16 @@ describe('ManifestUpdater', function () {
 
             clock.tick(minimumUpdatePeriod * 1000);
             expect(loadStub.called).to.be.false;
+            expect(clock.countTimers()).to.equal(0);
 
             refreshEventBus.trigger(Events.STREAMS_COMPOSED);
-            clock.tick(refreshSettings.get().streaming.manifestUpdateRetryInterval);
+            clock.tick(minimumUpdatePeriod * 1000 - 1);
+            expect(loadStub.called).to.be.false;
+            clock.tick(1);
             expect(loadStub.calledOnce).to.be.true;
         });
 
-        it('should postpone the refresh until the streams of a manifest set via setManifest() are composed', function () {
+        it('should arm the refresh timer only after the streams of a manifest set via setManifest() are composed', function () {
             createManifestUpdater();
             const manifest = createDynamicManifest();
             manifestModelMock.setValue(manifest);
@@ -381,10 +385,120 @@ describe('ManifestUpdater', function () {
 
             clock.tick(minimumUpdatePeriod * 1000);
             expect(loadStub.called).to.be.false;
+            expect(clock.countTimers()).to.equal(0);
 
             refreshEventBus.trigger(Events.STREAMS_COMPOSED);
-            clock.tick(refreshSettings.get().streaming.manifestUpdateRetryInterval);
+            clock.tick(minimumUpdatePeriod * 1000 - 1);
+            expect(loadStub.called).to.be.false;
+            clock.tick(1);
             expect(loadStub.calledOnce).to.be.true;
+        });
+
+        it('should not keep a timer running while the initial composition is pending, e.g. because the AST is in the future', function () {
+            createManifestUpdater();
+            const manifest = createDynamicManifest();
+            manifestModelMock.setValue(manifest);
+            refreshEventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { manifest });
+
+            clock.tick(100 * minimumUpdatePeriod * 1000);
+
+            expect(clock.countTimers()).to.equal(0);
+            expect(loadStub.called).to.be.false;
+        });
+
+        it('should not push back a scheduled refresh when playback starts', function () {
+            createManifestUpdater();
+            loadDynamicManifest();
+
+            clock.tick(minimumUpdatePeriod * 1000 - 100);
+            refreshEventBus.trigger(MediaPlayerEvents.PLAYBACK_STARTED);
+            clock.tick(100);
+
+            expect(loadStub.calledOnce).to.be.true;
+        });
+
+        it('should apply a change of scheduleWhilePaused to a scheduled refresh', function () {
+            createManifestUpdater();
+            loadDynamicManifest();
+
+            disableScheduleWhilePaused();
+            clock.tick(minimumUpdatePeriod * 1000);
+
+            expect(loadStub.called).to.be.false;
+        });
+
+        it('should refresh before the initial autoplay attempt if scheduleWhilePaused is disabled', function () {
+            disableScheduleWhilePaused();
+            createManifestUpdater({ getInitialPlayback: () => true, getAutoPlay: () => true });
+            loadDynamicManifest();
+
+            clock.tick(minimumUpdatePeriod * 1000);
+
+            expect(loadStub.calledOnce).to.be.true;
+        });
+
+        it('should not refresh after the initial autoplay attempt while paused if scheduleWhilePaused is disabled', function () {
+            disableScheduleWhilePaused();
+            createManifestUpdater({ getInitialPlayback: () => false, getAutoPlay: () => true });
+            loadDynamicManifest();
+
+            clock.tick(minimumUpdatePeriod * 1000);
+
+            expect(loadStub.called).to.be.false;
+        });
+
+        it('should postpone a requested refresh until the streams of the initial manifest are composed', function () {
+            disableScheduleWhilePaused();
+            createManifestUpdater();
+            const manifest = createDynamicManifest();
+            manifestModelMock.setValue(manifest);
+            refreshEventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { manifest });
+
+            refreshManifestUpdater.requestRefresh();
+            expect(loadStub.called).to.be.false;
+
+            refreshEventBus.trigger(Events.STREAMS_COMPOSED);
+            expect(loadStub.calledOnceWith('http://example.com/live.mpd')).to.be.true;
+        });
+
+        it('should refresh immediately on request if no update is in progress', function () {
+            disableScheduleWhilePaused();
+            createManifestUpdater();
+            loadDynamicManifest();
+
+            refreshManifestUpdater.requestRefresh();
+
+            expect(loadStub.calledOnce).to.be.true;
+        });
+
+        it('should not repeat a postponed refresh after the next composition', function () {
+            disableScheduleWhilePaused();
+            createManifestUpdater();
+            const manifest = createDynamicManifest();
+            manifestModelMock.setValue(manifest);
+            refreshEventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { manifest });
+
+            refreshManifestUpdater.requestRefresh();
+            refreshManifestUpdater.requestRefresh();
+            refreshEventBus.trigger(Events.STREAMS_COMPOSED);
+            loadDynamicManifest();
+
+            expect(loadStub.calledOnce).to.be.true;
+        });
+
+        it('should drop a postponed refresh on reset', function () {
+            disableScheduleWhilePaused();
+            createManifestUpdater();
+            const manifest = createDynamicManifest();
+            manifestModelMock.setValue(manifest);
+            refreshEventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { manifest });
+
+            refreshManifestUpdater.requestRefresh();
+            refreshManifestUpdater.reset();
+            refreshManifestUpdater.initialize();
+            refreshEventBus.trigger(Events.STREAMS_COMPOSED);
+
+            expect(loadStub.called).to.be.false;
         });
 
         it('should keep refreshing while paused if scheduleWhilePaused is enabled', function () {

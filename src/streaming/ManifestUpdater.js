@@ -51,8 +51,10 @@ function ManifestUpdater() {
         contentSteeringController,
         customParametersModel,
         errHandler,
+        hasStreamsComposed,
         instance,
-        isPaused,
+        isPlaybackPaused,
+        isRefreshRequested,
         isStopped,
         isUpdating,
         locationSelector,
@@ -61,7 +63,8 @@ function ManifestUpdater() {
         manifestModel,
         refreshDelay,
         refreshTimer,
-        settings;
+        settings,
+        streamController;
 
 
     function setup() {
@@ -99,6 +102,9 @@ function ManifestUpdater() {
         if (config.customParametersModel) {
             customParametersModel = config.customParametersModel;
         }
+        if (config.streamController) {
+            streamController = config.streamController;
+        }
     }
 
     function initialize() {
@@ -119,7 +125,9 @@ function ManifestUpdater() {
     function resetInitialSettings() {
         refreshDelay = NaN;
         isUpdating = false;
-        isPaused = !settings.get().streaming.scheduling.scheduleWhilePaused;
+        isRefreshRequested = false;
+        hasStreamsComposed = false;
+        isPlaybackPaused = true;
         isStopped = false;
         _stopManifestRefreshTimer();
     }
@@ -133,6 +141,19 @@ function ManifestUpdater() {
         locationSelector.reset();
 
         resetInitialSettings();
+    }
+
+    /**
+     * Same rule as ScheduleController: refresh while playing, while paused if scheduleWhilePaused is enabled, and until the initial autoplay attempt.
+     * The settings are read at the point of use so that changes apply immediately.
+     * @return {boolean}
+     * @private
+     */
+    function _isRefreshAllowed() {
+        if (!isPlaybackPaused || settings.get().streaming.scheduling.scheduleWhilePaused) {
+            return true;
+        }
+        return !!streamController && streamController.getInitialPlayback() && streamController.getAutoPlay();
     }
 
     function _stopManifestRefreshTimer() {
@@ -196,6 +217,17 @@ function ManifestUpdater() {
         }
 
         manifestLoader.load(url, serviceLocation, queryParams);
+    }
+
+    /**
+     * Refreshes the manifest. If an update is in progress, the refresh is postponed until the streams are composed instead of being dropped.
+     */
+    function requestRefresh() {
+        if (isUpdating) {
+            isRefreshRequested = true;
+            return;
+        }
+        refreshManifest();
     }
 
     function _getAvailableMpdLocations(manifest) {
@@ -274,13 +306,15 @@ function ManifestUpdater() {
         eventBus.trigger(Events.MANIFEST_UPDATED, { manifest: manifest });
         logger.info('Manifest has been refreshed at ' + date + '[' + date.getTime() / 1000 + '] ');
 
-        if (!isPaused) {
+        // Before the initial composition the timer is armed in _onStreamsComposed, so that a pending or failed composition does not keep it spinning.
+        if (hasStreamsComposed && _isRefreshAllowed()) {
             startManifestRefreshTimer();
         }
     }
 
     function _onRefreshTimer() {
-        if (isPaused) {
+        refreshTimer = null;
+        if (!_isRefreshAllowed()) {
             return;
         }
         if (isUpdating) {
@@ -336,14 +370,17 @@ function ManifestUpdater() {
     }
 
     function _onPlaybackStarted(/*e*/) {
-        isPaused = false;
-        startManifestRefreshTimer();
+        isPlaybackPaused = false;
+        // Do not push back a refresh that is already scheduled
+        if (hasStreamsComposed && !refreshTimer) {
+            startManifestRefreshTimer();
+        }
     }
 
     function _onPlaybackPaused(/*e*/) {
-        isPaused = !settings.get().streaming.scheduling.scheduleWhilePaused;
+        isPlaybackPaused = true;
 
-        if (isPaused) {
+        if (!_isRefreshAllowed()) {
             _stopManifestRefreshTimer();
         }
     }
@@ -351,6 +388,16 @@ function ManifestUpdater() {
     function _onStreamsComposed(/*e*/) {
         // When streams are ready we can consider manifest update completed. Resolve the update promise.
         isUpdating = false;
+        if (!hasStreamsComposed) {
+            hasStreamsComposed = true;
+            if (_isRefreshAllowed()) {
+                startManifestRefreshTimer();
+            }
+        }
+        if (isRefreshRequested) {
+            isRefreshRequested = false;
+            refreshManifest();
+        }
     }
 
     function getIsUpdating() {
@@ -361,6 +408,7 @@ function ManifestUpdater() {
         getIsUpdating,
         initialize,
         refreshManifest,
+        requestRefresh,
         reset,
         setConfig,
         setManifest

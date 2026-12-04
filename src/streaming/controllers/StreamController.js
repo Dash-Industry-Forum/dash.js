@@ -91,7 +91,8 @@ function StreamController() {
             manifestLoader,
             errHandler,
             settings,
-            contentSteeringController
+            contentSteeringController,
+            streamController: instance
         });
         manifestUpdater.initialize();
 
@@ -1806,9 +1807,7 @@ function StreamController() {
     }
 
     function refreshManifest() {
-        if (!manifestUpdater.getIsUpdating()) {
-            manifestUpdater.refreshManifest();
-        }
+        manifestUpdater.requestRefresh();
     }
 
     function getStreams() {
