@@ -164,7 +164,7 @@ player.updateSettings({
 
 A detailed example is available [here](https://reference.dashif.org/dash.js/nightly/samples/abr/initial-bitrate.html).
 
-## Defining a minium/maximum bitrate
+## Defining a minimum/maximum bitrate
 
 It is also possible to define a minimum and/or a maximum bitrate for the ABR algorithms. dash.js will then only adapt
 the bitrate
