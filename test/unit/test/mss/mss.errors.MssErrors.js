@@ -1,17 +1,14 @@
+import { describe, it, expect } from 'vite-plus/test';
 import MssErrors from '../../../../src/mss/errors/MssErrors.js';
 
-import {expect} from 'chai';
-
-describe('Errors', function () {
-    it('MssErrors code should exist', () => {
-        expect(MssErrors).to.exist; // jshint ignore:line
-        expect(MssErrors.MSS_NO_TFRF_CODE).to.equal(200);
-        expect(MssErrors.MSS_UNSUPPORTED_CODEC_CODE).to.equal(201);
-    });
-
-    it('MssErrors should return the correct error message', () => {
-        expect(MssErrors).to.exist; // jshint ignore:line
-        expect(MssErrors.MSS_NO_TFRF_MESSAGE).to.equal('Missing tfrf in live media segment');
-        expect(MssErrors.MSS_UNSUPPORTED_CODEC_MESSAGE).to.equal('Unsupported codec');
+describe('MssErrors', () => {
+    [
+        { name: 'MSS_NO_TFRF', code: 200, message: 'Missing tfrf in live media segment' },
+        { name: 'MSS_UNSUPPORTED_CODEC', code: 201, message: 'Unsupported codec' }
+    ].forEach(({ name, code, message }) => {
+        it(`defines code ${code} and its message for ${name}`, () => {
+            expect(MssErrors[`${name}_CODE`]).toBe(code);
+            expect(MssErrors[`${name}_MESSAGE`]).toBe(message);
+        });
     });
 });
