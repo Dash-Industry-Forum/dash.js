@@ -796,7 +796,7 @@ describe('DashAdapter', () => {
             const mediaInfos = dashAdapter.getAllMediaInfoForType({ ...STREAM_INFO }, Constants.VIDEO,
                 createVideoWithEmbeddedSubtitlesManifest());
 
-            // Current behaviour, not the intended one: destroy() sets the parser to null, but the check
+            // Current behaviour, not the intended one (#5287): destroy() sets the parser to null, but the check
             // typeof cea608parser !== 'undefined' still treats null as an available parser
             expect(mediaInfos[0].embeddedCaptions).toBe(true);
         });
@@ -1034,8 +1034,8 @@ describe('DashAdapter', () => {
         it('throws when an AdaptationSet of the period has no Representation', () => {
             const dashAdapter = createLoadedAdapter(createAudioManifest());
 
-            // Current behaviour, not the intended one: findRepresentation() reads Representation.length of every
-            // AdaptationSet without checking that the AdaptationSet has Representations
+            // Current behaviour, not the intended one (#5287): findRepresentation() reads Representation.length of
+            // every AdaptationSet without checking that the AdaptationSet has Representations
             expect(() => dashAdapter.getBandwidthForRepresentation('r1', 0)).toThrow(TypeError);
         });
     });
@@ -2174,7 +2174,7 @@ describe('DashAdapter', () => {
             const adaptationSet = { id: 'a', SegmentTemplate: { media: 'old_$Number$.m4s' } };
             const manifest = { Period: [{ id: 'foo', AdaptationSet: [adaptationSet] }] };
 
-            // Current behaviour, not the intended one: single child elements (for example SegmentTemplate) are
+            // Current behaviour, not the intended one (#5285): single child elements (for example SegmentTemplate) are
             // objects in the parsed manifest, and (target[name] || []).indexOf(leaf) fails on them
             expect(() => applyPatch(manifest, [{
                 action: 'replace',

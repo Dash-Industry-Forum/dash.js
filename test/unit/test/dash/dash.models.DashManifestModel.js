@@ -1961,7 +1961,7 @@ describe('DashManifestModel', () => {
                 const secondCall = dashManifestModel.getProducerReferenceTimesForAdaptation(node);
 
                 expect(firstCall).toHaveLength(2);
-                // Current behaviour, not the intended one: the Representation entries are pushed into the
+                // Current behaviour, not the intended one (#5287): the Representation entries are pushed into the
                 // ProducerReferenceTime array of the AdaptationSet, so each call adds them once more.
                 expect(adaptationPrts).toHaveLength(3);
                 expect(toTuples(secondCall).map(t => t[0])).toEqual([1, 2, 2]);
@@ -2541,7 +2541,7 @@ describe('DashManifestModel', () => {
                 it('throws when the Preselection has @codecs and the main AdaptationSet is missing', () => {
                     const preselection = { preselectionComponents: '9', codecs: 'ac-4.02.01.00' };
 
-                    // Current behaviour, not the intended one: getCodec() returns null for the missing main
+                    // Current behaviour, not the intended one (#5286): getCodec() returns null for the missing main
                     // AdaptationSet and the codecs replacement calls replace() on null instead of returning null.
                     expect(() => dashManifestModel.getCodecForPreselection(preselection, createAdaptations()))
                         .toThrow(TypeError);
@@ -2619,7 +2619,7 @@ describe('DashManifestModel', () => {
                     }
                 ].forEach(({ title, voPeriod }) => {
                     it(`throws when ${title}`, () => {
-                        // Current behaviour, not the intended one: the list of components is undefined and
+                        // Current behaviour, not the intended one (#5286): the list of components is undefined and
                         // every() is called on it, so the Period fails instead of dropping the Preselection.
                         expect(() => dashManifestModel.getPreselectionsForPeriod(voPeriod)).toThrow(TypeError);
                     });
