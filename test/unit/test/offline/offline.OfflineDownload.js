@@ -578,7 +578,7 @@ describe('OfflineDownload', () => {
 
                 await expect(generateOfflineManifest()).rejects.toBe(reason);
                 expect(offlineStoreController.updateOfflineManifest).not.toHaveBeenCalled();
-                // Current behaviour, not the intended one: the promise chain in startDownload has no rejection
+                // Current behaviour, not the intended one (#5275): the promise chain in startDownload has no rejection
                 // handler, so a failing step is an unhandled rejection; no error is reported and the status stays.
                 expect(thenable.then.mock.calls.every((args) => args.length === 1)).toBe(true);
                 expect(errHandler.error).not.toHaveBeenCalled();
@@ -643,8 +643,8 @@ describe('OfflineDownload', () => {
 
             streams[0].config.callbacks.updateManifestNeeded({ id: MANIFEST_ID, representations: [{ id: 'v1' }] });
 
-            // Current behaviour, not the intended one: the failure is thrown inside the promise chain and rethrown by
-            // its catch handler, so it ends as an unhandled rejection instead of an offline error.
+            // Current behaviour, not the intended one (#5275): the failure is thrown inside the promise chain and
+            // rethrown by its catch handler, so it ends as an unhandled rejection instead of an offline error.
             expect(() => onFulfilled[0](null)).toThrow('falling parsing offline manifest');
             expect(() => onRejected[0]('parser failure')).toThrow('parser failure');
             expect(offlineStoreController.getManifestById).not.toHaveBeenCalled();
@@ -781,7 +781,7 @@ describe('OfflineDownload', () => {
 
             eventBus.trigger(events.ERROR, { error: { code: OfflineErrors.INDEXEDDB_QUOTA_EXCEED_ERROR } });
 
-            // Current behaviour, not the intended one: only downloadFromUrl registers the ERROR handler, so a
+            // Current behaviour, not the intended one (#5275): only downloadFromUrl registers the ERROR handler, so a
             // download restored from storage and resumed keeps running when the storage quota is exceeded.
             expect(streams[0].stopOfflineStreamProcessors).not.toHaveBeenCalled();
             expect(download.getStatus()).toBe(OfflineConstants.OFFLINE_STATUS_STOPPED);
@@ -861,8 +861,8 @@ describe('OfflineDownload', () => {
 
             eventBus.trigger(events.ERROR, { error: { code: OfflineErrors.INDEXEDDB_QUOTA_EXCEED_ERROR } });
 
-            // Current behaviour, not the intended one: resetIndexedDBEvents calls eventBus.on instead of eventBus.off,
-            // so a reset download still reacts to IndexedDB errors.
+            // Current behaviour, not the intended one (#5275): resetIndexedDBEvents calls eventBus.on instead of
+            // eventBus.off, so a reset download still reacts to IndexedDB errors.
             expect(streams[0].stopOfflineStreamProcessors).toHaveBeenCalledOnce();
         });
 

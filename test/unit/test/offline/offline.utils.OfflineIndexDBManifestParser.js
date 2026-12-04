@@ -195,7 +195,7 @@ describe('OfflineIndexDBManifestParser', () => {
 
             const dom = await parse(parser, mpd(adaptationSet));
 
-            // Current behaviour, not the intended one: the elements are removed while iterating the live
+            // Current behaviour, not the intended one (#5278): the elements are removed while iterating the live
             // HTMLCollection, so every second SegmentBase is skipped and stays in the offline manifest.
             const remaining = Array.from(dom.getElementsByTagName('SegmentBase'));
             expect(remaining.map((element) => element.getAttribute('indexRange'))).toEqual(['3-4']);
@@ -237,8 +237,8 @@ describe('OfflineIndexDBManifestParser', () => {
 
             const result = parser.parse(mpd(adaptationSet));
 
-            // Current behaviour, not the intended one: the Initialization element is optional in a SegmentList, but
-            // the parser reads its first element unconditionally and the parse fails with a TypeError.
+            // Current behaviour, not the intended one (#5278): the Initialization element is optional in a SegmentList,
+            // but the parser reads its first element unconditionally and the parse fails with a TypeError.
             await expect(result).rejects.toThrow(TypeError);
         });
     });
@@ -292,8 +292,8 @@ describe('OfflineIndexDBManifestParser', () => {
 
                 const dom = await parse(parser, mpd(ADAPTATION_SET), [{ id: 'v1', segments: segments(durations) }]);
 
-                // Current behaviour, not the intended one: a repeat count of 1 is not written (only r > 1 is), and
-                // the last run of equal durations never gets a repeat count, so the timeline describes fewer
+                // Current behaviour, not the intended one (#5278): a repeat count of 1 is not written (only r > 1 is),
+                // and the last run of equal durations never gets a repeat count, so the timeline describes fewer
                 // segments than the representation has.
                 expect(timeline(dom)).toEqual(expected);
             });

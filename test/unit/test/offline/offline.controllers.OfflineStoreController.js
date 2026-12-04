@@ -110,7 +110,7 @@ describe('OfflineStoreController', () => {
 
             await offlineStoreController.getAllManifests();
 
-            // Current behaviour, not the intended one: errors without a mapping (here an AbortError, for which
+            // Current behaviour, not the intended one (#5280): errors without a mapping (here an AbortError, for which
             // INDEXEDDB_ABORT_ERROR exists) are reported with code undefined instead of a defined offline error code.
             expect(errHandler.error).toHaveBeenCalledWith({ code: undefined, message: 'AbortError', data: error });
         });
@@ -121,8 +121,8 @@ describe('OfflineStoreController', () => {
 
             await offlineStoreController.getManifestById(3);
 
-            // Current behaviour, not the intended one: IndexDBStore rejects with strings, which have no name, so the
-            // error is reported with code and message undefined and the string only in data.
+            // Current behaviour, not the intended one (#5280): IndexDBStore rejects with strings, which have no name,
+            // so the error is reported with code and message undefined and the string only in data.
             expect(errHandler.error).toHaveBeenCalledWith({
                 code: undefined,
                 message: undefined,

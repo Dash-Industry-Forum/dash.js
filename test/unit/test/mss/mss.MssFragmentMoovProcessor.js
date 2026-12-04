@@ -147,8 +147,8 @@ describe('MssFragmentMoovProcessor', () => {
         it('writes the duration of a live period (infinite duration)', () => {
             const isoFile = generate({ periodDuration: Infinity });
 
-            // Current behaviour, not the intended one: the code sets 0xFFFFFFFFFFFFFFFF (all 1s) but that value is
-            // not representable as a Number, so codem-isoboxer writes 0.
+            // Current behaviour, not the intended one (#5283): the code sets 0xFFFFFFFFFFFFFFFF (all 1s) but that value
+            // is not representable as a Number, so codem-isoboxer writes 0.
             expect(isoFile.fetch('mvhd').duration).toBe(0);
             expect(isoFile.fetch('tkhd').duration).toBe(0);
             expect(isoFile.fetch('mdhd').duration).toBe(0);
@@ -243,8 +243,8 @@ describe('MssFragmentMoovProcessor', () => {
         it('writes the sample rate', () => {
             const mp4a = stsdEntry(generate({ type: 'audio', codecs: 'mp4a.40.2', codecPrivateData: '1190' }));
 
-            // Current behaviour, not the intended one: the sample rate is shifted by 16 bits before it is written
-            // as a 16.16 fixed-point value, so the integer part overflows and the field is 0 instead of 48000.
+            // Current behaviour, not the intended one (#5283): the sample rate is shifted by 16 bits before it is
+            // written as a 16.16 fixed-point value, so the integer part overflows and the field is 0 instead of 48000.
             expect(mp4a.samplerate).toBe(0);
         });
     });

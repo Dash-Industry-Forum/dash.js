@@ -577,8 +577,8 @@ describe('MssFragmentMoofProcessor', () => {
                 const isoFile = ISOBoxer.parseBuffer(response);
                 const moof = isoFile.fetch('moof');
                 const trafOffset = moof.boxes[0].size + 8;
-                // Current behaviour, not the intended one: without a senc box the saio offset is overwritten with the
-                // end of the traf box + 16 instead of being kept.
+                // Current behaviour, not the intended one (#5283): without a senc box the saio offset is overwritten
+                // with the end of the traf box + 16 instead of being kept.
                 expect(isoFile.fetch('saio').offset[0]).toBe(trafOffset + isoFile.fetch('traf').size + 16);
             });
         });

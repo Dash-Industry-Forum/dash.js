@@ -223,8 +223,9 @@ describe('IndexDBStore', () => {
             await store.setDownloadingStatus(1, 'finished');
             const result = await store.getManifestById(1);
 
-            // Current behaviour, not the intended one: getManifestById decodes the MPD in the item that the update
-            // writes back, so the next read decodes it a second time and '&amp;' becomes a bare '&' (invalid XML).
+            // Current behaviour, not the intended one (#5277): getManifestById decodes the MPD in the item that the
+            // update writes back, so the next read decodes it a second time and '&amp;' becomes a bare '&'
+            // (invalid XML).
             expect(result.manifest).toBe('<MPD><BaseURL>https://cdn.example.com/?a=1&b=2</BaseURL></MPD>');
         });
     });

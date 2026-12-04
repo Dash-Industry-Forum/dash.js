@@ -200,8 +200,8 @@ describe('OfflineStreamProcessor', () => {
         it('throws when its bitrate is not one of the representations of the media info', () => {
             const processor = createUnderTest({ bitrate: { id: 'unknown' } });
 
-            // Current behaviour, not the intended one: an unknown bitrate id fails with a TypeError on `quality.id`
-            // instead of being reported as an error.
+            // Current behaviour, not the intended one (#5280): an unknown bitrate id fails with a TypeError on
+            // `quality.id` instead of being reported as an error.
             expect(() => processor.initialize(mediaInfo)).toThrow(TypeError);
         });
     });
@@ -421,7 +421,7 @@ describe('OfflineStreamProcessor', () => {
             triggerFragmentLoaded({ request: createRequest({ index: 3 }), response: null, error: new Error('404') });
             await flush();
 
-            // Current behaviour, not the intended one: a failed fragment is stored (with an empty response) and
+            // Current behaviour, not the intended one (#5276): a failed fragment is stored (with an empty response) and
             // counted as downloaded, so the offline record silently misses this segment.
             expect(offlineStoreController.storeFragment).toHaveBeenCalledWith(MANIFEST_ID, 'video_1_3', null);
             expect(offlineStoreController.setRepresentationCurrentState)

@@ -206,7 +206,8 @@ describe('OfflineStream', () => {
             triggerDataUpdateCompleted('video');
             triggerDataUpdateCompleted('audio', { segments: [] });
 
-            // Current behaviour, not the intended one: `sender` is `this` of a plain function call, so undefined.
+            // Current behaviour, not the intended one (#5280): `sender` is `this` of a plain function call, so
+            // undefined.
             expect(callbacks.started).toHaveBeenCalledWith({
                 sender: undefined,
                 id: MANIFEST_ID,
@@ -306,7 +307,8 @@ describe('OfflineStream', () => {
             secondCompleted();
 
             expect(afterFirst).toBe(0);
-            // Current behaviour, not the intended one: `sender` is `this` of a plain function call, so undefined.
+            // Current behaviour, not the intended one (#5280): `sender` is `this` of a plain function call, so
+            // undefined.
             expect(callbacks.finished).toHaveBeenCalledWith({
                 sender: undefined,
                 id: MANIFEST_ID,

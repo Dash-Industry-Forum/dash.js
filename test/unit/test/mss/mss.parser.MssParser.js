@@ -264,8 +264,9 @@ describe('MssParser', () => {
                     audioStream({ content: chunks([[100, 2, 3]]) }),
                     videoStream({ content: chunks([[100.5, 2, 3]]) }));
 
-                // Current behaviour, not the intended one: the presentationTimeOffset depends on the StreamIndex
-                // order. An audio StreamIndex before the video one keeps 0 while the period starts at 0.5 s.
+                // Current behaviour, not the intended one (#5282): the presentationTimeOffset depends on the
+                // StreamIndex order. An audio StreamIndex before the video one keeps 0 while the period starts at
+                // 0.5 s.
                 expect(manifest.Period[0].start).toBe(0.5);
                 expect(adaptationOfType(manifest, 'audio').SegmentTemplate.presentationTimeOffset).toBe(0);
                 expect(adaptationOfType(manifest, 'video').SegmentTemplate.presentationTimeOffset).toBe(ts(0.5));
@@ -548,7 +549,7 @@ describe('MssParser', () => {
 
             const manifest = parseProtected(header);
 
-            // Current behaviour, not the intended one: records before the WRM header record are not skipped by
+            // Current behaviour, not the intended one (#5281): records before the WRM header record are not skipped by
             // their length, so a record of odd length hides the WRM header record and the KID is lost.
             expect(adaptationOfType(manifest, 'video').ContentProtection[0]['cenc:default_KID']).toBeUndefined();
         });
@@ -657,7 +658,7 @@ describe('MssParser', () => {
                 qualityLevel: '<QualityLevel Index="0" Bitrate="1000" FourCC="AVC1" CodecPrivateData="0000000168EFBC80"/>'
             }));
 
-            // Current behaviour, not the intended one: the codecs string is 'avc1.undefined'
+            // Current behaviour, not the intended one (#5281): the codecs string is 'avc1.undefined'
             expect(representation.codecs).toBe('avc1.undefined');
         });
 
@@ -666,8 +667,8 @@ describe('MssParser', () => {
                 qualityLevel: `<QualityLevel Index="0" Bitrate="1000" FourCC="avc1" CodecPrivateData="${AVC_CODEC_PRIVATE_DATA}"/>`
             }));
 
-            // Current behaviour, not the intended one: the supported-codec check ignores the case but the mapping
-            // does not, so a lower-case avc1 FourCC falls through to the TTML branch and becomes 'stpp'.
+            // Current behaviour, not the intended one (#5281): the supported-codec check ignores the case but the
+            // mapping does not, so a lower-case avc1 FourCC falls through to the TTML branch and becomes 'stpp'.
             expect(representation.codecs).toBe('stpp');
         });
 
@@ -727,8 +728,8 @@ describe('MssParser', () => {
                 }));
 
                 expect(representation.codecs).toBe('mp4a.40.5');
-                // Current behaviour, not the intended one: the channel count is read from a missing property (always
-                // 0) and the second 16-bit word is not zero-padded (see the intended values above).
+                // Current behaviour, not the intended one (#5281): the channel count is read from a missing property
+                // (always 0) and the second 16-bit word is not zero-padded (see the intended values above).
                 expect(representation.codecPrivateData).toBe(codecPrivateData);
             });
         });
@@ -738,8 +739,8 @@ describe('MssParser', () => {
             const xml = manifestXml('Duration="60000000"', videoStream(),
                 textStream().replace(' FourCC="TTML"', ''));
 
-            // Current behaviour, not the intended one: only audio and video have a fallback for a missing FourCC; for
-            // text toUpperCase() is called on null and the whole manifest fails to parse.
+            // Current behaviour, not the intended one (#5281): only audio and video have a fallback for a missing
+            // FourCC; for text toUpperCase() is called on null and the whole manifest fails to parse.
             expect(() => mssParser.parse(xml)).toThrow(TypeError);
         });
 
@@ -749,8 +750,8 @@ describe('MssParser', () => {
                 qualityLevel: '<QualityLevel Index="0" Bitrate="128000" FourCC="AACL" SamplingRate="48000" Channels="2"/>'
             }));
 
-            // Current behaviour, not the intended one: a missing attribute is not treated like an empty one (which
-            // builds the codec private data); toString() on null throws.
+            // Current behaviour, not the intended one (#5281): a missing attribute is not treated like an empty one
+            // (which builds the codec private data); toString() on null throws.
             expect(() => mssParser.parse(xml)).toThrow(TypeError);
         });
 

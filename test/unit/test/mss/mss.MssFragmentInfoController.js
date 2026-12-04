@@ -209,7 +209,7 @@ describe('MssFragmentInfoController', () => {
             controller.fragmentInfoLoaded(createLoadedEvent(lastRequest()));
             vi.advanceTimersByTime(0);
 
-            // Current behaviour, not the intended one: a first fragment time of 0 is not kept as reference
+            // Current behaviour, not the intended one (#5283): a first fragment time of 0 is not kept as reference
             // (`!startFragmentTime`), so the reference moves to 2 s and the next request is sent immediately
             // instead of 2 s later.
             expect(fragmentModel.executeRequest).toHaveBeenCalledTimes(3);

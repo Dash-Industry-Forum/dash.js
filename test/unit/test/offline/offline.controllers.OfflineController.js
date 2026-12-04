@@ -291,8 +291,8 @@ describe('OfflineController', () => {
             const firstId = await offlineController.createRecord(MANIFEST_URL);
             const secondId = await offlineController.createRecord('https://cdn.example.com/other.mpd');
 
-            // Current behaviour, not the intended one: record ids are timestamps, so two records created in the same
-            // millisecond share one id and one download, and the second manifest overwrites the first.
+            // Current behaviour, not the intended one (#5279): record ids are timestamps, so two records created in the
+            // same millisecond share one id and one download, and the second manifest overwrites the first.
             expect(secondId).toBe(firstId);
             expect(downloads).toHaveLength(1);
             expect(downloads[0].downloadFromUrl).toHaveBeenCalledTimes(2);
@@ -390,8 +390,8 @@ describe('OfflineController', () => {
             await flushPromises();
 
             expect(onDeleted).toHaveBeenCalledOnce();
-            // Current behaviour, not the intended one: the stored data is deleted twice, once by the stop handler
-            // and once more by deleteRecord.
+            // Current behaviour, not the intended one (#5279): the stored data is deleted twice, once by the stop
+            // handler and once more by deleteRecord.
             expect(offlineStoreController.deleteDownloadById).toHaveBeenCalledTimes(2);
             expect(offlineStoreController.deleteDownloadById).toHaveBeenNthCalledWith(1, 1);
             expect(offlineStoreController.deleteDownloadById).toHaveBeenNthCalledWith(2, 1);
@@ -423,8 +423,8 @@ describe('OfflineController', () => {
 
             eventBus.trigger(events.OFFLINE_RECORD_STOPPED, { id: 2 });
 
-            // Current behaviour, not the intended one: the stop handler does not check the id of the event, so the
-            // stop of another download deletes the stored data of this one before it has stopped.
+            // Current behaviour, not the intended one (#5279): the stop handler does not check the id of the event, so
+            // the stop of another download deletes the stored data of this one before it has stopped.
             expect(offlineStoreController.deleteDownloadById).toHaveBeenCalledWith(1);
         });
 

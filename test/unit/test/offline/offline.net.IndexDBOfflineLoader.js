@@ -81,8 +81,8 @@ describe('IndexDBOfflineLoader', () => {
 
             const result = await load(loader, request);
 
-            // Current behaviour, not the intended one: the error is passed in place of the request, so callers that
-            // expect (request, statusText, errorText), like FragmentLoader, lose the error text.
+            // Current behaviour, not the intended one (#5280): the error is passed in place of the request, so callers
+            // that expect (request, statusText, errorText), like FragmentLoader, lose the error text.
             expect(result).toEqual({ callback: 'error', args: [error] });
         });
     });
@@ -134,8 +134,8 @@ describe('IndexDBOfflineLoader', () => {
             loader.load({ request: { url: 'offline_indexeddb://12/x', mediaType: 'other' }, success, error });
             await flushPromises();
 
-            // Current behaviour, not the intended one: the request is neither answered nor rejected, so the caller
-            // waits forever.
+            // Current behaviour, not the intended one (#5280): the request is neither answered nor rejected, so the
+            // caller waits forever.
             expect(success).not.toHaveBeenCalled();
             expect(error).not.toHaveBeenCalled();
             expect(indexDBStore.getFragmentByKey).not.toHaveBeenCalled();
