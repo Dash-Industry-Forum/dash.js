@@ -16,7 +16,7 @@ class MediaControllerMock {
 
     }
 
-    checkInitialMediaSettingsForType() {
+    setInitialMediaSettingsForType() {
     }
 
     addTrack(track) {

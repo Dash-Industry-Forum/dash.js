@@ -200,7 +200,7 @@ function BufferController(config) {
 
     function _initializeSinkForPrebuffering() {
         return new Promise((resolve, reject) => {
-            sourceBufferSink = PreBufferSink(context).create(_onAppended.bind(this));
+            sourceBufferSink = PreBufferSink(context).create();
             updateBufferTimestampOffset(representationController.getCurrentRepresentation())
                 .then(() => {
                     resolve(sourceBufferSink);
@@ -530,13 +530,13 @@ function BufferController(config) {
         }
 
         // Abort the current request and empty all possible segments to be appended
-        return sourceBufferSink.abort();
+        return abort();
     }
 
     function prepareForForceReplacementQualitySwitch(newRepresentation, oldRepresentation) {
         return new Promise((resolve) => {
             const promises = [];
-            promises.push(sourceBufferSink.abort())
+            promises.push(abort());
             promises.push(updateAppendWindow())
             promises.push(pruneAllSafely())
             promises.push(updateBufferTimestampOffset(newRepresentation))
@@ -575,7 +575,7 @@ function BufferController(config) {
     function prepareForReplacementTrackSwitch(newRepresentation, oldRepresentation) {
         return new Promise((resolve) => {
             const promises = [];
-            promises.push(sourceBufferSink.abort());
+            promises.push(abort());
             promises.push(updateAppendWindow());
             promises.push(_changeCodec(newRepresentation, oldRepresentation));
             promises.push(pruneAllSafely());
@@ -604,6 +604,10 @@ function BufferController(config) {
     }
 
     function _changeCodec(newRepresentation, oldRepresentation) {
+
+        if (!sourceBufferSink) {
+            return Promise.resolve();
+        }
 
         if (!newRepresentation || !oldRepresentation) {
             logger.warn(`BufferController._changeCodec() is missing the information about the Representations. Doing nothing`);
@@ -790,7 +794,11 @@ function BufferController(config) {
 
     /* prune buffer on our own in background to avoid browsers pruning buffer silently */
     function pruneBuffer() {
-        if (!sourceBufferSink || type === Constants.TEXT) {
+        // Text of static streams is bounded by the content duration. In dynamic streams it grows for as long as
+        // playback runs, so prune it like audio and video to release the parsed cues as well. Disabled text is
+        // not buffered and must not report a buffer level.
+        if (!sourceBufferSink ||
+            (type === Constants.TEXT && (!playbackController.getIsDynamic() || !textController.isTextEnabled()))) {
             return;
         }
 

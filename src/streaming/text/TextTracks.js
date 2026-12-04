@@ -35,8 +35,10 @@ import MediaPlayerEvents from '../../streaming/MediaPlayerEvents.js';
 import FactoryMaker from '../../core/FactoryMaker.js';
 import Debug from '../../core/Debug.js';
 import Utils from '../../core/Utils.js';
-import {CueIntervalTree} from './CueIntervalTree.js';
-import {renderHTML} from 'imsc';
+import { CueIntervalTree } from './CueIntervalTree.js';
+import { renderHTML } from 'imsc';
+
+const CUE_RANGE_EPSILON = 0.001;
 
 const CUE_PROPS_TO_COMPARE = [
     'text',
@@ -84,6 +86,13 @@ function TextTracks(config) {
         resizeObserver,
         hasRequestAnimationFrame,
         currentCaptionEventCue;
+
+    /**
+     * Cues whose CUE_ENTER was dispatched and whose CUE_EXIT was not, i.e. the cues the application renders
+     * when streaming.text.dispatchForManualRendering is enabled.
+     * @type {Set<TextTrackCue>}
+     */
+    const dispatchedCues = new Set();
 
     /**
      * Data about cues for each track.
@@ -681,7 +690,7 @@ function TextTracks(config) {
 
             if (!isNaN(currentItem.start) && !isNaN(currentItem.end)) {
                 if (dispatchForManualRendering) {
-                    cue = _handleCaptionEvents(currentItem, timeOffset);
+                    cue = _handleCaptionEvents(currentItem, timeOffset, trackIdx);
                 } else if (_isHTMLCue(currentItem) && captionContainer) {
                     cue = _handleHtmlCaption(currentItem, timeOffset, track)
                 } else if (currentItem.data) {
@@ -714,28 +723,61 @@ function TextTracks(config) {
         invalidateCueWindow();
     }
 
-    function _handleCaptionEvents(currentItem, timeOffset) {
+    function _handleCaptionEvents(currentItem, timeOffset, trackIdx) {
         let cue = _getCueInformation(currentItem, timeOffset)
 
         cue.onenter = function () {
+            // The cues of every track that is not disabled are added to their native TextTrack,
+            // so they keep firing after another track has been selected. Only the cues of the
+            // selected track may be dispatched, otherwise the application renders the cues of
+            // all tracks that have been selected during playback at the same time. This is the
+            // equivalent of the mode check the tracks rendered by dash.js itself are doing.
+            if (trackIdx !== currentTrackIdx) {
+                return;
+            }
+
+            // Selecting a track replays the enter event of its active cues, see _dispatchActiveCues
+            if (dispatchedCues.has(cue)) {
+                return;
+            }
+
             // HTML Tracks don't trigger the onexit event when a new cue is entered,
             // we need to manually trigger it
             if (_isHTMLCue(currentItem) && currentCaptionEventCue && currentCaptionEventCue.cueID !== cue.cueID) {
-                _triggerCueExit(currentCaptionEventCue);
+                _exitDispatchedCue(currentCaptionEventCue);
             }
             // We need to delete the type attribute to be able to dispatch via th event bus
             delete cue.type;
 
             currentCaptionEventCue = cue;
+            dispatchedCues.add(cue);
             _triggerCueEnter(cue);
         }
 
         cue.onexit = function () {
-            _triggerCueExit(cue);
-            currentCaptionEventCue = null;
+            _exitDispatchedCue(cue);
         }
 
         return cue;
+    }
+
+    /*
+     * Only dispatches CUE_EXIT for cues the application received a CUE_ENTER for, and only once per CUE_ENTER.
+     * A cue can end after it was already exited, e.g. because a cue of another track was selected in between.
+     */
+    function _exitDispatchedCue(cue) {
+        if (!dispatchedCues.delete(cue)) {
+            return;
+        }
+
+        if (currentCaptionEventCue === cue) {
+            currentCaptionEventCue = null;
+        }
+        _triggerCueExit(cue);
+    }
+
+    function _exitAllDispatchedCues() {
+        Array.from(dispatchedCues).forEach(_exitDispatchedCue);
     }
 
     function _triggerCueEnter(cue) {
@@ -1018,6 +1060,34 @@ function TextTracks(config) {
                 videoSizeCheckInterval = setInterval(checkVideoSize.bind(this, track), 500);
             }
         }
+
+        if (settings.get().streaming.text.dispatchForManualRendering) {
+            // The application only renders the cues of the selected track
+            _exitAllDispatchedCues();
+            _dispatchActiveCues(track);
+        }
+    }
+
+    /*
+     * The enter event of a cue that became active while its track was not selected was not
+     * dispatched, and the native TextTrack does not fire it again once the track is selected.
+     * Dispatch it now, otherwise the application shows nothing until the next cue enters.
+     */
+    function _dispatchActiveCues(track) {
+        const cueData = tracksCueData.get(track);
+
+        if (!cueData) {
+            return;
+        }
+
+        // The native TextTrack only contains the cues of the last cue window update, which does not run while
+        // paused, and no cues at all while the track is disabled. All cues of the track are in allCues.
+        const time = videoModel.getTime();
+        cueData.allCues.findCuesAtTime(time).forEach((cue) => {
+            if (typeof cue.onenter === 'function') {
+                cue.onenter();
+            }
+        });
     }
 
     function setCueStyleOnTrack(track) {
@@ -1062,10 +1132,29 @@ function TextTracks(config) {
         // Handle manual cues using active cues tracking
         const cueData = tracksCueData.get(track);
         if (cueData) {
+            // A dispatched cue is not necessarily in the native TextTrack (e.g. it was dispatched on track selection
+            // while paused), so the loop above does not exit it. Exit it before it is released from the tree.
+            Array.from(dispatchedCues)
+                .filter(cue => cueInRange(cue, start, end, strict) && _isCueInTree(cueData.allCues, cue))
+                .forEach(_exitDispatchedCue);
+
+            // Release the deleted cues from the interval tree as well. Otherwise the cue window re-adds them to
+            // the TextTrack, and on live streams every cue ever parsed stays in memory.
+            if (isNaN(start) && isNaN(end)) {
+                cueData.allCues.clear();
+            } else {
+                // The tree query excludes the range boundaries, so widen it to also return cues that touch them
+                // (e.g. zero-duration cues). cueInRange decides which candidates are deleted.
+                const candidates = isNaN(start) || isNaN(end) ?
+                    cueData.allCues.getAllCues() :
+                    cueData.allCues.findCuesInRange(start - CUE_RANGE_EPSILON, end + CUE_RANGE_EPSILON);
+                candidates
+                    .filter(cue => cueInRange(cue, start, end, strict))
+                    .forEach(cue => cueData.allCues.removeCue(cue));
+            }
+
             const currentActiveCues = cueData.activeCues;
-            const cuesToRemove = currentActiveCues.filter(cue =>
-                cue.startTime >= start && cue.endTime <= end
-            );
+            const cuesToRemove = currentActiveCues.filter(cue => cueInRange(cue, start, end, strict));
 
             cuesToRemove.forEach(cue => {
                 if (settings.get().streaming.text.dispatchForManualRendering) {
@@ -1080,6 +1169,10 @@ function TextTracks(config) {
         }
     }
 
+    function _isCueInTree(tree, cue) {
+        return tree.findCuesInRange(cue.startTime - CUE_RANGE_EPSILON, cue.endTime + CUE_RANGE_EPSILON).includes(cue);
+    }
+
     function deleteCuesFromTrackIdx(trackIdx, start, end) {
         const track = getTrackByIdx(trackIdx);
         if (track) {
@@ -1092,6 +1185,11 @@ function TextTracks(config) {
         for (let i = 0; i < ln; i++) {
             const track = getTrackByIdx(i);
             if (track) {
+                // The trees are discarded below, so empty them at once instead of removing the cues one by one
+                const cueData = tracksCueData.get(track);
+                if (cueData) {
+                    cueData.allCues.clear();
+                }
                 _deleteTrackCues.call(this, track, streamInfo.start, streamInfo.start + streamInfo.duration, false);
             }
         }
@@ -1107,6 +1205,7 @@ function TextTracks(config) {
         }
         currentTrackIdx = -1;
         clearCaptionContainer.call(this);
+        _exitAllDispatchedCues();
 
         // Clear all track data
         tracksCueData.clear();

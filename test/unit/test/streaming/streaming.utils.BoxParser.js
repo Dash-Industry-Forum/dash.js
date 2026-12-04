@@ -1,6 +1,7 @@
 import BoxParser from '../../../../src/streaming/utils/BoxParser.js';
 
 import {expect} from 'chai';
+import { arrayBufferFromOtherWindow } from '../../helpers/OtherWindow.js';
 
 const context = {};
 const boxParser = BoxParser(context).getInstance();
@@ -153,6 +154,14 @@ describe('BoxParser', function () {
         it('should return true when looking for a box that is completed', () => {
             const data = new Uint8Array(ftypCompleted);
             const res = boxParser.findLastTopIsoBoxCompleted(['ftyp'], data.buffer);
+
+            expect(res.found).to.be.true;
+        });
+
+        it('finds a completed box in an ArrayBuffer of another window', () => {
+            const data = arrayBufferFromOtherWindow(new Uint8Array(ftypCompleted).buffer);
+
+            const res = boxParser.findLastTopIsoBoxCompleted(['ftyp'], data);
 
             expect(res.found).to.be.true;
         });

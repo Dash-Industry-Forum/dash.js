@@ -96,15 +96,23 @@ function BolaRule(config) {
      * @private
      */
     function _onBufferEmpty(e) {
-        const mediaType = e.mediaType;
-        const streamId = e.streamId;
+        const streamBolaStates = bolaStateDict[e.streamId];
+        if (!streamBolaStates) {
+            return;
+        }
         // if audio buffer runs empty (due to track switch for example) then reset placeholder buffer only for audio
         // (to avoid decrease video BOLA quality)
-        const stateDict = mediaType === Constants.AUDIO ? [Constants.AUDIO] : bolaStateDict[streamId];
-        for (const mediaType in stateDict) {
-            if (bolaStateDict[streamId] && bolaStateDict[streamId].hasOwnProperty(mediaType) &&
-                bolaStateDict[streamId][mediaType].state === BOLA_STATE_STEADY) {
-                bolaStateDict[streamId][mediaType].placeholderBuffer = 0;
+        const typesToReset = e.mediaType === Constants.AUDIO
+            ? [Constants.AUDIO]
+            : Object.keys(streamBolaStates);
+        for (const type of typesToReset) {
+            const bolaState = streamBolaStates[type];
+            if (bolaState && bolaState.state === BOLA_STATE_STEADY) {
+                bolaState.placeholderBuffer = 0;
+                // Drop the time references as well, otherwise the next call adds the time before the buffer ran
+                // empty back to the placeholder buffer
+                bolaState.lastCallTimeMs = NaN;
+                bolaState.lastSegmentFinishTimeMs = NaN;
             }
         }
     }
