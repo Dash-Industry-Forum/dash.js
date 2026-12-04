@@ -20,6 +20,11 @@ import {expect} from 'chai';
 import EventBus from '../../../../src/core/EventBus.js';
 import Events from '../../../../src/core/events/Events.js';
 import DashMetricsMock from '../../mocks/DashMetricsMock.js';
+import ManifestUpdater from '../../../../src/streaming/ManifestUpdater.js';
+import AdapterMock from '../../mocks/AdapterMock.js';
+import ManifestModelMock from '../../mocks/ManifestModelMock.js';
+import ErrorHandlerMock from '../../mocks/ErrorHandlerMock.js';
+import ContentSteeringControllerMock from '../../mocks/ContentSteeringControllerMock.js';
 
 const ELEMENT_NOT_ATTACHED_ERROR = 'You must first call attachView() to set the video element before calling this method';
 const PLAYBACK_NOT_INITIALIZED_ERROR = 'You must first call initialize() and set a valid source and view before calling this method';
@@ -1320,6 +1325,7 @@ describe('MediaPlayer with context injected', () => {
     let mediaControllerMock;
 
     let player;
+    let context;
     let eventBus;
     let settings;
 
@@ -1338,7 +1344,7 @@ describe('MediaPlayer with context injected', () => {
         settings = null;
 
         // init
-        const context = {};
+        context = {};
 
         const customParametersModel = CustomParametersModel(context).getInstance();
         eventBus = EventBus(context).getInstance();
@@ -1398,6 +1404,47 @@ describe('MediaPlayer with context injected', () => {
 
                 expect(stub.calledOnce).to.be.true;
                 expect(stub.calledWith(null, 'Mocked!')).to.be.true;
+            });
+
+            it('should invoke the refreshManifest callback once if the refresh is requested during the initial composition and automatic refreshes are disabled', () => {
+                settings.update({ streaming: { scheduling: { scheduleWhilePaused: false } } });
+                player.initialize(videoElementMock, specHelper.getDummyUrl(), false);
+
+                const initialManifest = { type: 'dynamic', url: 'http://example.com/live.mpd', loadedTime: new Date() };
+                const refreshedManifest = { type: 'dynamic', url: 'http://example.com/live.mpd', loadedTime: new Date() };
+                const manifestLoader = {
+                    load: sinon.spy(() => eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { manifest: refreshedManifest }))
+                };
+                // Real ManifestUpdater behind the StreamController mock, wired like StreamController.refreshManifest()
+                const manifestUpdater = ManifestUpdater(context).create();
+                manifestUpdater.setConfig({
+                    adapter: new AdapterMock(),
+                    manifestModel: new ManifestModelMock(),
+                    manifestLoader,
+                    errHandler: new ErrorHandlerMock(),
+                    contentSteeringController: new ContentSteeringControllerMock(),
+                    settings
+                });
+                manifestUpdater.initialize();
+                streamControllerMock.refreshManifest.restore();
+                sinon.stub(streamControllerMock, 'refreshManifest').callsFake(() => manifestUpdater.requestRefresh());
+
+                try {
+                    eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { manifest: initialManifest });
+
+                    const callback = sinon.spy();
+                    player.refreshManifest(callback);
+
+                    expect(manifestLoader.load.called).to.be.false;
+                    expect(callback.called).to.be.false;
+
+                    eventBus.trigger(Events.STREAMS_COMPOSED);
+
+                    expect(manifestLoader.load.calledOnce).to.be.true;
+                    expect(callback.calledOnceWith(refreshedManifest)).to.be.true;
+                } finally {
+                    manifestUpdater.reset();
+                }
             });
         })
     });
