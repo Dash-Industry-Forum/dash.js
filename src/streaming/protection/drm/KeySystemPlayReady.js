@@ -54,7 +54,7 @@ function KeySystemPlayReady(config) {
     const settings = config.settings;
 
     function checkConfig() {
-        if (!BASE64 || !BASE64.hasOwnProperty('decodeArray') || !BASE64.hasOwnProperty('decodeArray')) {
+        if (!BASE64 || !['decode', 'decodeArray', 'encode'].every((name) => typeof BASE64[name] === 'function')) {
             throw new Error('Missing config parameter(s)');
         }
     }

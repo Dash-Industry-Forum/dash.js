@@ -96,18 +96,22 @@ describe('KeySystemPlayReady', () => {
     });
 
     describe('with an incomplete BASE64', () => {
-        it('throws from getInitData when BASE64 has no decodeArray', () => {
-            const keySystem = KeySystemPlayReady(context).getInstance({ BASE64: { decode: BASE64.decode } });
+        const METHODS = [
+            ['getInitData', (keySystem) => keySystem.getInitData({})],
+            ['getLicenseRequestFromMessage', (keySystem) => keySystem.getLicenseRequestFromMessage(new ArrayBuffer(0))],
+            ['getCDMData', (keySystem) => keySystem.getCDMData(CDM_DATA)]
+        ];
 
-            expect(() => keySystem.getInitData({})).toThrow('Missing config parameter(s)');
-        });
+        ['decode', 'decodeArray', 'encode'].forEach((missing) => {
+            METHODS.forEach(([method, call]) => {
+                it(`throws from ${method} when BASE64 has no ${missing}`, () => {
+                    const incomplete = { ...BASE64 };
+                    delete incomplete[missing];
+                    const keySystem = KeySystemPlayReady(context).getInstance({ BASE64: incomplete });
 
-        it('throws a TypeError from getCDMData when BASE64 has decodeArray but no encode', () => {
-            const keySystem = KeySystemPlayReady(context).getInstance({ BASE64: { decodeArray: BASE64.decodeArray } });
-
-            // Current behaviour, not the intended one (#5257): checkConfig tests decodeArray twice, so a BASE64
-            // without encode or decode passes the check and the call fails later with a TypeError
-            expect(() => keySystem.getCDMData(CDM_DATA)).toThrow(TypeError);
+                    expect(() => call(keySystem)).toThrow('Missing config parameter(s)');
+                });
+            });
         });
     });
 
