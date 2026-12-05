@@ -109,7 +109,7 @@ dash.js ships with predefined configuration files. They are located in `test/fun
 | `advanced/seek-in-gaps`                  | Checks playback of MPDs that contain gaps in the timeline or create gaps in the media buffer. The player should recover from such situations.                 |
 | `audio/initial-audio`                    | Define an initial audio language and expect the player to choose this language at playback start.                                                             |
 | `audio/switch-audio`                     | Switch the audio language during playback and expect the player to download the right media segments.                                                         |
-| `buffer/buffer-cleanup`                  | Play the stream for some time and expect the buffer level to stay withing the predefined tolerance.                                                           |
+| `buffer/buffer-cleanup`                  | Play the stream for some time and expect the buffer level to stay within the predefined tolerance.                                                           |
 | `buffer/initial-buffer-target`           | Set an initial buffer target and expect the player to build the buffer before starting playback.                                                              |
 | `feature-support/cmcd`                   | Checks if CMCD parameters are included in outgoing segment requests if enabled.                                                                               |
 | `feature-support/emsg-triggered`         | Checks if EMSG events are correctly parsed and dispatched to the application.                                                                                 |
