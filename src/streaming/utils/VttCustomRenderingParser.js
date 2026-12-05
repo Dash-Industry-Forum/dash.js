@@ -32,25 +32,19 @@ import FactoryMaker from '../../core/FactoryMaker.js';
 
 function VttCustomRenderingParser() {
 
-    let instance,
-        vttjs;
+    let instance;
 
-    function setup() {
-        try {
-            if (window && window.WebVTT && window.WebVTT.Parser) {
-                vttjs = new window.WebVTT.Parser(
-                    window,
-                    window.vttjs,
-                    window.WebVTT.StringDecoder()
-                );
-            }
-        } catch (e) {
-
-        }
+    function createParser() {
+        return new window.WebVTT.Parser(
+            window,
+            window.vttjs,
+            window.WebVTT.StringDecoder()
+        );
     }
 
     function parse(data) {
-        let cues = [];
+        const cues = [];
+        const vttjs = createParser();
         vttjs.oncue = function (cue) {
             cue.start = cue.startTime;
             cue.end = cue.endTime;
@@ -60,10 +54,11 @@ function VttCustomRenderingParser() {
                 line: cue.line,
                 position: cue.position,
                 size: cue.size
-            }
+            };
             cues.push(cue);
         };
         vttjs.parse(data);
+        vttjs.flush();
 
         return cues;
     }
@@ -72,7 +67,6 @@ function VttCustomRenderingParser() {
         parse
     };
 
-    setup();
     return instance;
 }
 
