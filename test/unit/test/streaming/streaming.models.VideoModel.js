@@ -1,100 +1,105 @@
+import { describe, it, beforeEach, afterEach, expect, vi } from 'vite-plus/test';
 import VideoModel from '../../../../src/streaming/models/VideoModel.js';
 import VideoElementMock from '../../mocks/VideoElementMock.js';
 import Settings from '../../../../src/core/Settings.js';
 import Constants from '../../../../src/streaming/constants/Constants.js';
 
-import {expect} from 'chai';
-
 describe('VideoModel', () => {
-    const context = {};
-    const videoModel = VideoModel(context).getInstance();
-    const videoElementMock = new VideoElementMock();
-    const settings = Settings(context).getInstance();
+    const { HAVE_NOTHING, HAVE_FUTURE_DATA } = Constants.VIDEO_ELEMENT_READY_STATES;
+    let context;
+    let settings;
+    let videoElementMock;
+
+    function createUnderTest() {
+        const videoModel = VideoModel(context).getInstance();
+        videoModel.setElement(videoElementMock);
+        return videoModel;
+    }
+
+    function enableSyntheticStallEvents(ignoreReadyState) {
+        settings.update({ streaming: { buffer: { syntheticStallEvents: { enabled: true, ignoreReadyState } } } });
+    }
 
     beforeEach(() => {
-        videoModel.setElement(videoElementMock);
+        context = {};
+        settings = Settings(context).getInstance();
+        videoElementMock = new VideoElementMock();
     });
 
     afterEach(() => {
-        videoModel.reset();
-        videoElementMock.reset();
-        settings.reset();
+        VideoModel(context).getInstance().reset();
     });
 
-    describe('setPlaybackRate()', () => {
-        it('Should always set playback rate even when not in ready state if ignoring ready state', () => {
-            videoElementMock.playbackRate = 1;
-            videoElementMock.readyState = Constants.VIDEO_ELEMENT_READY_STATES.HAVE_NOTHING;
+    describe('setElement', () => {
+        // The old test file set the same element on a shared instance before every test, which covered this path
+        it('keeps the stored element when the same element is set again', () => {
+            const videoModel = createUnderTest();
 
-            videoModel.setPlaybackRate(0, true);
-            expect(videoElementMock.playbackRate).to.equal(0);
-        });
+            videoModel.setElement(videoElementMock);
 
-        it('Should set playback rate if the video element is in ready state', () => {
-            videoElementMock.playbackRate = 1;
-            videoElementMock.readyState = Constants.VIDEO_ELEMENT_READY_STATES.HAVE_FUTURE_DATA;
-            
-            videoModel.setPlaybackRate(0.5, false);
-            expect(videoElementMock.playbackRate).to.equal(0.5);
+            expect(videoModel.getElement()).toBe(videoElementMock);
         });
     });
 
-    describe('setStallState()', () => {        
-        describe('syntheticStallEvents enabled', () => {            
-            beforeEach(() => {
-                settings.update({
-                    streaming: { buffer: { syntheticStallEvents: { enabled: true, ignoreReadyState: false } } }
-                });
-                videoModel.setConfig({ settings });
-            })
-
-            it('Should set playback rate to 0 on stall if video element is in ready state', () => {
+    describe('setPlaybackRate', () => {
+        [
+            { readyState: HAVE_NOTHING, ignoreReadyState: true, rate: 0 },
+            { readyState: HAVE_FUTURE_DATA, ignoreReadyState: false, rate: 0.5 }
+        ].forEach(({ readyState, ignoreReadyState, rate }) => {
+            it(`sets the rate at ready state ${readyState} when ignoreReadyState is ${ignoreReadyState}`, () => {
+                const videoModel = createUnderTest();
                 videoElementMock.playbackRate = 1;
-                videoElementMock.readyState = Constants.VIDEO_ELEMENT_READY_STATES.HAVE_FUTURE_DATA;
+                videoElementMock.readyState = readyState;
 
-                videoModel.setStallState('video', true);
+                videoModel.setPlaybackRate(rate, ignoreReadyState);
 
-                expect(videoElementMock.playbackRate).to.equal(0);
+                expect(videoElementMock.playbackRate).toBe(rate);
             });
+        });
+    });
 
-            it('Should emit a waiting event on stall if video element is in ready state', (done) => {
-                videoElementMock.readyState = Constants.VIDEO_ELEMENT_READY_STATES.HAVE_FUTURE_DATA;
+    describe('setStallState with synthetic stall events enabled', () => {
+        it('sets the playback rate to 0 on stall when the element has future data', () => {
+            enableSyntheticStallEvents(false);
+            const videoModel = createUnderTest();
+            videoModel.setConfig({ settings });
+            videoElementMock.playbackRate = 1;
+            videoElementMock.readyState = HAVE_FUTURE_DATA;
 
-                const onWaiting = () => {
-                    videoElementMock.removeEventListener('waiting', onWaiting);
-                    done();
-                };
-                videoElementMock.addEventListener('waiting', onWaiting);
+            videoModel.setStallState('video', true);
 
-                videoModel.setStallState('video', true);
-            });
+            expect(videoElementMock.playbackRate).toBe(0);
+        });
 
-            it('Should emit a playing event on stall end even if not in ready state if ignoring ready state', (done) => {
-                settings.update({
-                    streaming: { buffer: { syntheticStallEvents: { enabled: true, ignoreReadyState: true } } }
-                });
-                
-                videoElementMock.readyState = Constants.VIDEO_ELEMENT_READY_STATES.HAVE_NOTHING;
+        it('dispatches a waiting event on stall when the element has future data', () => {
+            enableSyntheticStallEvents(false);
+            const videoModel = createUnderTest();
+            videoModel.setConfig({ settings });
+            videoElementMock.readyState = HAVE_FUTURE_DATA;
+            const onWaiting = vi.fn();
+            videoElementMock.addEventListener('waiting', onWaiting);
 
-                const onPlaying = () => {
-                    videoElementMock.removeEventListener('playing', onPlaying);
-                    done();
-                }
+            videoModel.setStallState('video', true);
+
+            expect(onWaiting).toHaveBeenCalledOnce();
+        });
+
+        [
+            { readyState: HAVE_NOTHING, ignoreReadyState: true },
+            { readyState: HAVE_FUTURE_DATA, ignoreReadyState: false }
+        ].forEach(({ readyState, ignoreReadyState }) => {
+            it(`dispatches a playing event on stall end at ready state ${readyState} when ignoreReadyState is ` +
+                `${ignoreReadyState}`, () => {
+                enableSyntheticStallEvents(ignoreReadyState);
+                const videoModel = createUnderTest();
+                videoModel.setConfig({ settings });
+                videoElementMock.readyState = readyState;
+                const onPlaying = vi.fn();
                 videoElementMock.addEventListener('playing', onPlaying);
 
                 videoModel.setStallState('video', false);
-            });
 
-            it('Should emit a playing event on stall end if video element is in ready state', (done) => {
-                videoElementMock.readyState = Constants.VIDEO_ELEMENT_READY_STATES.HAVE_FUTURE_DATA;
-
-                const onPlaying = () => {
-                    videoElementMock.removeEventListener('playing', onPlaying);
-                    done();
-                }
-                videoElementMock.addEventListener('playing', onPlaying);
-
-                videoModel.setStallState('video', false);
+                expect(onPlaying).toHaveBeenCalledOnce();
             });
         });
     });

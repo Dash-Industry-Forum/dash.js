@@ -1,128 +1,112 @@
-import SpecHelper from '../../helpers/SpecHelper.js';
+import { describe, it, beforeEach, afterEach, expect, vi } from 'vite-plus/test';
 import VoHelper from '../../helpers/VOHelper.js';
 import EventBus from '../../../../src/core/EventBus.js';
 import Events from '../../../../src/core/events/Events.js';
 import FragmentModel from '../../../../src/streaming/models/FragmentModel.js';
-import {HTTPRequest} from '../../../../src/streaming/vo/metrics/HTTPRequest.js';
 import Debug from '../../../../src/core/Debug.js';
 import DashMetricsMock from '../../mocks/DashMetricsMock.js';
 
-import { expect, vi } from 'vite-plus/test';
-import sinon from 'sinon';
-
-
-
-describe('FragmentModel', function () {
-    const specHelper = new SpecHelper();
+describe('FragmentModel', () => {
     const voHelper = new VoHelper();
-    const initRequest = voHelper.getInitRequest();
-    const mediaRequest = voHelper.getMediaRequest();
-    const completeInitRequest = voHelper.getCompleteRequest(HTTPRequest.INIT_SEGMENT_TYPE);
-    const context = {};
-    const debug = Debug(context).getInstance();
-    const eventBus = EventBus(context).getInstance();
-    let fragmentModel = FragmentModel(context).create({
-        streamInfo: { id: 'streamId' },
-        type: 'video',
-        dashMetrics: new DashMetricsMock(),
-        eventBus: eventBus,
-        events: Events,
-        debug: debug
+    let context;
+    let eventBus;
+    let fragmentLoader;
+    let fragmentModel;
+
+    function createUnderTest(overrides = {}) {
+        return FragmentModel(context).create({
+            streamInfo: { id: 'streamId' },
+            type: 'video',
+            dashMetrics: new DashMetricsMock(),
+            fragmentLoader,
+            eventBus,
+            events: Events,
+            debug: Debug(context).getInstance(),
+            ...overrides
+        });
+    }
+
+    beforeEach(() => {
+        context = {};
+        eventBus = EventBus(context).getInstance();
+        fragmentLoader = { load: vi.fn(), abort: vi.fn(), reset: vi.fn(), resetInitialSettings: vi.fn() };
     });
 
-    it('should not have any loading, executed, canceled or failed requests', function () {
-        const expectedValue = 0;
-
-        expect(fragmentModel.getRequests().length).to.be.equal(expectedValue);
-        expect(fragmentModel.getRequests({ state: FragmentModel.FRAGMENT_MODEL_LOADING }).length)
-            .to.be.equal(expectedValue);
-        expect(fragmentModel.getRequests({ state: FragmentModel.FRAGMENT_MODEL_EXECUTED }).length)
-            .to.be.equal(expectedValue);
-        expect(fragmentModel.getRequests({ state: FragmentModel.FRAGMENT_MODEL_CANCELED }).length)
-            .to.be.equal(expectedValue);
-        expect(fragmentModel.getRequests({ state: FragmentModel.FRAGMENT_MODEL_FAILED }).length)
-            .to.be.equal(expectedValue);
-    });
-
-    it('should return false when isFragmentLoaded is called and request is undefined', () => {
-        const isFragmentLoaded = fragmentModel.isFragmentLoaded();
-
-        expect(isFragmentLoaded).to.be.false;
-    });
-
-    it('should return false when isFragmentLoaded is called and request is undefined but executedRequests is not empty', () => {
-        fragmentModel.executeRequest(completeInitRequest);
-        const isFragmentLoaded = fragmentModel.isFragmentLoaded();
-
-        expect(isFragmentLoaded).to.be.false;
+    afterEach(() => {
         fragmentModel.reset();
     });
 
+    describe('getRequests', () => {
+        [
+            { name: 'no filter', filter: undefined },
+            { name: 'loading', filter: { state: FragmentModel.FRAGMENT_MODEL_LOADING } },
+            { name: 'executed', filter: { state: FragmentModel.FRAGMENT_MODEL_EXECUTED } },
+            { name: 'canceled', filter: { state: FragmentModel.FRAGMENT_MODEL_CANCELED } },
+            { name: 'failed', filter: { state: FragmentModel.FRAGMENT_MODEL_FAILED } }
+        ].forEach(({ name, filter }) => {
+            it(`returns no requests for ${name} after creation`, () => {
+                fragmentModel = createUnderTest();
 
-    describe('when a request has been passed for executing', function () {
-        const loader = {
-            load: () => {
-            }, abort: () => {
-            }, reset: () => {
-            },
-            resetInitialSettings: () => {
+                const requests = fragmentModel.getRequests(filter);
 
-            }
-        };
-        const delay = specHelper.getExecutionDelay();
-        let clock;
-
-        beforeEach(function () {
-            fragmentModel = FragmentModel(context).create({
-                streamInfo: { id: 'streamId' },
-                type: 'video',
-                dashMetrics: new DashMetricsMock(),
-                fragmentLoader: loader,
-                eventBus: eventBus,
-                events: Events,
-                debug: debug
+                expect(requests).toEqual([]);
             });
-            clock = sinon.useFakeTimers();
-
-            setTimeout(function () {
-                fragmentModel.executeRequest(initRequest);
-                fragmentModel.executeRequest(mediaRequest);
-            }, delay);
         });
-
-        afterEach(function () {
-            clock.restore();
-            fragmentModel.reset();
-        });
-
-        it('should fire loadingStarted event a request', function () {
-            const spy = vi.fn();
-
-            eventBus.on(Events.FRAGMENT_LOADING_STARTED, spy);
-
-            clock.tick(delay + 1);
-            eventBus.off(Events.FRAGMENT_LOADING_STARTED, spy);
-
-            expect(spy).toHaveBeenCalled();
-        });
-
-        it('should add the request to loading requests', function () {
-            clock.tick(delay + 1);
-
-            const loadingRequests = fragmentModel.getRequests({ state: FragmentModel.FRAGMENT_MODEL_LOADING });
-
-            expect(loadingRequests.length).to.be.equal(2);
-        });
-
-        it('should be able to abort loading requests', function () {
-            clock.tick(delay + 1);
-
-            fragmentModel.abortRequests();
-            const loadingRequests = fragmentModel.getRequests({ state: FragmentModel.FRAGMENT_MODEL_LOADING });
-
-            expect(loadingRequests.length).to.be.equal(0);
-        });
-
     });
 
+    describe('isFragmentLoaded', () => {
+        it('returns false when the request is undefined', () => {
+            fragmentModel = createUnderTest();
+
+            const isFragmentLoaded = fragmentModel.isFragmentLoaded();
+
+            expect(isFragmentLoaded).toBe(false);
+        });
+
+        it('returns false when the request is undefined although executed requests exist', () => {
+            fragmentModel = createUnderTest();
+            const initRequest = voHelper.getInitRequest();
+            fragmentModel.executeRequest(initRequest);
+            eventBus.trigger(Events.LOADING_COMPLETED, { sender: fragmentLoader, request: initRequest, response: {} });
+            expect(fragmentModel.getRequests({ state: FragmentModel.FRAGMENT_MODEL_EXECUTED })).toEqual([initRequest]);
+
+            const isFragmentLoaded = fragmentModel.isFragmentLoaded();
+
+            expect(isFragmentLoaded).toBe(false);
+        });
+    });
+
+    describe('executeRequest', () => {
+        it('triggers FRAGMENT_LOADING_STARTED for a download request', () => {
+            fragmentModel = createUnderTest();
+            const onStarted = vi.fn();
+            eventBus.on(Events.FRAGMENT_LOADING_STARTED, onStarted);
+
+            fragmentModel.executeRequest(voHelper.getInitRequest());
+            fragmentModel.executeRequest(voHelper.getMediaRequest());
+
+            expect(onStarted).toHaveBeenCalled();
+        });
+
+        it('adds the download requests to the loading requests', () => {
+            fragmentModel = createUnderTest();
+
+            fragmentModel.executeRequest(voHelper.getInitRequest());
+            fragmentModel.executeRequest(voHelper.getMediaRequest());
+
+            expect(fragmentModel.getRequests({ state: FragmentModel.FRAGMENT_MODEL_LOADING }).length).toBe(2);
+        });
+    });
+
+    describe('abortRequests', () => {
+        it('removes all loading requests', () => {
+            fragmentModel = createUnderTest();
+            fragmentModel.executeRequest(voHelper.getInitRequest());
+            fragmentModel.executeRequest(voHelper.getMediaRequest());
+
+            fragmentModel.abortRequests();
+
+            expect(fragmentModel.getRequests({ state: FragmentModel.FRAGMENT_MODEL_LOADING })).toEqual([]);
+        });
+    });
 });

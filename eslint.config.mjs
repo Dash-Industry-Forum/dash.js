@@ -17,7 +17,6 @@ const DONE_CALLBACK_FILES = [
     'test/unit/test/streaming/streaming.controllers.TimeSyncController.js',
     'test/unit/test/streaming/streaming.controllers.XLinkController.js',
     'test/unit/test/streaming/streaming.models.MetricsModel.js',
-    'test/unit/test/streaming/streaming.models.VideoModel.js',
     'test/unit/test/streaming/streaming.utils.CapabilitiesFilter.js'
 ];
 const NO_EXPECT_FILES = [
@@ -33,8 +32,7 @@ const NO_EXPECT_FILES = [
     'test/unit/test/streaming/streaming.controllers.PlaybackControllers.js',
     'test/unit/test/streaming/streaming.controllers.ServiceDescriptionController.js',
     'test/unit/test/streaming/streaming.controllers.SourceBufferSink.js',
-    'test/unit/test/streaming/streaming.controllers.TimeSyncController.js',
-    'test/unit/test/streaming/streaming.models.VideoModel.js'
+    'test/unit/test/streaming/streaming.controllers.TimeSyncController.js'
 ];
 
 // A typed array may be a view on a part of its buffer, so its .buffer can hold bytes outside the view
