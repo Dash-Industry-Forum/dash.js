@@ -1,39 +1,45 @@
+import { describe, it, beforeEach, expect } from 'vite-plus/test';
 import MetricSerialiser from '../../../../src/streaming/metrics/utils/MetricSerialiser.js';
-import {HTTPRequest} from '../../../../src/streaming/vo/metrics/HTTPRequest.js';
+import { HTTPRequest } from '../../../../src/streaming/vo/metrics/HTTPRequest.js';
 
-import {expect} from 'chai';
+describe('MetricSerialiser', () => {
+    let context;
 
-const context = {};
-const metricSerialiser = MetricSerialiser(context).getInstance();
+    function createUnderTest() {
+        return MetricSerialiser(context).getInstance();
+    }
 
-describe('MetricSerialiser', function () {
+    beforeEach(() => {
+        context = {};
+    });
 
     describe('serialise', () => {
-        it('should correctly serialise a List', () => {
-            const list = {'key': [{'a': 'x'}, {'b': 'y'}]};
-            const expected = 'key=a%3Dx,b%3Dy';
+        it('serialises a list of objects as comma-separated, URI-encoded entries', () => {
+            const metricSerialiser = createUnderTest();
+            const list = { 'key': [{ 'a': 'x' }, { 'b': 'y' }] };
 
             const actual = metricSerialiser.serialise(list);
 
-            expect(actual).to.equal(expected); // jshint ignore:line
+            expect(actual).toBe('key=a%3Dx,b%3Dy');
         });
 
-        it('should not serialise keys starting with _', () => {
-            const entry = {'_key': 'value'};
-            const expected = '';
+        it('leaves out keys starting with _', () => {
+            const metricSerialiser = createUnderTest();
+            const entry = { '_key': 'value' };
 
             const actual = metricSerialiser.serialise(entry);
 
-            expect(actual).to.equal(expected); // jshint ignore:line
+            expect(actual).toBe('');
         });
 
-        it('should not serialise CMSD data of an HttpList entry', () => {
+        it('leaves out the CMSD data of an HttpList entry', () => {
+            const metricSerialiser = createUnderTest();
             const entry = new HTTPRequest();
             entry._cmsd = { dynamic: { etp: 5000 } };
 
             const actual = metricSerialiser.serialise(entry);
 
-            expect(actual).to.not.match(/(^|&)_?cmsd=/);
+            expect(actual).not.toMatch(/(^|&)_?cmsd=/);
         });
     });
 });

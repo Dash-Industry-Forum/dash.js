@@ -1,21 +1,28 @@
+import { describe, it, beforeEach, expect } from 'vite-plus/test';
 import ManifestParsing from '../../../../src/streaming/metrics/utils/ManifestParsing.js';
 import AdapterMock from '../../mocks/AdapterMock.js';
 
-import {expect} from 'chai';
+describe('ManifestParsing', () => {
+    let context;
 
-const context = {};
-const manifestParsing = ManifestParsing(context).getInstance({
-    adapter: new AdapterMock()
-});
+    function createUnderTest(overrides = {}) {
+        return ManifestParsing(context).getInstance({
+            adapter: new AdapterMock(),
+            ...overrides
+        });
+    }
 
-describe('ManifestParsing', function () {
+    beforeEach(() => {
+        context = {};
+    });
 
     describe('getMetrics', () => {
-        it('should return an empty array if no manifest is used', () => {
+        it('returns an empty array when no manifest is given', () => {
+            const manifestParsing = createUnderTest();
+
             const metrics = manifestParsing.getMetrics();
 
-            expect(metrics).to.be.instanceOf(Array);
-            expect(metrics).to.be.empty;
+            expect(metrics).toEqual([]);
         });
     });
 });
