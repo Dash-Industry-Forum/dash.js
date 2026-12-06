@@ -5,7 +5,7 @@ import Constants from '../../../../src/streaming/constants/Constants.js';
 import Debug from '../../../../src/core/Debug.js';
 import Settings from '../../../../src/core/Settings.js';
 
-const { MOOF_PARSING, DOWNLOADED_DATA, AAST } = Constants.LOW_LATENCY_DOWNLOAD_TIME_CALCULATION_MODE;
+const { MOOF_PARSING, DOWNLOADED_DATA } = Constants.LOW_LATENCY_DOWNLOAD_TIME_CALCULATION_MODE;
 const SEGMENT_URL = 'https://cdn.example.com/video/segment-1.m4s';
 
 function toDownloadedData(pairs) {
@@ -583,7 +583,7 @@ describe('FetchLoader', () => {
         });
 
         it('reports no download time when the calculation mode is neither moof parsing nor downloaded data', async () => {
-            setCalculationMode(AAST);
+            setCalculationMode('unknownMode');
             const reader = createReader([
                 { bytes: createBox('mdat', 100), at: 100 },
                 { bytes: createBox('mdat', 100), at: 110 },
