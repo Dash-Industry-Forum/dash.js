@@ -581,22 +581,6 @@ describe('FetchLoader', () => {
             // the 2 gaps: (200 - 100) / 3 = 33.3. Only the gap of 10 counts
             expect(finalProgressEvent(request).time).toBe(10);
         });
-
-        it('reports no download time when the calculation mode is neither moof parsing nor downloaded data', async () => {
-            setCalculationMode('unknownMode');
-            const reader = createReader([
-                { bytes: createBox('mdat', 100), at: 100 },
-                { bytes: createBox('mdat', 100), at: 110 },
-                { bytes: createBox('mdat', 100), at: 200 }
-            ]);
-            stubFetch(createFetchResponse({ reader }));
-            const fetchLoader = createUnderTest();
-            const request = createRequest();
-
-            await loadUntilEnd(fetchLoader, request);
-
-            expect(finalProgressEvent(request)).toEqual(expect.objectContaining({ loaded: 300, time: null }));
-        });
     });
 
     describe('moof parsing download time', () => {
@@ -630,6 +614,19 @@ describe('FetchLoader', () => {
 
             // chunk throughputs 8 * 100 / 10 = 80 and 8 * 100 / 5 = 160 bit/ms, average 120; 300 bytes * 8 / 120
             expect(finalEvent).toEqual({ loaded: 300, total: 300, lengthComputable: true, time: 20 });
+        });
+
+        it('warns and falls back to moof parsing when the calculation mode is unknown', async () => {
+            const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn() };
+            vi.spyOn(Debug(context).getInstance(), 'getLogger').mockReturnValue(logger);
+            setCalculationMode('lowLatencyDownloadTimeCalculationModeAast');
+            const reader = createChunkedReader([[100, 110], [120, 125], [140, 141.5]]);
+
+            const finalEvent = await loadChunks(reader);
+
+            expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('lowLatencyDownloadTimeCalculationModeAast'));
+            // same result as with moof parsing: 300 bytes * 8 / 120 bit/ms
+            expect(finalEvent.time).toBe(20);
         });
 
         it('passes the moof and mdat of each chunk on together as progress data', async () => {
