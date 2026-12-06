@@ -101,8 +101,8 @@ describe('MetricsHandlerFactory', () => {
         it('throws when a handler cannot be created and no debug is configured', () => {
             const factory = createUnderTest({ debug: undefined });
 
-            // Current behaviour, not the intended one: without config.debug the logger is an empty object, so the
-            // catch block throws a TypeError from logger.error instead of returning null.
+            // Current behaviour, not the intended one (#5299): without config.debug the logger is an empty object, so
+            // the catch block throws a TypeError from logger.error instead of returning null.
             expect(() => factory.create('Unknown', reportingController)).toThrow(TypeError);
         });
     });

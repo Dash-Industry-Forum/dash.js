@@ -166,7 +166,7 @@ describe('MetricsCollectionController', () => {
 
             updateManifest([ENTRY_C, ENTRY_B]);
 
-            // Current behaviour, not the intended one: splice() gets the JSON key instead of its index, so it
+            // Current behaviour, not the intended one (#5297): splice() gets the JSON key instead of its index, so it
             // removes the first key (A) from the removal list; B is reset although still in the manifest, A is kept
             expect(controllerFor(ENTRY_A).reset).not.toHaveBeenCalled();
             expect(controllerFor(ENTRY_B).reset).toHaveBeenCalledOnce();

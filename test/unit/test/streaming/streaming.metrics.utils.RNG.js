@@ -63,7 +63,7 @@ describe('RNG', () => {
             { name: 'scales the value to [min, max]', args: [10, 20], expected: 12.5 },
             { name: 'uses 0 as min when min is missing', args: [undefined, 8], expected: 2 },
             { name: 'uses 1 as max when max is missing', args: [0.5], expected: 0.625 },
-            // Current behaviour, not the intended one: a max of 0 is falsy and replaced by 1
+            // Current behaviour, not the intended one (#5299): a max of 0 is falsy and replaced by 1
             { name: 'uses 1 as max when max is 0', args: [-1, 0], expected: -0.5 }
         ].forEach(({ name, args, expected }) => {
             it(name, () => {

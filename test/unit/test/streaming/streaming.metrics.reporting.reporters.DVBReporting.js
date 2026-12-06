@@ -130,8 +130,8 @@ describe('DVBReporting', () => {
 
             reporting.report(MetricsConstants.DVB_ERRORS, { errorcode: 'C03' });
 
-            // Current behaviour, not the intended one: the code comment (TS 103 285 clause 10.12.3.4) says an absent
-            // @probability means 1000. Only the Reporting vo default of 1000 hides this for parsed MPDs.
+            // Current behaviour, not the intended one (#5299): the code comment (TS 103 285 clause 10.12.3.4) says an
+            // absent @probability means 1000. Only the Reporting vo default of 1000 hides this for parsed MPDs.
             expect(requests).toHaveLength(0);
         });
 
@@ -256,7 +256,7 @@ describe('DVBReporting', () => {
             throwOnOpen = true;
             const reporting = createUnderTest();
 
-            // Current behaviour, not the intended one: the catch block calls req.onerror() before onerror is
+            // Current behaviour, not the intended one (#5298): the catch block calls req.onerror() before onerror is
             // assigned, so a TypeError escapes instead of the failure handling ending the reporting.
             expect(() => reporting.report(MetricsConstants.DVB_ERRORS, { errorcode: 'C03' })).toThrow(TypeError);
         });

@@ -101,7 +101,7 @@ describe('DVBErrorsHandler', () => {
         it('has no factory name, so it cannot be replaced by name', () => {
             const handler = DVBErrorsHandler(context).create({ eventBus, metricsConstants: MetricsConstants });
 
-            // Current behaviour, not the intended one: DVBErrorsHandler sets no __dashjs_factory_name, so its
+            // Current behaviour, not the intended one (#5299): DVBErrorsHandler sets no __dashjs_factory_name, so its
             // class factory is stored under the key "undefined" and cannot be extended by name.
             expect(handler.getClassName()).toBeUndefined();
         });
