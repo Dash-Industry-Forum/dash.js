@@ -54,15 +54,18 @@ describe('CmsdModel', () => {
             expect(onStaticHeader).toHaveBeenCalledWith(expect.objectContaining({ ot: 'v', du: true }));
         });
 
-        it('adds the event type to the returned CMSD-Static params when the event has a listener', () => {
-            EventBus(context).getInstance().on(Events.CMSD_STATIC_HEADER, vi.fn());
+        it('does not add the event type to the returned CMSD-Static params', () => {
+            const onStaticHeader = vi.fn();
+            EventBus(context).getInstance().on(Events.CMSD_STATIC_HEADER, onStaticHeader);
             const cmsdModel = createUnderTest();
 
             const result = cmsdModel.parseResponseHeaders({ [CMSD_STATIC]: 'ot=v' }, 'video');
 
-            // Current behaviour, not the intended one (#5295): the params object is dispatched as the event payload and
-            // EventBus.trigger writes the event type into it, so the result has a `type` param the header did not have
-            expect(result.static).toEqual({ ot: 'v', type: Events.CMSD_STATIC_HEADER });
+            expect(onStaticHeader).toHaveBeenCalledWith(expect.objectContaining({
+                ot: 'v',
+                type: Events.CMSD_STATIC_HEADER
+            }));
+            expect(result.static).toEqual({ ot: 'v' });
         });
 
         it('returns the params of the last CMSD-Dynamic entry, written by the hop closest to the client', () => {
@@ -140,13 +143,22 @@ describe('CmsdModel', () => {
                     expect(cmsdModel[getter]('audio')).toBe(none);
                 });
 
-                it(`returns ${none} when the ${key} value is 0`, () => {
+                it(`returns 0 when the ${key} value is 0`, () => {
                     const cmsdModel = createUnderTest();
 
                     cmsdModel.parseResponseHeaders(dynamicHeader(`${key}=0`), 'video');
 
-                    // Current behaviour, not the intended one (#5295): a received 0 counts as missing
-                    expect(cmsdModel[getter]('video')).toBe(none);
+                    expect(cmsdModel[getter]('video')).toBe(0);
+                });
+
+                it(`prefers an object-specific ${key}=0 over a nonzero stream-level value`, () => {
+                    const cmsdModel = createUnderTest();
+
+                    cmsdModel.parseResponseHeaders(dynamicHeader(`${key}=3000`));
+                    cmsdModel.parseResponseHeaders(dynamicHeader(`${key}=0`), 'video');
+
+                    expect(cmsdModel[getter]('video')).toBe(0);
+                    expect(cmsdModel[getter]('audio')).toBe(3000);
                 });
             });
         });
