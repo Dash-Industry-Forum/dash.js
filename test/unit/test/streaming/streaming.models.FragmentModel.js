@@ -77,7 +77,8 @@ describe('FragmentModel', () => {
     });
 
     afterEach(() => {
-        fragmentModel.reset();
+        fragmentModel?.reset();
+        fragmentModel = undefined;
     });
 
     describe('creation', () => {

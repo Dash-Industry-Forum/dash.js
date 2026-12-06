@@ -604,14 +604,26 @@ describe('VideoModel', () => {
             it('restores the rate without dispatching playing when the element is paused', () => {
                 enableSyntheticStallEvents(true);
                 const videoModel = createUnderTest();
+                videoModel.setStallState('video', true);
                 element.paused = true;
-                element.playbackRate = 0;
                 const onPlaying = listenOnElement('playing');
 
                 videoModel.setStallState('video', false);
 
                 expect(element.playbackRate).toBe(1);
                 expect(onPlaying).not.toHaveBeenCalled();
+            });
+
+            it('overwrites the playback rate when a stream that never stalled ends its stall', () => {
+                enableSyntheticStallEvents(true);
+                const videoModel = createUnderTest();
+                element.playbackRate = 1.5;
+
+                videoModel.setStallState('video', false);
+
+                // Current behaviour, not the intended one (#5293): resume() runs although nothing was stalled and sets
+                // the rate saved at the last stall, or 1 if there was none
+                expect(element.playbackRate).toBe(1);
             });
 
             it('waits for canplay before it resumes when the element lacks future data', () => {

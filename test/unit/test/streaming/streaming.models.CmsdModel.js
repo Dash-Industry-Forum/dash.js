@@ -145,6 +145,7 @@ describe('CmsdModel', () => {
 
                     cmsdModel.parseResponseHeaders(dynamicHeader(`${key}=0`), 'video');
 
+                    // Current behaviour, not the intended one (#5295): a received 0 counts as missing
                     expect(cmsdModel[getter]('video')).toBe(none);
                 });
             });
