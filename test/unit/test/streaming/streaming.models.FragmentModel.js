@@ -237,9 +237,9 @@ describe('FragmentModel', () => {
 
                 const result = fragmentModel.getRequests({ state: FRAGMENT_MODEL_EXECUTED, time: 4.3 });
 
-                // Current behaviour, not the intended one: the threshold of the first request checked (0.1 s for the
-                // last request) is kept for all earlier requests, so time 4.3 misses the first request although its
-                // own threshold of 0.5 s covers it
+                // Current behaviour, not the intended one (#5292): the threshold of the first request checked (0.1 s
+                // for the last request) is kept for all earlier requests, so time 4.3 misses the first request although
+                // its own threshold of 0.5 s covers it
                 expect(result).toEqual([null]);
             });
         });
@@ -315,8 +315,9 @@ describe('FragmentModel', () => {
 
             const isFragmentLoaded = fragmentModel.isFragmentLoaded(request);
 
-            // Current behaviour, not the intended one: the init comparison (same representation id) also applies to
-            // media requests, so any segment of a representation counts as loaded once one segment of it was
+            // Current behaviour, not the intended one (#5292): the init comparison (same representation id) also
+            // applies to media requests, so any segment of a representation counts as loaded once one segment of it was
+            // executed
             expect(isFragmentLoaded).toBe(true);
         });
     });
@@ -608,8 +609,8 @@ describe('FragmentModel', () => {
 
             completeRequest(createMediaRequest({ index: 7, startTime: 28 }));
 
-            // Current behaviour, not the intended one: indexOf returns -1 for an unknown request and splice(-1, 1)
-            // drops the last loading request, which is still being loaded
+            // Current behaviour, not the intended one (#5292): indexOf returns -1 for an unknown request and
+            // splice(-1, 1) drops the last loading request, which is still being loaded
             expect(getLoading()).toEqual([]);
         });
     });

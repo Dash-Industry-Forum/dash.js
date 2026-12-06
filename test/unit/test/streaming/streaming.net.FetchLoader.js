@@ -310,7 +310,7 @@ describe('FetchLoader', () => {
             await vi.advanceTimersByTimeAsync(1000);
             vi.useRealTimers();
 
-            // Current behaviour, not the intended one: the XHRLoader applies request.timeout
+            // Current behaviour, not the intended one (#5290): the XHRLoader applies request.timeout
             // (streaming.fragmentRequestTimeout), the FetchLoader ignores it, so a stalled request never ends
             expect(reader.read).toHaveBeenCalledOnce();
             expect(request.customData.ontimeout).not.toHaveBeenCalled();
@@ -535,8 +535,8 @@ describe('FetchLoader', () => {
             await loadUntilEnd(fetchLoader, request, response);
 
             expect(progressEventsWithData(request).map((event) => new Uint8Array(event.data))).toEqual([mdat]);
-            // Current behaviour, not the intended one: response.data is the buffer behind the remaining subarray,
-            // so the mdat that was already passed on as progress data is delivered a second time
+            // Current behaviour, not the intended one (#5291): response.data is the buffer behind the remaining
+            // subarray, so the mdat that was already passed on as progress data is delivered a second time
             expect(new Uint8Array(response.data)).toEqual(chunk);
         });
 
@@ -741,7 +741,7 @@ describe('FetchLoader', () => {
             request.customData.abort();
 
             expect(reader.cancel).toHaveBeenCalledOnce();
-            // Current behaviour, not the intended one: abort() calls this.onabort() on the request instead of
+            // Current behaviour, not the intended one (#5290): abort() calls this.onabort() on the request instead of
             // this.customData.onabort(); the TypeError is swallowed, so onabort is never called
             expect(request.customData.onabort).not.toHaveBeenCalled();
         });
@@ -782,8 +782,9 @@ describe('FetchLoader', () => {
             const request = createRequest();
             fetchLoader.load(request, {});
 
-            // Current behaviour, not the intended one: abort() reads the request from `this`, but the HTTPLoader
-            // progress timeout calls loader.abort(commonMediaRequest), which throws and skips its onloadend call
+            // Current behaviour, not the intended one (#5290): abort() reads the request from `this`, but the
+            // HTTPLoader progress timeout calls loader.abort(commonMediaRequest), which throws and skips its onloadend
+            // call
             expect(() => fetchLoader.abort(request)).toThrow(TypeError);
             expect(request.customData.abortController.signal.aborted).toBe(false);
         });

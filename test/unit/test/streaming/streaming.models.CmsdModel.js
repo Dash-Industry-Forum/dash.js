@@ -60,7 +60,7 @@ describe('CmsdModel', () => {
 
             const result = cmsdModel.parseResponseHeaders({ [CMSD_STATIC]: 'ot=v' }, 'video');
 
-            // Current behaviour, not the intended one: the params object is dispatched as the event payload and
+            // Current behaviour, not the intended one (#5295): the params object is dispatched as the event payload and
             // EventBus.trigger writes the event type into it, so the result has a `type` param the header did not have
             expect(result.static).toEqual({ ot: 'v', type: Events.CMSD_STATIC_HEADER });
         });

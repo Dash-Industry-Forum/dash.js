@@ -158,7 +158,7 @@ describe('VideoModel', () => {
             const div = createElement({ nodeName: 'DIV' });
 
             expect(() => videoModel.setElement(div)).toThrow('element is not video or audio DOM type!');
-            // Current behaviour, not the intended one: the rejected element is stored anyway
+            // Current behaviour, not the intended one (#5293): the rejected element is stored anyway
             expect(videoModel.getElement()).toBe(div);
         });
 
@@ -496,8 +496,8 @@ describe('VideoModel', () => {
                 vi.advanceTimersByTime(400);
 
                 expect(setter).toHaveBeenCalledOnce();
-                // Current behaviour, not the intended one: the target time stays pending after the failed seek, so
-                // getTime returns it and isSeeking stays true until the next seek
+                // Current behaviour, not the intended one (#5293): the target time stays pending after the failed seek,
+                // so getTime returns it and isSeeking stays true until the next seek
                 expect(videoModel.getTime()).toBe(10);
                 expect(videoModel.isSeeking()).toBe(true);
             });
@@ -983,8 +983,8 @@ describe('VideoModel', () => {
             element.parentNode = null;
             const videoModel = createUnderTest();
 
-            // Current behaviour, not the intended one: parentNode.host is read before the parent is checked, so a
-            // detached element throws instead of returning NaN
+            // Current behaviour, not the intended one (#5293): parentNode.host is read before the parent is checked, so
+            // a detached element throws instead of returning NaN
             expect(() => videoModel.getVideoRelativeOffsetTop()).toThrow(TypeError);
             expect(() => videoModel.getVideoRelativeOffsetLeft()).toThrow(TypeError);
         });
