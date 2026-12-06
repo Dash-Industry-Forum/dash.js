@@ -61,10 +61,10 @@ function unitTestChai() {
 // Total coverage (Chromium) that npm run test:coverage must reach. A pull request that raises
 // coverage raises these values as well.
 const COVERAGE_FLOOR = {
-    lines: 87.0,
-    functions: 87.1,
-    statements: 87.1,
-    branches: 79.0
+    lines: 89.2,
+    functions: 89.8,
+    statements: 89.3,
+    branches: 80.6
 };
 
 // The floor applies only in the coverage-floor mode that npm run test:coverage sets, so that runs of
