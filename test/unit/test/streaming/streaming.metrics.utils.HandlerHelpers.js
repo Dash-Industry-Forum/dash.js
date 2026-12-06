@@ -58,6 +58,16 @@ describe('HandlerHelpers', () => {
                 expect(result).toBe(expected);
             });
         });
+
+        it('returns the string "0" that the metrics key parser produces for an n of 0', () => {
+            const handlerHelpers = createUnderTest();
+
+            const result = handlerHelpers.validateN('0');
+
+            // Current behaviour, not the intended one (#5299): only the number 0 counts as missing, so an MPD key
+            // like HttpList(0) starts a reporting interval of 0 ms
+            expect(result).toBe('0');
+        });
     });
 
     it('returns the same instance for the same context', () => {

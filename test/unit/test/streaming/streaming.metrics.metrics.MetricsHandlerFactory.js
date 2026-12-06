@@ -76,6 +76,8 @@ describe('MetricsHandlerFactory', () => {
             eventBus.trigger(MetricsReportingEvents.METRICS_INITIALISATION_COMPLETE);
 
             expect(reportingController.report).toHaveBeenCalledExactlyOnceWith(MetricsConstants.DVB_ERRORS, vo);
+            // Current behaviour, not the intended one (#5299): the event fires whether or not the player is a
+            // reporting player
             expect(onBecameReportingPlayer).toHaveBeenCalledOnce();
         });
 

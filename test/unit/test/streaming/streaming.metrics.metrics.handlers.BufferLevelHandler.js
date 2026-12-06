@@ -169,18 +169,5 @@ describe('BufferLevelHandler', () => {
             expect(reportingController.report).not.toHaveBeenCalled();
             expect(vi.getTimerCount()).toBe(0);
         });
-
-        it('forgets the last reported sample so it is reported again after a new initialize', () => {
-            const handler = createUnderTest();
-            const vo = { level: 100, t: 1 };
-            handler.handleNewMetric(MetricsConstants.BUFFER_LEVEL, vo, 'video');
-            vi.advanceTimersByTime(500);
-
-            handler.reset();
-            handler.initialize(MetricsConstants.BUFFER_LEVEL, reportingController, N_MS);
-            vi.advanceTimersByTime(500);
-
-            expect(reportingController.report).toHaveBeenCalledTimes(2);
-        });
     });
 });

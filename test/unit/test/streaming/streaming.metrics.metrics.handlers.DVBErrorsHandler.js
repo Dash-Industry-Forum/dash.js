@@ -30,6 +30,8 @@ describe('DVBErrorsHandler', () => {
 
             eventBus.trigger(MetricsReportingEvents.METRICS_INITIALISATION_COMPLETE);
 
+            // Current behaviour, not the intended one (#5299): the event fires without asking the reporter whether
+            // the player is a reporting player, so an S00 entry is recorded for a player that is not one
             expect(onBecameReportingPlayer).toHaveBeenCalledOnce();
         });
 
