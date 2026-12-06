@@ -503,16 +503,23 @@
             domElements.settings.catchupEnabled.checked = params.catchupEnabled === 'true';
         }
         if (params.catchupMechanism !== undefined) {
-            document.getElementById(params.catchupMechanism).checked = true;
+            checkRadioByValue('catchup', params.catchupMechanism);
         }
         if (params.throughputEstimation !== undefined) {
-            document.getElementById(params.throughputEstimation).checked = true;
+            checkRadioByValue('throughput-estimation', params.throughputEstimation);
         }
         if (params.downloadTimeEstimation !== undefined) {
-            document.getElementById(params.downloadTimeEstimation).checked = true;
+            checkRadioByValue('download-estimation', params.downloadTimeEstimation);
         }
         if (params.additionalApisNetworkInformation !== undefined) {
             domElements.settings.additionalApisNetworkInformation.checked = params.additionalApisNetworkInformation === 'true';
+        }
+    }
+
+    function checkRadioByValue(name, value) {
+        const radio = Array.from(document.querySelectorAll(`input[name="${name}"]`)).find((input) => input.value === value);
+        if (radio) {
+            radio.checked = true;
         }
     }
 
