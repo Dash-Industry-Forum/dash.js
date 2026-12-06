@@ -505,13 +505,13 @@ describe('FetchLoader', () => {
             const fetchLoader = createUnderTest();
             const request = createRequest();
             const response = {};
-            const order = [];
-            request.customData.onprogress.mockImplementation((event) => event.lengthComputable && order.push('final'));
 
-            await loadUntilEnd(fetchLoader, request, response).then(() => order.push('loadend'));
+            await loadUntilEnd(fetchLoader, request, response);
 
+            const { onprogress, onloadend } = request.customData;
+            const finalCall = onprogress.mock.calls.findIndex(([event]) => event.lengthComputable);
             expect(finalProgressEvent(request)).toEqual({ loaded: 400, total: 400, lengthComputable: true, time: 20 });
-            expect(order).toEqual(['final', 'loadend']);
+            expect(onprogress.mock.invocationCallOrder[finalCall]).toBeLessThan(onloadend.mock.invocationCallOrder[0]);
         });
 
         it('stores an empty buffer as response data when all boxes were passed on', async () => {
