@@ -549,9 +549,8 @@ describe('MssParser', () => {
 
             const manifest = parseProtected(header);
 
-            // Current behaviour, not the intended one (#5281): records before the WRM header record are not skipped by
-            // their length, so a record of odd length hides the WRM header record and the KID is lost.
-            expect(adaptationOfType(manifest, 'video').ContentProtection[0]['cenc:default_KID']).toBeUndefined();
+            expect(adaptationOfType(manifest, 'video').ContentProtection[0]['cenc:default_KID']).toEqual(
+                new Uint8Array(KID_BE));
         });
     });
 
@@ -658,8 +657,7 @@ describe('MssParser', () => {
                 qualityLevel: '<QualityLevel Index="0" Bitrate="1000" FourCC="AVC1" CodecPrivateData="0000000168EFBC80"/>'
             }));
 
-            // Current behaviour, not the intended one (#5281): the codecs string is 'avc1.undefined'
-            expect(representation.codecs).toBe('avc1.undefined');
+            expect(representation.codecs).toBe('avc1');
         });
 
         it('maps the codec of a lower-case video FourCC', () => {
@@ -667,9 +665,7 @@ describe('MssParser', () => {
                 qualityLevel: `<QualityLevel Index="0" Bitrate="1000" FourCC="avc1" CodecPrivateData="${AVC_CODEC_PRIVATE_DATA}"/>`
             }));
 
-            // Current behaviour, not the intended one (#5281): the supported-codec check ignores the case but the
-            // mapping does not, so a lower-case avc1 FourCC falls through to the TTML branch and becomes 'stpp'.
-            expect(representation.codecs).toBe('stpp');
+            expect(representation.codecs).toBe('avc1.4D401F');
         });
 
         [
@@ -716,10 +712,9 @@ describe('MssParser', () => {
             });
         });
 
-        // Intended values: 2B118800 for 24000 Hz, 29900800 for 48000 Hz
         [
-            { samplingRate: 24000, codecPrivateData: '2B018800' },
-            { samplingRate: 48000, codecPrivateData: '2980800' }
+            { samplingRate: 24000, codecPrivateData: '2B118800' },
+            { samplingRate: 48000, codecPrivateData: '29900800' }
         ].forEach(({ samplingRate, codecPrivateData }) => {
             it(`builds the HE-AAC codec private data for ${samplingRate} Hz and 2 channels`, () => {
                 const representation = parseRepresentation(audioStream({
@@ -728,31 +723,30 @@ describe('MssParser', () => {
                 }));
 
                 expect(representation.codecs).toBe('mp4a.40.5');
-                // Current behaviour, not the intended one (#5281): the channel count is read from a missing property
-                // (always 0) and the second 16-bit word is not zero-padded (see the intended values above).
                 expect(representation.codecPrivateData).toBe(codecPrivateData);
             });
         });
 
-        it('throws for a text QualityLevel without FourCC', () => {
-            const mssParser = createUnderTest();
-            const xml = manifestXml('Duration="60000000"', videoStream(),
-                textStream().replace(' FourCC="TTML"', ''));
+        it('omits a text QualityLevel without FourCC', () => {
+            const manifest = parse('Duration="60000000"', videoStream(), textStream().replace(' FourCC="TTML"', ''));
 
-            // Current behaviour, not the intended one (#5281): only audio and video have a fallback for a missing
-            // FourCC; for text toUpperCase() is called on null and the whole manifest fails to parse.
-            expect(() => mssParser.parse(xml)).toThrow(TypeError);
+            expect(manifest.Period[0].AdaptationSet.map((adaptation) => adaptation.contentType)).toEqual(['video']);
         });
 
-        it('throws for an AAC QualityLevel without CodecPrivateData attribute', () => {
-            const mssParser = createUnderTest();
-            const xml = manifestXml('Duration="60000000"', audioStream({
+        it('builds the codec private data of an AAC QualityLevel without CodecPrivateData attribute', () => {
+            const representation = parseRepresentation(audioStream({
                 qualityLevel: '<QualityLevel Index="0" Bitrate="128000" FourCC="AACL" SamplingRate="48000" Channels="2"/>'
             }));
 
-            // Current behaviour, not the intended one (#5281): a missing attribute is not treated like an empty one
-            // (which builds the codec private data); toString() on null throws.
-            expect(() => mssParser.parse(xml)).toThrow(TypeError);
+            expect(representation).toMatchObject({ codecs: 'mp4a.40.2', codecPrivateData: '1190' });
+        });
+
+        it('builds the codecs string without profile for an H264 QualityLevel without CodecPrivateData attribute', () => {
+            const representation = parseRepresentation(videoStream({
+                qualityLevel: '<QualityLevel Index="0" Bitrate="1000" FourCC="H264"/>'
+            }));
+
+            expect(representation.codecs).toBe('avc1');
         });
 
         [
