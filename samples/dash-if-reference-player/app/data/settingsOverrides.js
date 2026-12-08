@@ -65,8 +65,7 @@ const SETTINGS_OVERRIDES = {
         ],
         'streaming.abr.throughput.lowLatencyDownloadTimeCalculationMode': [
             { value: 'lowLatencyDownloadTimeCalculationModeMoofParsing', label: 'Moof parsing' },
-            { value: 'lowLatencyDownloadTimeCalculationModeDownloadedData', label: 'Downloaded data' },
-            { value: 'lowLatencyDownloadTimeCalculationModeAast', label: 'AAST' }
+            { value: 'lowLatencyDownloadTimeCalculationModeDownloadedData', label: 'Downloaded data' }
         ],
         'streaming.cmcd.mode': [
             { value: 'query', label: 'query' },
