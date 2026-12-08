@@ -223,14 +223,16 @@ function MssParser(config) {
         if (fourCCValue === null || fourCCValue === '') {
             if (type === constants.AUDIO) {
                 fourCCValue = 'AAC';
-            } else if (type === constants.VIDEO) {
-                logger.debug('FourCC is not defined whereas it is required for a QualityLevel element for a StreamIndex of type "video"');
+            } else {
+                logger.debug('FourCC is not defined whereas it is required for a QualityLevel element for a StreamIndex of type "' + type + '"');
                 return null;
             }
         }
 
+        fourCCValue = fourCCValue.toUpperCase();
+
         // Check if codec is supported
-        if (SUPPORTED_CODECS.indexOf(fourCCValue.toUpperCase()) === -1) {
+        if (SUPPORTED_CODECS.indexOf(fourCCValue) === -1) {
             // Do not send warning
             logger.warn('Codec not supported: ' + fourCCValue);
             return null;
@@ -243,7 +245,7 @@ function MssParser(config) {
             representation.codecs = getAACCodec(qualityLevel, fourCCValue);
             representation.audioSamplingRate = parseInt(qualityLevel.getAttribute('SamplingRate'), 10);
             representation.audioChannels = parseInt(qualityLevel.getAttribute('Channels'), 10);
-        } else if (fourCCValue.indexOf('TTML') || fourCCValue.indexOf('DFXP')) {
+        } else if (fourCCValue.indexOf('TTML') >= 0 || fourCCValue.indexOf('DFXP') >= 0) {
             representation.codecs = constants.STPP;
         }
 
@@ -254,7 +256,7 @@ function MssParser(config) {
     }
 
     function getH264Codec(qualityLevel) {
-        let codecPrivateData = qualityLevel.getAttribute('CodecPrivateData').toString();
+        let codecPrivateData = (qualityLevel.getAttribute('CodecPrivateData') || '').toString();
         let nalHeader,
             avcoti;
 
@@ -268,12 +270,12 @@ function MssParser(config) {
             ? (codecPrivateData.substr(codecPrivateData.indexOf(nalHeader[0]) + 10, 6))
             : undefined;
 
-        return 'avc1.' + avcoti;
+        return avcoti ? 'avc1.' + avcoti : 'avc1';
     }
 
     function getAACCodec(qualityLevel, fourCCValue) {
         const samplingRate = parseInt(qualityLevel.getAttribute('SamplingRate'), 10);
-        let codecPrivateData = qualityLevel.getAttribute('CodecPrivateData').toString();
+        let codecPrivateData = (qualityLevel.getAttribute('CodecPrivateData') || '').toString();
         let objectType = 0;
         let codecPrivateDataHex,
             arr16,
@@ -301,7 +303,7 @@ function MssParser(config) {
                 extensionSamplingFrequencyIndex = samplingFrequencyIndex[samplingRate * 2];
                 //Freq Index is present for 3 bits in the first byte, last bit is in the second
                 codecPrivateData[0] = (objectType << 3) | (indexFreq >> 1);
-                codecPrivateData[1] = (indexFreq << 7) | (qualityLevel.Channels << 3) |
+                codecPrivateData[1] = (indexFreq << 7) | (parseInt(qualityLevel.getAttribute('Channels'), 10) << 3) |
                     (extensionSamplingFrequencyIndex >> 1);
                 // origin object type equals to 2 => AAC Main Low Complexity
                 codecPrivateData[2] = (extensionSamplingFrequencyIndex << 7) | (0x02 << 2);
@@ -312,7 +314,7 @@ function MssParser(config) {
                 arr16[1] = (codecPrivateData[2] << 8) + codecPrivateData[3];
                 //convert decimal to hex value
                 codecPrivateDataHex = arr16[0].toString(16);
-                codecPrivateDataHex = arr16[0].toString(16) + arr16[1].toString(16);
+                codecPrivateDataHex = arr16[0].toString(16) + arr16[1].toString(16).padStart(4, '0');
 
             } else {
                 // 2 bytes :     XXXXX         XXXX          XXXX              XXX
@@ -505,18 +507,19 @@ function MssParser(config) {
             recordType = (prHeader[i + 1] << 8) + prHeader[i];
             i += 2;
 
+            // Record length - 16 bits (LE format)
+            recordLength = (prHeader[i + 1] << 8) + prHeader[i];
+            i += 2;
+
             // Check if Rights Management header (record type = 0x01)
             if (recordType === 0x01) {
-
-                // Record length - 16 bits (LE format)
-                recordLength = (prHeader[i + 1] << 8) + prHeader[i];
-                i += 2;
-
                 // Record value => contains <WRMHEADER>
                 recordValue = new Uint8Array(recordLength);
                 recordValue.set(prHeader.subarray(i, i + recordLength));
                 return recordValue;
             }
+
+            i += recordLength;
         }
 
         return null;
