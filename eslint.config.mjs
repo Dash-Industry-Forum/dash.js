@@ -1,5 +1,6 @@
 import globals from 'globals';
 import vitest from '@vitest/eslint-plugin';
+import noCopyOntoIteratedKeys from './build/eslint/no-copy-onto-iterated-keys.mjs';
 
 // Unit test files that still use done callbacks (DONE_CALLBACK_FILES) or contain tests without an
 // assertion (NO_EXPECT_FILES). The area PRs of #5210 convert them; these lists only shrink.
@@ -121,7 +122,13 @@ export default [{
             ignorePattern: '^\\s*\\* @property ',
         }],
         'no-restricted-syntax': ['error', ...VIEW_BUFFER_SELECTORS],
+        'dashjs/no-copy-onto-iterated-keys': 'error',
     },
+    plugins: { dashjs: { rules: { 'no-copy-onto-iterated-keys': noCopyOntoIteratedKeys } } },
+}, {
+    // Known case, remove when #5308 is fixed
+    files: ['src/dash/DashMetrics.js'],
+    rules: { 'dashjs/no-copy-onto-iterated-keys': 'off' }
 }, {
     files: ['src/**/*.js'],
     rules: {
