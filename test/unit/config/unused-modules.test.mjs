@@ -66,7 +66,23 @@ describe('findRelativeImports', () => {
             source: `export * from './e.js';\nexport { f } from './f.js';`,
             expected: ['./e.js', './f.js']
         },
-        { title: 'a package import', source: `import x from 'pkg';`, expected: [] }
+        { title: 'a package import', source: `import x from 'pkg';`, expected: [] },
+        {
+            title: 'a dynamic import with a comment inside',
+            source: `import(/* webpackChunkName: 'a' */ './a.js');`,
+            expected: ['./a.js']
+        },
+        {
+            title: 'no import in comments',
+            source: `// import A from './a.js';\n/* import B from './b.js'; */`,
+            expected: []
+        },
+        {
+            title: 'no import in strings',
+            source: `const s = "import A from './a.js'";\nconst t = \`import('./b.js')\`;`,
+            expected: []
+        },
+        { title: 'no dynamic import without a literal specifier', source: `import(name);`, expected: [] }
     ].forEach(({ title, source, expected }) => {
         it(`finds ${title}`, () => {
             assert.deepEqual(findRelativeImports(source), expected);
@@ -100,6 +116,12 @@ describe('findUnreachableFiles', () => {
         };
 
         assert.deepEqual(check(files), []);
+    });
+
+    it('does not count a commented-out import', () => {
+        const files = { 'index.js': `// import A from './src/a.js';`, 'src/a.js': '' };
+
+        assert.deepEqual(check(files), ['src/a.js']);
     });
 
     it('ignores imports of files that do not exist', () => {

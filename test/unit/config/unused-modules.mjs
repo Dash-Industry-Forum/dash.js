@@ -34,6 +34,7 @@
  * lint and the build all accept, as AastLowLatencyThroughputModel was for two years (#5294).
  * unused-modules.test.mjs runs the check on the repository, so npm run test:scripts fails for a new one.
  */
+import { parse } from 'acorn';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -62,16 +63,32 @@ export const ALLOWED_UNREACHABLE = [
     'src/streaming/protection/vo/LicenseRequestComplete.js'
 ];
 
-const IMPORT_PATTERN = /(?:import|export)\s[^'"]*?from\s*['"]([^'"]+)['"]|import\s*\(?\s*['"]([^'"]+)['"]/g;
+const IMPORT_NODE_TYPES = ['ImportDeclaration', 'ExportNamedDeclaration', 'ExportAllDeclaration', 'ImportExpression'];
+
+function collectImportSources(node, sources) {
+    if (IMPORT_NODE_TYPES.includes(node.type) && node.source?.type === 'Literal') {
+        sources.push(node.source.value);
+    }
+    for (const value of Object.values(node)) {
+        for (const child of Array.isArray(value) ? value : [value]) {
+            if (typeof child?.type === 'string') {
+                collectImportSources(child, sources);
+            }
+        }
+    }
+    return sources;
+}
 
 /**
- * @param {string} source - JavaScript source text
+ * Parses the source, so imports in comments and strings do not count and comments inside an import do not hide it.
+ * Dynamic imports count only with a string literal as the specifier.
+ * @param {string} source - JavaScript module source text
  * @return {string[]} the relative module specifiers it imports or re-exports
  */
 export function findRelativeImports(source) {
-    return [...source.matchAll(IMPORT_PATTERN)]
-        .map((match) => match[1] ?? match[2])
-        .filter((specifier) => specifier.startsWith('.'));
+    const program = parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
+    return collectImportSources(program, [])
+        .filter((specifier) => typeof specifier === 'string' && specifier.startsWith('.'));
 }
 
 /**
