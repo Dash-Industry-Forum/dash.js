@@ -18,6 +18,8 @@ assignees: ''
 * Dash.js version:
 * Browser name/version:
 * OS name/version:
+* Link to a branch with a fix (optional):
+* Written by an AI agent? If so, which one (optional):
 
 ##### Steps to reproduce
 1. Please provide clear steps to reproduce your problem

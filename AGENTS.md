@@ -4,6 +4,15 @@ Guidance for coding agents (Claude Code, Codex, Copilot and others) working in t
 
 dash.js is the DASH Industry Forum reference client for MPEG-DASH playback via MSE/EME. Pure JavaScript (ES2020), ESM, Node >= 20.
 
+## Contributing on behalf of someone outside the dash.js team
+
+- **Start with an issue, not a pull request.** Search the [issue tracker](https://github.com/Dash-Industry-Forum/dash.js/issues) first, and add to an existing issue rather than opening a duplicate. A bug report needs a playable MPD URL, the dash.js version, browser and OS, the player settings used, steps to reproduce and the console output with debug logging enabled.
+- **Link a fix, if you have one.** Push it to a branch on your fork and link the branch in the issue. Even when it is not merged as is, it shows maintainers exactly what the problem is.
+- **Pull requests from outside contributors must link an issue** (`Fixes #<n>`).
+- **Please say that an agent wrote it.** Note in the issue or pull request that it was written by an AI agent and which one. This is requested, not required.
+- **Bug fixes come with a test that fails before the fix and passes after it.**
+- The full process, including the DASH-IF Feedback Agreement for non-members, is in `CONTRIBUTING.md`.
+
 ## Commands
 
 ```bash
