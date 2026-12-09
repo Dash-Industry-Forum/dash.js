@@ -411,16 +411,18 @@ function DashManifestModel() {
             let mainAsCodec = getCodec(mainAdaptationSet, 0, addResolutionInfo);
             // we just take the subparameters from the first Representation of the main AdaptationSet
 
-            if (preselection.hasOwnProperty(DashConstants.CODECS)) {
-                let sCodecs = preselection.codecs;
-
-                // Since Preselection elements don't get the @mimeType attribute assigned, this
-                // copies the media type from the main adaptationSet but takes the codec from
-                // the preselection.
-                codec = mainAsCodec.replace(/(codecs=")[^"]*(")/, `$1${sCodecs}$2`);
-                logger.info('Preselection has own codecs-attribute: replacing in MainAdaptationSet (was: ' + mainAsCodec + '), new Preselection codec is: ' + codec)
-            } else {
-                codec = mainAsCodec;
+            if (mainAsCodec) {
+                if (preselection.hasOwnProperty(DashConstants.CODECS)) {
+                    let sCodecs = preselection.codecs;
+                
+                    // Since Preselection elements don't get the @mimeType attribute assigned, this
+                    // copies the media type from the main adaptationSet but takes the codec from
+                    // the preselection.
+                    codec = mainAsCodec.replace(/(codecs=")[^"]*(")/, `$1${sCodecs}$2`);
+                    logger.info('Preselection has own codecs-attribute: replacing in MainAdaptationSet (was: ' + mainAsCodec + '), new Preselection codec is: ' + codec)
+                } else {
+                    codec = mainAsCodec;
+                }
             }
         }
 
@@ -1129,13 +1131,20 @@ function DashManifestModel() {
         if (realPeriod && realPeriod.Preselection) {
             for (i = 0; i < realPeriod.Preselection.length; i++) {
                 realPreselection = realPeriod.Preselection[i];
+
+                if (!realPreselection.hasOwnProperty(DashConstants.PRESELECTION_COMPONENTS)) {
+                    logger.warn('Preselection (index: ' + (voPreselection ? voPreselection.index : 'unknown') + ') missing component(s)');
+                    continue;
+                }
+
                 voPreselection = new Preselection();
 
                 const preselectionAdaptationSets = _getAllAdaptationSetsForPreselection(
                     realPreselection,
                     realPeriod.AdaptationSet
                 );
-                let allComponentsAvailable = preselectionAdaptationSets.every(adaptation => !!adaptation);
+                let allComponentsAvailable = preselectionAdaptationSets && 
+                                             preselectionAdaptationSets.every(adaptation => !!adaptation);
 
                 // up to now, we only support single-representation preselections, not multi-representation
                 if (allComponentsAvailable && preselectionAdaptationSets.length === 1) {
@@ -1149,11 +1158,7 @@ function DashManifestModel() {
                         voPreselection.tag = realPreselection.tag;
                     }
 
-                    if (realPreselection.hasOwnProperty(DashConstants.PRESELECTION_COMPONENTS)) {
-                        voPreselection.preselectionComponents = preselectionAdaptationSets;
-                    } else {
-                        logger.warn('Preselection (index: ' + voPreselection.index + ') missing component(s)');
-                    }
+                    voPreselection.preselectionComponents = preselectionAdaptationSets;
 
                     if (realPreselection.hasOwnProperty(DashConstants.ORDER)) {
                         voPreselection.order = realPreselection.order;
