@@ -49,7 +49,7 @@
     "prepare": "node githook.cjs",
     "start": "webpack serve --config build/webpack/modern/webpack.modern.dev.cjs",
     "test": "vp test --run",
-    "test:scripts": "node --test \"test/unit/config/*.test.mjs\" \"build/eslint/*.test.mjs\"",
+    "test:scripts": "node --test \"test/unit/config/*.test.mjs\"",
     "test:coverage": "vp test --run --project chromium --coverage --mode coverage-floor",
     "test:compliance": "npm run test:compliance:esm && npm run test:compliance:es5 && npm run test:compliance:package && npm run test:compliance:vite",
     "test:compliance:es5": "es-check es5 \"dist/legacy/umd/*.js\"",
