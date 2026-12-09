@@ -1,81 +1,89 @@
+import { describe, it, beforeEach, expect, vi } from 'vite-plus/test';
 import ExternalMediaSource from '../../../../src/streaming/ExternalMediaSource.js';
 import ExternalSourceBuffer from '../../../../src/streaming/ExternalSourceBuffer.js';
-import EventBus from '../../../../src/core/EventBus.js';
-
-import {expect} from 'chai';
 
 describe('ExternalMediaSource', () => {
-    let mediaSource;
+    const MIME_TYPE = 'video/mp4; codecs="lvc1"';
+    let eventBus;
+
+    function createUnderTest({ open = false } = {}) {
+        const mediaSource = new ExternalMediaSource(eventBus);
+        if (open) {
+            mediaSource.open();
+        }
+        return mediaSource;
+    }
 
     beforeEach(() => {
-        const eventBus = EventBus().getInstance();
-        mediaSource = new ExternalMediaSource(eventBus);
+        eventBus = { trigger: vi.fn() };
     });
 
-    it('should initialize with the correct default values', () => {
-        expect(mediaSource.sourceBuffers).to.be.an.instanceof(Map).and.to.have.property('size', 0);
-        expect(mediaSource.duration).to.be.NaN;
-        expect(mediaSource.readyState).to.equal('closed');
+    describe('constructor', () => {
+        it('initializes with the default values', () => {
+            const mediaSource = createUnderTest();
+
+            expect(mediaSource.sourceBuffers).toBeInstanceOf(Map);
+            expect(mediaSource.sourceBuffers.size).toBe(0);
+            expect(mediaSource.duration).toBeNaN();
+            expect(mediaSource.readyState).toBe('closed');
+        });
     });
 
-    it('addSourceBuffer should add a new source buffer', () => {
-        mediaSource.onsourceopen = (done) => {
-            const mimeType = 'video/mp4; codecs="lvc1"';
-            const sourceBuffer = mediaSource.addSourceBuffer(mimeType);
-            expect(mediaSource.sourceBuffers).to.have.property('size', 1);
-            expect(sourceBuffer).to.be.instanceOf(ExternalSourceBuffer);
-            expect(sourceBuffer.mimeType).to.equal(mimeType);
-            done();
-        }
-        mediaSource.open();
+    describe('addSourceBuffer', () => {
+        it('adds a new source buffer with the given mime type', () => {
+            const mediaSource = createUnderTest({ open: true });
+
+            const sourceBuffer = mediaSource.addSourceBuffer(MIME_TYPE);
+
+            expect(mediaSource.sourceBuffers.size).toBe(1);
+            expect(sourceBuffer).toBeInstanceOf(ExternalSourceBuffer);
+            expect(sourceBuffer.mimeType).toBe(MIME_TYPE);
+        });
     });
 
-    it('removeSourceBuffer should remove an existing source buffer', () => {
-        mediaSource.onsourceopen = (done) => {
-            const mimeType = 'video/mp4; codecs="lvc1"';
-            const sourceBuffer = mediaSource.addSourceBuffer(mimeType);
+    describe('removeSourceBuffer', () => {
+        it('removes an existing source buffer', () => {
+            const mediaSource = createUnderTest({ open: true });
+            const sourceBuffer = mediaSource.addSourceBuffer(MIME_TYPE);
+
             mediaSource.removeSourceBuffer(sourceBuffer);
-            expect(mediaSource.sourceBuffers).to.have.property('size', 0);
-            done();
-        }
-        mediaSource.open();
+
+            expect(mediaSource.sourceBuffers.size).toBe(0);
+        });
     });
 
-    it('should set and get duration correctly', () => {
-        mediaSource.onsourceopen = (done) => {
-            mediaSource.duration = 120.5;
-            expect(mediaSource.duration).to.equal(120.5);
-            done();
-        }
-        mediaSource.open();
+    describe('duration', () => {
+        // Merged from two old cases that set 120.5 and 100 when the media source is open
+        [120.5, 100].forEach((duration) => {
+            it(`sets and returns ${duration} when the media source is open`, () => {
+                const mediaSource = createUnderTest({ open: true });
+
+                mediaSource.duration = duration;
+
+                expect(mediaSource.duration).toBe(duration);
+            });
+        });
+
+        it('throws when set while the media source is not open', () => {
+            const mediaSource = createUnderTest();
+
+            expect(() => {
+                mediaSource.duration = 100;
+            }).toThrow('ExternalMediaSource is not open');
+        });
     });
 
-    it('setting duration should throw an error if readyState is not "open"', () => {
-        expect(() => {
-            mediaSource.duration = 100;
-        }).to.throw('ExternalMediaSource is not open');
-    });
+    describe('readyState', () => {
+        it('moves from closed to open to ended', () => {
+            const mediaSource = createUnderTest();
+            const states = [mediaSource.readyState];
 
-    it('setting duration should update the duration when readyState is "open"', () => {
-        mediaSource.onsourceopen = (done) => {
-            mediaSource.duration = 100;
-            expect(mediaSource.duration).to.equal(100);
-            done();
-        }
-        mediaSource.open();
-    });
-
-    it('should transition readyState correctly', () => {
-        expect(mediaSource.readyState).to.equal('closed');
-        mediaSource.onsourceopen = (done) => {
-            expect(mediaSource.readyState).to.equal('open');
-            mediaSource.onsourceended = (done) => {
-                expect(mediaSource.readyState).to.equal('ended');
-                done();
-            }
+            mediaSource.open();
+            states.push(mediaSource.readyState);
             mediaSource.endOfStream();
-            done();
-        }
-        mediaSource.open();
+            states.push(mediaSource.readyState);
+
+            expect(states).toEqual(['closed', 'open', 'ended']);
+        });
     });
 });

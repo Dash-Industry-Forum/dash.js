@@ -1,122 +1,144 @@
+import { describe, it, beforeEach, expect } from 'vite-plus/test';
 import DashMetrics from '../../../../src/dash/DashMetrics.js';
-import ManifestModelMock from '../../mocks/ManifestModelMock.js';
 import MetricsModelMock from '../../mocks/MetricsModelMock.js';
-import {expect} from 'chai';
 
-const context = {};
+describe('DashMetrics', () => {
+    let context;
+    let metricsModelMock;
 
-const metricsModelMock = new MetricsModelMock();
-const manifestModelMock = new ManifestModelMock();
-const dashMetrics = DashMetrics(context).getInstance({
-    manifestModel: manifestModelMock,
-    metricsModel: metricsModelMock
-});
+    function createUnderTest(overrides = {}) {
+        return DashMetrics(context).getInstance({ metricsModel: metricsModelMock, ...overrides });
+    }
 
-describe('DashMetrics', function () {
-    it('should return null when getCurrentRepresentationSwitch is called and type is undefined', () => {
-        const representation = dashMetrics.getCurrentRepresentationSwitch();
-
-        expect(representation).to.be.null;
+    beforeEach(() => {
+        context = {};
+        metricsModelMock = new MetricsModelMock();
     });
 
-    it('should return 0 when getCurrentBufferLevel is called and type is undefined', () => {
-        const bufferLevel = dashMetrics.getCurrentBufferLevel();
+    describe('getCurrentRepresentationSwitch', () => {
+        it('returns null when no metrics are stored for the media type', () => {
+            const dashMetrics = createUnderTest();
 
-        expect(bufferLevel).to.be.equal(0);
+            const representationSwitch = dashMetrics.getCurrentRepresentationSwitch();
+
+            expect(representationSwitch).toBeNull();
+        });
+    });
+
+    describe('getCurrentBufferLevel', () => {
+        it('returns 0 when no metrics are stored for the media type', () => {
+            const dashMetrics = createUnderTest();
+
+            const bufferLevel = dashMetrics.getCurrentBufferLevel();
+
+            expect(bufferLevel).toBe(0);
+        });
     });
 
     describe('getCurrentHttpRequest', () => {
-        it('should return null when getCurrentHttpRequest is called and mediaType is undefined', () => {
+        it('returns null when no metrics are stored for the media type', () => {
+            const dashMetrics = createUnderTest();
+
             const currentHttpRequest = dashMetrics.getCurrentHttpRequest();
 
-            expect(currentHttpRequest).to.be.null;
+            expect(currentHttpRequest).toBeNull();
         });
 
-        it('should return null when getCurrentHttpRequest is called and metrics.httpList is undefined', () => {
+        it('returns null when the metrics have no HttpList', () => {
             metricsModelMock.setMetrics({});
+            const dashMetrics = createUnderTest();
+
             const currentHttpRequest = dashMetrics.getCurrentHttpRequest('audio');
 
-            expect(currentHttpRequest).to.be.null;
+            expect(currentHttpRequest).toBeNull();
         });
     });
 
     describe('getHttpRequests', () => {
-        it('should return an empty array when getHttpRequests is called and metrics is undefined', () => {
-            const httpRequestArray = dashMetrics.getHttpRequests();
+        [
+            { title: 'no metrics are stored', metrics: null },
+            { title: 'the metrics have no HttpList', metrics: {} }
+        ].forEach(({ title, metrics }) => {
+            it(`returns an empty array when ${title}`, () => {
+                metricsModelMock.setMetrics(metrics);
+                const dashMetrics = createUnderTest();
 
-            expect(httpRequestArray).to.be.instanceOf(Array);
-            expect(httpRequestArray).to.be.empty;
-        });
+                const httpRequests = dashMetrics.getHttpRequests();
 
-        it('should return an empty array when getHttpRequests is called and metrics.httpList is undefined', () => {
-            metricsModelMock.setMetrics({});
-            const httpRequestArray = dashMetrics.getHttpRequests();
-
-            expect(httpRequestArray).to.be.instanceOf(Array);
-            expect(httpRequestArray).to.be.empty;
+                expect(httpRequests).toEqual([]);
+            });
         });
     });
 
-    it('should return null when getCurrentDroppedFrames is called', () => {
-        const droppedFrames = dashMetrics.getCurrentDroppedFrames();
+    describe('getCurrentDroppedFrames', () => {
+        it('returns null when the metrics have no dropped frames', () => {
+            metricsModelMock.setMetrics({});
+            const dashMetrics = createUnderTest();
 
-        expect(droppedFrames).to.be.null;
+            const droppedFrames = dashMetrics.getCurrentDroppedFrames();
+
+            expect(droppedFrames).toBeNull();
+        });
     });
 
     describe('getLatestMPDRequestHeaderValueByID', () => {
-        it('should treat headers case-insensitively', () => {
-            const metrics = { HttpList: [{type: 'MPD', _responseHeaders: 'date: mock'}]};
-            metricsModelMock.setMetrics(metrics);
+        it('treats the header name case-insensitively', () => {
+            metricsModelMock.setMetrics({ HttpList: [{ type: 'MPD', _responseHeaders: 'date: mock' }] });
+            const dashMetrics = createUnderTest();
 
             const lowerCaseValue = dashMetrics.getLatestMPDRequestHeaderValueByID('date');
             const upperCaseValue = dashMetrics.getLatestMPDRequestHeaderValueByID('Date');
 
-            expect(lowerCaseValue).to.equal('mock');
-            expect(upperCaseValue).to.equal('mock');
+            expect(lowerCaseValue).toBe('mock');
+            expect(upperCaseValue).toBe('mock');
         });
 
-        it('should return null when getLatestMPDRequestHeaderValueByID is called and id is undefined', () => {
-            metricsModelMock.setMetrics({});
-            const lastMpdRequestHeader = dashMetrics.getLatestMPDRequestHeaderValueByID();
+        [
+            { title: 'no metrics are stored', metrics: {} },
+            {
+                title: 'MPD requests are stored',
+                metrics: { HttpList: [{ type: 'MPD', _responseHeaders: '' }, { type: 'MPD', _responseHeaders: '' }] }
+            }
+        ].forEach(({ title, metrics }) => {
+            it(`returns null when the id is undefined and ${title}`, () => {
+                metricsModelMock.setMetrics(metrics);
+                const dashMetrics = createUnderTest();
 
-            expect(lastMpdRequestHeader).to.be.null;
-        });
+                const headerValue = dashMetrics.getLatestMPDRequestHeaderValueByID();
 
-        it('should return null when getLatestMPDRequestHeaderValueByID is called and metrics is defined but id is undefined', () => {
-            const metrics = { HttpList: [{type: 'MPD', _responseHeaders: ''}, {type: 'MPD', _responseHeaders: ''}]};
-            metricsModelMock.setMetrics(metrics);
-
-            const lastMpdRequestHeader = dashMetrics.getLatestMPDRequestHeaderValueByID();
-
-            expect(lastMpdRequestHeader).to.be.null;
+                expect(headerValue).toBeNull();
+            });
         });
     });
 
     describe('getLatestFragmentRequestHeaderValueByID', () => {
-        it('should treat headers case-insensitively', () => {
-            const metrics = { HttpList: [{responsecode: 200, _responseHeaders: 'date: mock'}]};
-            metricsModelMock.setMetrics(metrics);
+        it('treats the header name case-insensitively', () => {
+            metricsModelMock.setMetrics({ HttpList: [{ responsecode: 200, _responseHeaders: 'date: mock' }] });
+            const dashMetrics = createUnderTest();
 
             const lowerCaseValue = dashMetrics.getLatestFragmentRequestHeaderValueByID('stream', 'date');
             const upperCaseValue = dashMetrics.getLatestFragmentRequestHeaderValueByID('stream', 'Date');
 
-            expect(lowerCaseValue).to.equal('mock');
-            expect(upperCaseValue).to.equal('mock');
+            expect(lowerCaseValue).toBe('mock');
+            expect(upperCaseValue).toBe('mock');
         });
 
-        it('should return null when getLatestFragmentRequestHeaderValueByID is called and metrics, type and id are undefined', () => {
-            metricsModelMock.setMetrics({});
-            const lastFragmentRequestHeader = dashMetrics.getLatestFragmentRequestHeaderValueByID();
+        [
+            { title: 'the media type is undefined and no metrics are stored', metrics: {}, mediaType: undefined },
+            {
+                title: 'requests without response headers are stored',
+                metrics: { HttpList: [{ responsecode: 200 }, { responsecode: 200 }] },
+                mediaType: 'stream'
+            }
+        ].forEach(({ title, metrics, mediaType }) => {
+            it(`returns null when the id is undefined and ${title}`, () => {
+                metricsModelMock.setMetrics(metrics);
+                const dashMetrics = createUnderTest();
 
-            expect(lastFragmentRequestHeader).to.be.null;
-        });
+                const headerValue = dashMetrics.getLatestFragmentRequestHeaderValueByID(mediaType);
 
-        it('should return null when getLatestFragmentRequestHeaderValueByID is called and httpRequest._responseHeaders and id are undefined', () => {
-            const metrics = { HttpList: [{responsecode: 200}, {responsecode: 200}]};
-            metricsModelMock.setMetrics(metrics);
-            const lastFragmentRequestHeader = dashMetrics.getLatestFragmentRequestHeaderValueByID('stream');
-
-            expect(lastFragmentRequestHeader).to.be.null;
+                expect(headerValue).toBeNull();
+            });
         });
     });
 });
