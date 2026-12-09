@@ -5680,15 +5680,6 @@ export interface TCPConnection {
  * Streaming - Vo
  */
 
-export class BitrateInfo {
-    bitrate: number;
-    height: number;
-    mediaType: MediaType;
-    qualityIndex: number;
-    scanType: string;
-    width: number;
-}
-
 export class ExternalSubtitle {
     constructor(externalSubtitleObject: object);
 
@@ -5754,23 +5745,6 @@ export class HeadRequest extends FragmentRequest {
     constructor(url: string);
 
     checkforExistenceOnly: boolean;
-}
-
-export class HttpLoaderRequest {
-    headers: object;
-    loader: object;
-    method: string;
-    onerror: Function;
-    onload: Function;
-    onloadend: Function;
-    ontimeout: Function;
-    progress: Function;
-    reader: object;
-    request: FragmentRequest;
-    response: object;
-    timeout: number;
-    url: string;
-    withCredentials: boolean;
 }
 
 export class IsoBox {
