@@ -20,7 +20,7 @@ npm run dev              # tsc + webpack dev build in watch mode
 npm start                # webpack-dev-server (serves samples, e.g. /samples/dash-if-reference-player/)
 npm test                 # unit tests (Vitest browser mode via Vite+, headless Chromium + Firefox)
 npm run test:coverage    # unit tests with coverage, Chromium only (report in test/unit/results/coverage/); fails below the coverage floor
-npm run test:scripts     # node --test for the CI scripts in test/unit/config/ (changed-lines coverage check)
+npm run test:scripts     # node --test for the CI scripts in test/unit/config/ (changed-lines coverage, unused modules)
 npm run lint             # eslint on src/ and test/unit/
 npm run build            # webpack prod bundles only — skips tsc/tests/lint
 npm run build:dist       # clean + tsc + full modern & legacy bundles (what CI deploys)
