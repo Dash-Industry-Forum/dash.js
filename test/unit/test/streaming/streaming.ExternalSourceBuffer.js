@@ -147,8 +147,8 @@ describe('ExternalSourceBuffer', () => {
 
             vi.advanceTimersByTime(10);
 
-            // Current behaviour, not the intended one: abort() does not cancel the pending timer, so the aborted
-            // append triggers a second update end event
+            // Current behaviour, not the intended one (#5312): abort() does not cancel the pending timer, so the
+            // aborted append triggers a second update end event
             expect(eventBus.trigger.mock.calls).toEqual([
                 ['externalSourceBufferUpdating', { mimeType: MIME_TYPE }],
                 ['externalSourceBufferUpdateEnd', { mimeType: MIME_TYPE }]
@@ -164,7 +164,7 @@ describe('ExternalSourceBuffer', () => {
 
             vi.advanceTimersByTime(5);
 
-            // Current behaviour, not the intended one: the timer of the aborted append sets updating to false
+            // Current behaviour, not the intended one (#5312): the timer of the aborted append sets updating to false
             // 5 ms after the next append started, before that append has finished
             expect(sourceBuffer.updating).toBe(false);
         });
@@ -281,8 +281,8 @@ describe('ExternalSourceBuffer', () => {
         it('shortens the range when a chunk lies inside the previous one', () => {
             const ranges = bufferedRanges([[0, 10], [2, 5]]);
 
-            // Current behaviour, not the intended one: the end of the range is set to the end of the inner chunk
-            // instead of the larger of both ends, so buffered reports [0, 5] although [0, 10] is buffered
+            // Current behaviour, not the intended one (#5312): the end of the range is set to the end of the inner
+            // chunk instead of the larger of both ends, so buffered reports [0, 5] although [0, 10] is buffered
             expect(ranges).toEqual([[0, 5]]);
         });
 

@@ -318,8 +318,8 @@ describe('MediaPlayerFactory', () => {
 
             const result = factory.createAll();
 
-            // Current behaviour, not the intended one: documented to return the created MediaPlayer instances, but
-            // elements that are not converted add null entries
+            // Current behaviour, not the intended one (#5311): documented to return the created MediaPlayer instances,
+            // but elements that are not converted add null entries
             expect(result).toEqual([null, null]);
         });
 
@@ -339,8 +339,8 @@ describe('MediaPlayerFactory', () => {
             audio.appendChild(source);
             container.appendChild(audio);
 
-            // Current behaviour, not the intended one: the search for the video element walks past the document and
-            // reads nodeName of null instead of skipping the source
+            // Current behaviour, not the intended one (#5311): the search for the video element walks past the document
+            // and reads nodeName of null instead of skipping the source
             expect(() => factory.createAll()).toThrow(TypeError);
         });
 

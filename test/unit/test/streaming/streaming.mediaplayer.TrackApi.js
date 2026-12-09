@@ -209,7 +209,8 @@ describe('TrackApi', () => {
 
             const result = trackApi.getCurrentRepresentationForType(Constants.IMAGE);
 
-            // Current behaviour, not the intended one: documented to return a Representation or null, returns -1
+            // Current behaviour, not the intended one (#5312): returns -1, although documented to return a
+            // Representation or null
             expect(result).toBe(-1);
         });
     });
@@ -574,7 +575,7 @@ describe('TrackApi', () => {
         it('throws a TypeError for an empty role string', () => {
             const trackApi = createUnderTest();
 
-            // Current behaviour, not the intended one: an empty string should unset the role (like the other
+            // Current behaviour, not the intended one (#5312): an empty string should unset the role (like the other
             // descriptors), but the 'Main' check dereferences the null result
             expect(() => trackApi.setInitialMediaSettingsFor(Constants.AUDIO, { role: '' })).toThrow(TypeError);
         });

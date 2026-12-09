@@ -253,8 +253,8 @@ describe('XlinkController', () => {
         it('prefixes a relative link with the BaseURL property of the linking element', () => {
             createResolving(remotePeriod('period.xml'));
 
-            // Current behaviour, not the intended one: a relative xlink:href is not resolved against the MPD base
-            // URL; it is appended to the element's BaseURL property, which is undefined here (and an array of
+            // Current behaviour, not the intended one (#5309): a relative xlink:href is not resolved against the MPD
+            // base URL; it is appended to the element's BaseURL property, which is undefined here (and an array of
             // objects when the element has BaseURL children).
             expect(requestedUrls()).toEqual(['undefinedperiod.xml']);
         });
@@ -262,8 +262,8 @@ describe('XlinkController', () => {
         it('throws when the response has no element of the linked type', () => {
             createResolving(remotePeriod('https://example.com/period.xml'));
 
-            // Current behaviour, not the intended one: a response without a Period (an inappropriate target) throws
-            // a TypeError from the event handler instead of keeping the element, so XLINK_READY never follows.
+            // Current behaviour, not the intended one (#5310): a response without a Period (an inappropriate target)
+            // throws a TypeError from the event handler instead of keeping the element, so XLINK_READY never follows.
             expect(() => respond(0, '<AdaptationSet id="1"/>')).toThrow(TypeError);
             expect(onXlinkReady).not.toHaveBeenCalled();
         });

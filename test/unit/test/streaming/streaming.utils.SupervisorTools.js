@@ -67,8 +67,8 @@ describe('SupervisorTools', () => {
             it(`accepts ${title}`, () => {
                 const thrown = getThrown(() => checkInteger(parameter));
 
-                // Current behaviour, not the intended one: values that are not numbers pass the check because isNaN()
-                // and % coerce them to an integer
+                // Current behaviour, not the intended one (#5312): values that are not numbers pass the check because
+                // isNaN() and % coerce them to an integer
                 expect(thrown).toBeUndefined();
             });
         });

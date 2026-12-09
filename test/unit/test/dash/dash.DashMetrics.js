@@ -701,8 +701,8 @@ describe('DashMetrics', () => {
             dashMetrics.pushPlayListTraceMetrics(new Date(12000), PlayListTrace.USER_REQUEST_STOP_REASON);
             dashMetrics.addPlayList();
 
-            // Current behaviour, not the intended one: every field missing in the update is set to undefined, so the
-            // trace loses its start, is never pushed and stays open, and no later trace is created
+            // Current behaviour, not the intended one (#5308): every field missing in the update is set to undefined,
+            // so the trace loses its start, is never pushed and stays open, and no later trace is created
             expect(getAddedPlayList().trace).toEqual([]);
         });
     });

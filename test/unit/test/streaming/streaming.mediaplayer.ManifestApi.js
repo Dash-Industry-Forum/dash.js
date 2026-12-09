@@ -184,8 +184,8 @@ describe('ManifestApi', () => {
             mediaPlayer.isReady.mockReturnValue(false);
             const manifestApi = createUnderTest();
 
-            // Current behaviour, not the intended one: the callback is optional elsewhere in this method, but the
-            // not-ready path calls it without checking that it is a function
+            // Current behaviour, not the intended one (#5312): the callback is optional elsewhere in this method, but
+            // the not-ready path calls it without checking that it is a function
             expect(() => manifestApi.refreshManifest()).toThrow(TypeError);
         });
 
