@@ -18,6 +18,7 @@ assignees: ''
 * Dash.js version:
 * Browser name/version:
 * OS name/version:
+* Player settings (`updateSettings` overrides, or defaults):
 * Link to a branch with a fix (optional):
 * Written by an AI agent? If so, which one (optional):
 

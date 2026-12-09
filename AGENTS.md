@@ -43,7 +43,7 @@ npm run test-functional  # functional tests (needs built dist/, uses test/functi
 
 ### FactoryMaker + context: the DI system
 
-Every module follows the same closure-factory pattern — no classes:
+The common pattern is a closure factory (some modules, such as `ExternalMediaSource` and `ExternalSourceBuffer`, are ES classes):
 
 ```js
 function GapController() {
@@ -57,7 +57,7 @@ export default FactoryMaker.getSingletonFactory(GapController);
 ```
 
 - **Context = DI container.** Each `MediaPlayer().create()` creates its own `context` object; all "singletons" are scoped to it (`EventBus(context).getInstance()`). This allows multiple independent players per page.
-- `FactoryMaker` (`src/core/FactoryMaker.js`) provides `getSingletonFactory` and `getClassFactory` and powers `player.extend()`, which replaces/overrides any named factory — but only if called **before** `initialize()`.
+- `FactoryMaker` (`src/core/FactoryMaker.js`) provides `getSingletonFactory` and `getClassFactory` and powers `player.extend()`. An extension applies when `FactoryMaker` constructs an instance after `extend()` was called; existing singletons on the context are reused. So `extend()` must come before `initialize()`, and it has no effect on singletons that `MediaPlayer().create()` already built, such as `Settings`.
 - Modules communicate via `EventBus` (`src/core/EventBus.js`) using events defined in `src/core/events/` and `src/streaming/MediaPlayerEvents.js`, plus explicit wiring through `setConfig({...})` calls.
 
 ### Layers under src/
@@ -72,7 +72,7 @@ export default FactoryMaker.getSingletonFactory(GapController);
   - `protection/` — EME/DRM, opt-in: call `player.setProtectionData()` explicitly.
   - `net/` — HTTP loading stack (interceptors, CMCD via `@svta/cml-*` packages).
 - `mss/` — Microsoft Smooth Streaming support (separate bundle `dash.mss.min.js`).
-- `offline/` — offline download/playback.
+- `offline/` — offline download/playback (separate bundle, webpack entry `dash.offline`).
 
 ### Error model
 
@@ -82,7 +82,7 @@ Playback/runtime errors are **events** (`DashJSError` dispatched via `Events.ERR
 
 - **PRs target `development`**, not `main`/`master`.
 - **BSD-3-Clause license header required** in every new source file (copy from any existing file).
-- **Two entry points:** `index.js` (full) and `index_mediaplayerOnly.js` (lightweight, no DRM/text/offline). Public export changes may need both.
+- **Two entry points:** `index.js` (full) and `index_mediaplayerOnly.js` (lightweight: `MediaPlayer` without the `Protection` (DRM) and `MetricsReporting` modules that `index.js` adds; text playback is in both). Public export changes may need both.
 - **New settings** go in `src/core/Settings.js` (value + JSDoc) **and** `index.d.ts`.
 - **New samples** must be registered in `samples/samples.json`.
 - **v5 API — don't use deprecated v4 methods:**

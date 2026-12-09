@@ -17,7 +17,8 @@ Fixes #
 ### Checklist
 
 - [ ] `npm run ci:verify && npm run build` passes locally
-- [ ] Unit tests added or updated
+- [ ] Behaviour changes: unit tests added or updated (N/A for docs-only changes)
+- [ ] Source changes: `npm run test:coverage` passes, and at least 80% of the changed lines in `src/` are covered (see [Coverage](https://github.com/Dash-Industry-Forum/dash.js/blob/development/test/unit/README.md#coverage))
 - [ ] New source files carry the BSD-3-Clause header
 - [ ] Not a DASH-IF member: the Feedback Agreement has been sent (see CONTRIBUTING.md)
 
