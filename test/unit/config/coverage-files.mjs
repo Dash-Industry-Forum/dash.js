@@ -40,7 +40,10 @@ import path from 'node:path';
 export const COVERAGE_INCLUDE = ['src/**/*.js'];
 
 // Files that do not count, each with the reason. Paths relative to the repository root.
-export const COVERAGE_EXCLUDE = [];
+export const COVERAGE_EXCLUDE = [
+    // JSDoc-only description of an interface; its one line of code is an empty placeholder function
+    'src/streaming/protection/models/ProtectionModel.js'
+];
 
 /**
  * @param {string} file - path relative to the repository root, with forward slashes

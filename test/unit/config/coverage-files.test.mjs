@@ -50,7 +50,8 @@ describe('isExcludedFromCoverage', () => {
         });
     });
 
-    it('excludes nothing by default', () => {
+    it('excludes only the listed files by default', () => {
         assert.equal(isExcludedFromCoverage('src/core/Debug.js'), false);
+        assert.equal(isExcludedFromCoverage('src/streaming/protection/models/ProtectionModel.js'), true);
     });
 });
