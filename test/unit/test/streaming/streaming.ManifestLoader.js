@@ -240,7 +240,9 @@ describe('ManifestLoader', () => {
             expect(manifest.baseUri).toBe(expectedUrl.substring(0, expectedUrl.lastIndexOf('/') + 1));
         });
 
-        it('dispatches INTERNAL_MANIFEST_LOADED with a null manifest and no error for a No Content response', () => {
+        // HTTPLoader passes a GET response without a body to the error callback, so this path is reached only by a
+        // loader that reports success with the status text 'No Content'
+        it('dispatches INTERNAL_MANIFEST_LOADED with a null manifest when the loader reports success with No Content', () => {
             stubDashParser();
             const onLoaded = listen(Events.INTERNAL_MANIFEST_LOADED);
 

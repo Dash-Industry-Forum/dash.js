@@ -149,11 +149,16 @@ describe('XlinkController', () => {
             const ironRun = vi.spyOn(parser.getIron(), 'run');
             const manifest = createResolving(remotePeriod('https://example.com/period.xml'));
             ironRun.mockClear();
+            let periodIdsAtRun;
+            ironRun.mockImplementation((m) => {
+                periodIdsAtRun = periodIds(m);
+            });
 
             respond(0, '<Period id="remote"/>');
 
             expect(ironRun).toHaveBeenCalledOnce();
             expect(ironRun).toHaveBeenCalledWith(manifest);
+            expect(periodIdsAtRun).toEqual(['remote']);
         });
 
         it('wraps the response after its xml declaration before parsing it', () => {
