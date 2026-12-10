@@ -497,7 +497,7 @@ function DashMetrics(config) {
      */
     function updatePlayListTraceMetrics(traceToUpdate) {
         if (playListTraceMetrics) {
-            for (let field in playListTraceMetrics) {
+            for (let field in traceToUpdate) {
                 playListTraceMetrics[field] = traceToUpdate[field];
             }
         }

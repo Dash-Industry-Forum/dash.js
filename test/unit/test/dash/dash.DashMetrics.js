@@ -689,21 +689,33 @@ describe('DashMetrics', () => {
             }));
         });
 
-        it('updatePlayListTraceMetrics with only the playback speed loses the open trace', () => {
+        it('updatePlayListTraceMetrics with only the playback speed keeps the other fields of the open trace', () => {
             const dashMetrics = createUnderTest({ metricsModel });
             dashMetrics.createPlaylistMetrics(0, PlayList.INITIAL_PLAYOUT_START_REASON);
             dashMetrics.createPlaylistTraceMetrics('rep-1', 0, 1);
 
             // ScheduleController passes only { playbackspeed } on a playback rate change
             dashMetrics.updatePlayListTraceMetrics({ playbackspeed: '2' });
-            dashMetrics.pushPlayListTraceMetrics(new Date(11000), PlayListTrace.REPRESENTATION_SWITCH_STOP_REASON);
+            dashMetrics.pushPlayListTraceMetrics(new Date(), PlayListTrace.REPRESENTATION_SWITCH_STOP_REASON);
             dashMetrics.createPlaylistTraceMetrics('rep-2', 1000, 2);
-            dashMetrics.pushPlayListTraceMetrics(new Date(12000), PlayListTrace.USER_REQUEST_STOP_REASON);
+            dashMetrics.pushPlayListTraceMetrics(new Date(), PlayListTrace.USER_REQUEST_STOP_REASON);
             dashMetrics.addPlayList();
 
-            // Current behaviour, not the intended one (#5308): every field missing in the update is set to undefined,
-            // so the trace loses its start, is never pushed and stays open, and no later trace is created
-            expect(getAddedPlayList().trace).toEqual([]);
+            const trace = getAddedPlayList().trace;
+            expect(trace).toHaveLength(2);
+            expect(trace[0]).toEqual(expect.objectContaining({
+                representationid: 'rep-1',
+                start: expect.any(Date),
+                mstart: 0,
+                playbackspeed: '2',
+                stopreason: PlayListTrace.REPRESENTATION_SWITCH_STOP_REASON
+            }));
+            expect(trace[1]).toEqual(expect.objectContaining({
+                representationid: 'rep-2',
+                mstart: 1000,
+                playbackspeed: '2',
+                stopreason: PlayListTrace.USER_REQUEST_STOP_REASON
+            }));
         });
     });
 });
