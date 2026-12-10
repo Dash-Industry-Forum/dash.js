@@ -689,6 +689,33 @@ describe('DashMetrics', () => {
             }));
         });
 
+        it('updatePlayListTraceMetrics ignores fields that a trace does not have', () => {
+            const dashMetrics = createUnderTest({ metricsModel });
+            dashMetrics.createPlaylistMetrics(0, PlayList.INITIAL_PLAYOUT_START_REASON);
+            dashMetrics.createPlaylistTraceMetrics('rep-1', 0, 1);
+
+            dashMetrics.updatePlayListTraceMetrics({ playbackspeed: '2', unknown: 'x', hasOwnProperty: 'x' });
+            dashMetrics.pushPlayListTraceMetrics(new Date(), PlayListTrace.USER_REQUEST_STOP_REASON);
+            dashMetrics.addPlayList();
+
+            const trace = getAddedPlayList().trace[0];
+            expect(trace.playbackspeed).toBe('2');
+            expect(Object.keys(trace)).not.toContain('unknown');
+            expect(Object.keys(trace)).not.toContain('hasOwnProperty');
+        });
+
+        it('updatePlayListTraceMetrics does not change a trace that was already pushed', () => {
+            const dashMetrics = createUnderTest({ metricsModel });
+            dashMetrics.createPlaylistMetrics(0, PlayList.INITIAL_PLAYOUT_START_REASON);
+            dashMetrics.createPlaylistTraceMetrics('rep-1', 0, 1);
+            dashMetrics.pushPlayListTraceMetrics(new Date(), PlayListTrace.USER_REQUEST_STOP_REASON);
+
+            dashMetrics.updatePlayListTraceMetrics({ playbackspeed: '2' });
+            dashMetrics.addPlayList();
+
+            expect(getAddedPlayList().trace[0].playbackspeed).toBe('1');
+        });
+
         it('updatePlayListTraceMetrics with only the playback speed keeps the other fields of the open trace', () => {
             const dashMetrics = createUnderTest({ metricsModel });
             dashMetrics.createPlaylistMetrics(0, PlayList.INITIAL_PLAYOUT_START_REASON);
