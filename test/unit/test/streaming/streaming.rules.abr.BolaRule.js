@@ -1,4 +1,7 @@
 import BolaRule from '../../../../src/streaming/rules/abr/BolaRule.js';
+import EventBus from '../../../../src/core/EventBus.js';
+import Events from '../../../../src/core/events/Events.js';
+import FactoryMaker from '../../../../src/core/FactoryMaker.js';
 import SwitchRequest from '../../../../src/streaming/rules/SwitchRequest.js';
 import RulesContextMock from '../../mocks/RulesContextMock.js';
 import {expect} from 'chai';
@@ -24,5 +27,26 @@ describe('BolaRule', function () {
         const maxIndexRequest = bolaRule.getSwitchRequest(rulesContextMock);
 
         expect(maxIndexRequest.representation).to.be.equal(SwitchRequest.NO_CHANGE);
+    });
+});
+
+// The rule hears each media segment loaded through a handler its instance exposes, so an override can change what
+// it hears (DodgeBolaRuleOverride).
+describe('BolaRule, the segments it hears', function () {
+    it('hands MEDIA_FRAGMENT_LOADED to the handler its instance exposes', function () {
+        const ownContext = {};
+        const heard = [];
+        function RecordingOverride() {
+            return { _onMediaFragmentLoaded: (e) => heard.push(e) };
+        }
+        FactoryMaker.extend('BolaRule', RecordingOverride, true, ownContext);
+        const rule = BolaRule(ownContext).create({});
+
+        EventBus(ownContext).getInstance().trigger(Events.MEDIA_FRAGMENT_LOADED, { chunk: { start: 4 } },
+            { streamId: 'stream-1', mediaType: 'video' });
+
+        expect(heard.length).to.equal(1);
+        expect(heard[0].chunk.start).to.equal(4);
+        rule.reset();
     });
 });

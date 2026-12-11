@@ -351,4 +351,77 @@ describe('SourceBufferSink', function () {
         });
     });
 
+    describe('The measurement trace at the end of an update', function () {
+        // A source switch or a reset detaches the MediaSource while an append may be under way. The browser then
+        // removes the SourceBuffer, still ends its update with an updateend, which the sink's reset waits for behind
+        // abort(), and throws on any read of its buffered ranges from the removal on.
+        let buffer;
+        let readsAfterRemoval;
+        let fire;
+
+        beforeEach(function (done) {
+            readsAfterRemoval = 0;
+            const addSourceBuffer = mediaSource.addSourceBuffer.bind(mediaSource);
+            mediaSource.addSourceBuffer = function (codec) {
+                const sourceBuffer = addSourceBuffer(codec);
+                const listeners = {};
+                const ranges = sourceBuffer.buffered;
+                sourceBuffer.removed = false;
+                sourceBuffer.addEventListener = (name, listener) => {
+                    listeners[name] = listener;
+                };
+                sourceBuffer.removeEventListener = (name) => {
+                    delete listeners[name];
+                };
+                fire = (name) => {
+                    if (listeners[name]) {
+                        listeners[name]({ target: sourceBuffer });
+                    }
+                };
+                Object.defineProperty(sourceBuffer, 'buffered', {
+                    get() {
+                        if (sourceBuffer.removed) {
+                            readsAfterRemoval++;
+                            throw new Error('This SourceBuffer has been removed from the parent media source.');
+                        }
+                        return ranges;
+                    }
+                });
+                return sourceBuffer;
+            };
+            sink.initializeForFirstUse({ codec: 'video/webm; codecs="vp8, vorbis"', streamInfo })
+                .then(() => {
+                    buffer = mediaSource.buffers[0];
+                    done();
+                })
+                .catch(done);
+        });
+
+        it('records the buffered time at the end of an update while the MediaSource is open', function (done) {
+            sink.append({ bytes: new ArrayBuffer(8) }, { url: 'segment' })
+                .then((result) => {
+                    expect(result.trace).to.deep.equal([0, 4]);
+                    done();
+                })
+                .catch(done);
+            buffer.addRange({ start: 0, end: 4 });
+            buffer.updating = false;
+            fire('updateend');
+        });
+
+        it('reads nothing of a SourceBuffer a detach removed during an update, and abort() settles', function (done) {
+            buffer.updating = true;
+            sink.abort()
+                .then(() => {
+                    expect(readsAfterRemoval).to.equal(0);
+                    done();
+                })
+                .catch(done);
+            mediaSource.readyState = 'closed';
+            buffer.removed = true;
+            buffer.updating = false;
+            fire('updateend');
+        });
+    });
+
 });

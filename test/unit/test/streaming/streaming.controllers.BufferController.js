@@ -208,6 +208,25 @@ describe('BufferController', function () {
             eventBus.trigger(Events.INIT_FRAGMENT_LOADED, event);
         });
 
+        // Dodge's buffer override appends its releases one after another, and waits for this append before the
+        // next: SourceBufferSink.abort() drops the appends queued behind one in progress without settling them, and
+        // a release queued behind an init append it did not wait for never ended.
+        it('Dodge: the handler, which the Dodge buffer override calls, returns the init append, settled once it has ended', function () {
+            const event = {
+                chunk: {
+                    streamId: streamInfo.id,
+                    bytes: 'initData',
+                    quality: 2,
+                    representation: { id: 'representationId', mediaInfo: { type: 'video' } }
+                }
+            };
+            const appended = bufferController._onInitFragmentLoaded(event);
+            expect(appended).to.be.an.instanceof(Promise);
+            return appended.then(() => {
+                expect(mediaSourceMock.buffers[0].chunk).to.equal('initData');
+            });
+        });
+
         it('should save init data into cache', function (done) {
             const chunk = {
                 streamId: streamInfo.id,

@@ -555,7 +555,7 @@ import SwitchRequest from '../streaming/rules/SwitchRequest.js';
 /**
  * @typedef {Object} module:Settings~DodgeSettings
  * @property {number} [scheduleWaitBase=100]
- * Base interval in milliseconds between segment requests for random-walk scheduling.
+ * Base interval in milliseconds between cycle requests for random-walk scheduling.
  * @property {number} [scheduleWaitRandom=50]
  * Maximum additional random delay in milliseconds added to scheduleWaitBase per request.
  * @property {string} [queryParam='padding']
@@ -564,7 +564,7 @@ import SwitchRequest from '../streaming/rules/SwitchRequest.js';
  * @property {number} [paddingLengthBase=1024]
  * Base target HTTP/1.1 wire size in bytes (URL + request headers) for the requests of a
  * defended source, and for a manifest request when strictMode is 'manifest' or 'max'.
- * A plain MPD and its segments are never padded, so a cache keyed on the URL still serves.
+ * A plain MPD and its segments are never padded, so a cache keyed on the URL still serves
  * them. This is the only request normalization Dodge performs, so a value of 0 disables
  * it entirely. A value smaller than the largest request leaves that request unpadded,
  * which leaks its real size, so err high.

@@ -11,6 +11,9 @@ import DashMetricsMock from '../../mocks/DashMetricsMock.js';
 import MediaPlayerModelMock from '../../mocks/MediaPlayerModelMock.js';
 import TextControllerMock from '../../mocks/TextControllerMock.js';
 import PlaybackControllerMock from '../../mocks/PlaybackControllerMock.js';
+import AdapterMock from '../../mocks/AdapterMock.js';
+import AbrControllerMock from '../../mocks/AbrControllerMock.js';
+import RepresentationControllerMock from '../../mocks/RepresentationControllerMock.js';
 
 import sinon from 'sinon';
 import { expect } from 'chai';
@@ -78,13 +81,14 @@ describe('DodgeScheduleControllerOverride', function () {
 
         // The video stream's buffer controller, which DodgeHandler finds among the active stream processors.
         const videoUpdateBufferLevelStub = sinon.stub();
+        const videoStreamIds = [];
         if (video) {
             const videoSourceBuffer = {};
             const videoMediaSource = {
                 readyState: video.mediaSourceState || 'open', sourceBuffers: [videoSourceBuffer]
             };
             context._dodgeHandler = Object.assign(context._dodgeHandler || {}, {
-                getBufferController: (mediaType) => mediaType !== 'video' ? null : {
+                getBufferController: (mediaType, streamId) => (videoStreamIds.push(streamId), mediaType !== 'video') ? null : {
                     updateBufferLevel: videoUpdateBufferLevelStub,
                     getMediaSource: () => videoMediaSource,
                     getBuffer: () => ({ getBuffer: () => videoSourceBuffer })
@@ -99,7 +103,8 @@ describe('DodgeScheduleControllerOverride', function () {
 
         return {
             override, parentShouldClearStub, parentStartScheduleTimerStub, getIsTrailingStub, getIsDefendedStub,
-            isStalledStub, updateBufferLevelStub, loggerSpy, clearResponseTimeStub, context, videoUpdateBufferLevelStub
+            isStalledStub, updateBufferLevelStub, loggerSpy, clearResponseTimeStub, context, videoUpdateBufferLevelStub,
+            videoStreamIds
         };
     }
 
@@ -249,6 +254,80 @@ describe('DodgeScheduleControllerOverride', function () {
             });
             override._shouldClearScheduleTimer();
             expect(clearResponseTimeStub.calledOnceWith('stream-1', 'text')).to.be.true; // jshint ignore:line
+        });
+    });
+
+    // END-13: a period that loads while the one before it plays starts where that one's last append ends, which
+    // takes each member its own time; the first tick of a defended later period's stream runs from the latest
+    // response the period before had, the wait after it and a margin of 500 ms that such an append does not
+    // outlast.
+    describe('the first tick of a later period\'s stream', function () {
+        let clock, dodgeHandler, parentStartScheduleTimer;
+
+        beforeEach(function () {
+            clock = sinon.useFakeTimers({ now: 100000, toFake: ['Date'] });
+            dodgeHandler = {
+                getResponseTimeInMs: sinon.stub().returns(NaN),
+                clearResponseTime: sinon.stub(),
+                getLatestResponseTimeInMs: sinon.stub().returns(100000 - 30),
+                isDefendedRepresentation: sinon.stub().returns(true)
+            };
+        });
+
+        afterEach(function () {
+            clock.restore();
+        });
+
+        function makeLaterOverride({ index = 1, isDefended = false } = {}) {
+            const context = createDodgeContext();
+            context._dodgeHandler = dodgeHandler;
+            parentStartScheduleTimer = sinon.stub();
+            return DodgeScheduleControllerOverride.call(
+                { context, parent: { _shouldClearScheduleTimer: sinon.stub().returns(false),
+                    startScheduleTimer: parentStartScheduleTimer }, factory: {} },
+                { dashHandler: { getIsTrailing: () => false, getIsDefended: () => isDefended },
+                    settings: { get: () => ({ dodge: { scheduleWaitBase: 100, scheduleWaitRandom: 0 } }) },
+                    streamInfo: { id: 'stream-2', index }, type: 'video',
+                    representationController: { getCurrentRepresentation: () => ({ id: 'video' }) } }
+            );
+        }
+
+        it('waits the draw and the margin after the latest response the period before had, before the handler knows the stream', function () {
+            makeLaterOverride().startScheduleTimer();
+            expect(parentStartScheduleTimer.firstCall.args[0]).to.equal(570);
+        });
+
+        it('aims every restart before its first tick at that moment', function () {
+            const override = makeLaterOverride();
+            override.startScheduleTimer();
+            clock.tick(20);
+            override.startScheduleTimer(0);
+            expect(parentStartScheduleTimer.args.map((a) => a[0])).to.deep.equal([570, 550]);
+        });
+
+        // A member whose last append took 300 ms, against a wait of 100: going at once, it ticked 200 ms after a
+        // set-mate whose append was over within the wait.
+        it('ticks at the same moment where the period before\'s last append outlasted the wait', function () {
+            dodgeHandler.getLatestResponseTimeInMs.returns(100000 - 300);
+            makeLaterOverride().startScheduleTimer();
+            expect(parentStartScheduleTimer.firstCall.args[0]).to.equal(300);
+        });
+
+        it('waits after its own responses from its first tick on', function () {
+            const override = makeLaterOverride({ isDefended: true });
+            override.startScheduleTimer();
+            override._shouldClearScheduleTimer();
+            dodgeHandler.getResponseTimeInMs.returns(Date.now());
+            override.startScheduleTimer(0);
+            expect(parentStartScheduleTimer.args.map((a) => a[0])).to.deep.equal([570, 100]);
+        });
+
+        it('leaves the first period\'s streams, and a stream no defense covers, as they were', function () {
+            makeLaterOverride({ index: 0 }).startScheduleTimer(0);
+            expect(parentStartScheduleTimer.firstCall.args[0]).to.equal(0);
+            dodgeHandler.isDefendedRepresentation.returns(false);
+            makeLaterOverride().startScheduleTimer(0);
+            expect(parentStartScheduleTimer.firstCall.args[0]).to.equal(0);
         });
     });
 
@@ -487,6 +566,16 @@ describe('DodgeScheduleControllerOverride', function () {
             expect(videoUpdateBufferLevelStub.calledBefore(parentShouldClearStub)).to.be.true; // jshint ignore:line
         });
 
+        // A multi-period presentation loads its next period while the one before it plays: an audio tick of that period
+        // reads that period's video, not the playing one's.
+        it('an audio tick refreshes the video level of its own stream', function () {
+            const { override, videoStreamIds } = makeOverride({
+                parentResult: false, isTrailing: false, isDefended: true, type: 'audio', video: {}
+            });
+            override._shouldClearScheduleTimer();
+            expect(videoStreamIds).to.deep.equal(['stream-1']);
+        });
+
         it('a video tick refreshes its own level alone', function () {
             const { override, updateBufferLevelStub, videoUpdateBufferLevelStub } = makeOverride({
                 parentResult: false, isTrailing: false, isDefended: true, type: 'video', video: {}
@@ -656,6 +745,133 @@ describe('DodgeScheduleControllerOverride', function () {
             timers.tick(1000);
             expect(needed).to.deep.equal([]);
         });
+
+        // PACE-15. A ManagedMediaSource, which dash.js creates wherever the browser has one (Safari, WebKitGTK), asks
+        // for no more data once the next 30 s from the playhead are buffered and for more once the next 10 s are not,
+        // from the real buffered ranges: a member with a hole in the next 30 s is never asked to stop, one without is.
+        describe('while a ManagedMediaSource asks for no more data', function () {
+            it('a defended stream asks on', function () {
+                EventBus(ctx).getInstance().trigger(MediaPlayerEvents.MANAGED_MEDIA_SOURCE_END_STREAMING);
+                scheduleController.startScheduleTimer(0);
+                timers.tick(120);
+                expect(needed).to.deep.equal([120]);
+            });
+
+            // A stream's handler learns that it is defended at its first request; a later period's streams, loaded
+            // while the buffer is fullest, waited for a signal that came before it.
+            it('a defended stream asks on before its first request', function () {
+                isDefended = false;
+                ctx._dodgeHandler = { isDefendedRepresentation: (representation) => representation === REPRESENTATION };
+                EventBus(ctx).getInstance().trigger(MediaPlayerEvents.MANAGED_MEDIA_SOURCE_END_STREAMING);
+                scheduleController.startScheduleTimer(0);
+                timers.tick(120);
+                expect(needed.length).to.equal(1);
+            });
+
+            it('an undefended stream waits, and asks once it asks for more', function () {
+                isDefended = false;
+                EventBus(ctx).getInstance().trigger(MediaPlayerEvents.MANAGED_MEDIA_SOURCE_END_STREAMING);
+                scheduleController.startScheduleTimer(0);
+                timers.tick(1000);
+                expect(needed).to.deep.equal([]);
+                EventBus(ctx).getInstance().trigger(MediaPlayerEvents.MANAGED_MEDIA_SOURCE_START_STREAMING);
+                timers.tick(500);
+                expect(needed.length).to.equal(1);
+            });
+        });
     });
 
+    // A defended stream's long-form target follows its plan's length, segments and trailing buffer directives at the
+    // segment duration, which trailing padding makes the same in every member of an anonymity set; their declared
+    // durations differ (POL-8).
+    describe('the long-form buffer target', function () {
+        let ctx, settings, abrController, representationController, streamInfo, scheduleController, representation,
+            planDurationInSeconds, askedFor;
+
+        function create(isDefended, declaredDurationInSeconds, merged = true) {
+            ctx = createDodgeContext();
+            if (merged) {
+                FactoryMaker.extend('ScheduleController', DodgeScheduleControllerOverride, true, ctx);
+            }
+            settings = Settings(ctx).getInstance();
+            abrController = new AbrControllerMock();
+            representationController = new RepresentationControllerMock();
+            streamInfo = { id: 'stream_0', manifestInfo: { duration: declaredDurationInSeconds } };
+            scheduleController = ScheduleController(ctx).create({
+                streamInfo,
+                adapter: new AdapterMock(),
+                type: 'video',
+                dashMetrics: new DashMetricsMock(),
+                abrController,
+                mediaPlayerModel: new MediaPlayerModelMock(),
+                representationController,
+                dashHandler: {
+                    getIsDefended: () => isDefended,
+                    getDefendedPlanDurationInSeconds: (r) => {
+                        askedFor = r;
+                        return planDurationInSeconds;
+                    }
+                },
+                settings
+            });
+            scheduleController.initialize(false);
+            abrController.isPlayingAtTopQuality = () => true;
+            representation = { mediaInfo: { streamInfo } };
+            representationController.getCurrentRepresentation = () => representation;
+        }
+
+        function threshold() {
+            return settings.get().streaming.buffer.longFormContentDurationThreshold;
+        }
+
+        afterEach(function () {
+            scheduleController.reset();
+            settings.reset();
+        });
+
+        it('buffers to bufferTimeAtTopQualityLongForm when its plan is longer than the threshold, whatever the declared duration', function () {
+            create(true, 0);
+            planDurationInSeconds = threshold() + 2;
+            expect(scheduleController.getBufferTarget())
+                .to.be.equal(settings.get().streaming.buffer.bufferTimeAtTopQualityLongForm);
+        });
+
+        it('buffers to bufferTimeAtTopQuality when its plan is not longer than the threshold, whatever the declared duration', function () {
+            create(true, Infinity);
+            planDurationInSeconds = threshold();
+            expect(scheduleController.getBufferTarget())
+                .to.be.equal(settings.get().streaming.buffer.bufferTimeAtTopQuality);
+        });
+
+        it('buffers to bufferTimeAtTopQuality when its plan\'s length is not known', function () {
+            create(true, Infinity);
+            planDurationInSeconds = NaN;
+            expect(scheduleController.getBufferTarget())
+                .to.be.equal(settings.get().streaming.buffer.bufferTimeAtTopQuality);
+        });
+
+        it('reads the length of the plan of the representation playing', function () {
+            create(true, 0);
+            planDurationInSeconds = threshold() + 2;
+            scheduleController.getBufferTarget();
+            expect(askedFor).to.equal(representation);
+        });
+
+        it('a stream no defense covers buffers to bufferTimeAtTopQualityLongForm for long-form content', function () {
+            create(false, Infinity);
+            planDurationInSeconds = NaN;
+            expect(scheduleController.getBufferTarget())
+                .to.be.equal(settings.get().streaming.buffer.bufferTimeAtTopQualityLongForm);
+        });
+
+        // Without the module, ScheduleController follows the declared duration and asks the DashHandler nothing.
+        it('ScheduleController alone follows the declared duration, whatever the DashHandler reports', function () {
+            create(true, 0, false);
+            planDurationInSeconds = threshold() + 2;
+            askedFor = undefined;
+            expect(scheduleController.getBufferTarget())
+                .to.be.equal(settings.get().streaming.buffer.bufferTimeAtTopQuality);
+            expect(askedFor).to.equal(undefined);
+        });
+    });
 });

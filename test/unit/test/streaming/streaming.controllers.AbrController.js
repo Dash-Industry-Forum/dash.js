@@ -442,14 +442,13 @@ describe('AbrController', function () {
         });
     })
 
-    // Dodge: a defended stream that resumes several bursts back on a switch switches
-    // up only once its buffer covers the refetch. The rules propose 4 Mbps from 1 Mbps;
-    // the Dodge handler says which switches wait.
+    // Dodge: where the module is loaded, it may make a switch to a representation between the current one and ABR's
+    // choice, or hold it (DodgeHandler.applySwitchGuard). The rules propose 4 Mbps from 1 Mbps.
     describe('checkPlaybackQuality() with Dodge\'s switch guard', function () {
         const reps = [1000000, 2000000, 4000000].map((bandwidth) => ({
             id: 'video_' + bandwidth / 1000 + 'k', bandwidth, bitrateInKbit: bandwidth / 1000, mediaInfo: dummyMediaInfo
         }));
-        let held, spy;
+        let answer, asked, spy;
 
         beforeEach(function () {
             context.ABRRulesCollection = {
@@ -458,8 +457,12 @@ describe('AbrController', function () {
                     return { getBestPossibleSwitchRequest: () => ({ representation: reps[2], reason: { rule: 'test' } }) };
                 }
             };
-            held = new Set();
-            context._dodgeHandler = { shouldHoldSwitch: (streamId, type, from, to) => held.has(to.id) };
+            answer = null;
+            asked = [];
+            context._dodgeHandler = { applySwitchGuard: (request) => {
+                asked.push(request);
+                return answer || request.to;
+            } };
             adapterMock.getVoRepresentations = () => reps;
             streamProcessor.getRepresentationController = () => ({ getCurrentCompositeRepresentation: () => reps[0] });
             streamProcessor.getRepresentation = () => reps[0];
@@ -478,47 +481,28 @@ describe('AbrController', function () {
 
         const streamId = () => streamProcessor.getStreamInfo().id;
 
-        it('switches as the rules say when the guard holds nothing', function () {
-            expect(abrCtrl.checkPlaybackQuality(Constants.VIDEO, streamId())).to.be.true; // jshint ignore:line
-            expect(spy.lastCall.args[0].newRepresentation.id).to.equal('video_4000k');
-        });
-
-        it('switches to the highest representation in between whose switch the buffer covers', function () {
-            held.add('video_4000k');
+        it('switches to the representation the module answers', function () {
+            answer = reps[1];
             expect(abrCtrl.checkPlaybackQuality(Constants.VIDEO, streamId())).to.be.true; // jshint ignore:line
             expect(spy.lastCall.args[0].newRepresentation.id).to.equal('video_2000k');
         });
 
-        it('stays when every switch up waits', function () {
-            held.add('video_4000k');
-            held.add('video_2000k');
+        it('stays when the module answers the representation playing', function () {
+            answer = reps[0];
             expect(abrCtrl.checkPlaybackQuality(Constants.VIDEO, streamId())).to.be.false; // jshint ignore:line
             expect(spy.called).to.be.false; // jshint ignore:line
         });
 
-        // The guard prices a switch against the level the scheduler reads, which for a
-        // defended stream is measured against the playhead clock and so is the same in
-        // every member of a set, and against what ABR reads of the network.
-        it('hands the guard the buffer level the scheduler reads, and ABR\'s throughput and latency', function () {
-            const seen = [];
-            context._dodgeHandler = { shouldHoldSwitch: (streamId, type, from, to, abrInputs) => {
-                seen.push(abrInputs);
-                return false;
-            } };
-            const level = dashMetricsMock.getCurrentBufferLevel;
-            const throughput = throughputControllerMock.getSafeAverageThroughput;
-            const latency = throughputControllerMock.getAverageLatency;
-            dashMetricsMock.getCurrentBufferLevel = (type) => type === Constants.VIDEO ? 7.25 : NaN;
-            throughputControllerMock.getSafeAverageThroughput = (type) => type === Constants.VIDEO ? 9000 : NaN;
-            throughputControllerMock.getAverageLatency = (type) => type === Constants.VIDEO ? 12 : NaN;
-            try {
-                abrCtrl.checkPlaybackQuality(Constants.VIDEO, streamId());
-            } finally {
-                dashMetricsMock.getCurrentBufferLevel = level;
-                throughputControllerMock.getSafeAverageThroughput = throughput;
-                throughputControllerMock.getAverageLatency = latency;
-            }
-            expect(seen).to.deep.equal([{ bufferLevel: 7.25, throughputInKbit: 9000, latencyInMs: 12 }]);
+        it('hands the module the stream, both representations, itself and what ABR reads', function () {
+            abrCtrl.checkPlaybackQuality(Constants.VIDEO, streamId());
+            expect(asked.length).to.equal(1);
+            expect(asked[0].streamId).to.equal(streamId());
+            expect(asked[0].type).to.equal(Constants.VIDEO);
+            expect(asked[0].from).to.equal(reps[0]);
+            expect(asked[0].to).to.equal(reps[2]);
+            expect(asked[0].abrController).to.equal(abrCtrl);
+            expect(asked[0].dashMetrics).to.equal(dashMetricsMock);
+            expect(asked[0].throughputController).to.equal(throughputControllerMock);
         });
 
         it('switches as the rules say without Dodge', function () {

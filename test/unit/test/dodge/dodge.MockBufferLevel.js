@@ -113,6 +113,45 @@ describe('Dodge mock buffer reporting', function () {
         expect(bufferController.getBufferLevel()).to.be.closeTo(3.5, 1e-9);
     });
 
+    it('never counts a real buffered length below zero', function () {
+        bufferController._getRealBufferLengthInSeconds = () => -1;
+        bufferController.setMockBuffer(12);
+        bufferController.updateBufferLevel();
+
+        expect(bufferController.getBufferLevel()).to.be.closeTo(12, 1e-9);
+    });
+
+    // A defended stream's level is the end of its media the playhead clock is told less the clock, and where there is
+    // no media at the real playhead that end lies elsewhere: at the end of the media before it, or where the media a
+    // seek of the viewer's resumed for counts from (DodgeBufferControllerOverride). The level counts the real length
+    // from the real playhead to that end, below zero behind it; the stall level what is buffered ahead of the real
+    // playhead.
+    it('takes the level\'s real length from the real buffered length unless overridden', function () {
+        expect(bufferController._getRealLengthForLevelInSeconds(10, NaN, 2)).to.equal(2);
+    });
+
+    it('adds the real length the hook gives the level, below zero too', function () {
+        bufferController._getRealBufferLengthInSeconds = () => 0;
+        bufferController._getRealLengthForLevelInSeconds = () => -1;
+        bufferController.setMockBuffer(12);
+        bufferController.updateBufferLevel();
+
+        expect(bufferController.getBufferLevel()).to.be.closeTo(11, 1e-9);
+    });
+
+    it('hands the hook the time and tolerance it measures at and the real buffered length, at least zero', function () {
+        const seen = [];
+        playbackController.setTime(10);
+        bufferController._getRealBufferLengthInSeconds = () => -1;
+        bufferController._getRealLengthForLevelInSeconds = (...args) => {
+            seen.push(args);
+            return args[2];
+        };
+        bufferController.updateBufferLevel();
+
+        expect(seen).to.deep.equal([[10, settings.get().streaming.gaps.smallGapLimit, 0]]);
+    });
+
     it('measures against the real playhead unless overridden', function () {
         expect(bufferController._getPlayheadLag()).to.equal(0);
     });
@@ -131,6 +170,33 @@ describe('Dodge mock buffer reporting', function () {
         bufferController.updateBufferLevel();
 
         expect(bufferController.getBufferLevel()).to.equal(0);
+    });
+
+    // PACE-11: dash.js decides a stream's buffering completed where the time to the period's end less the level is
+    // none (_checkIfBufferingCompleted), and the time to the end is measured from the playhead the level is: a member's
+    // real playhead, behind the clock by its seeks across holes, otherwise left its period unfinished until its
+    // scheduler next looked, which moved when the next period of a source began to load.
+    function completesWith(realAheadInSeconds, lagInSeconds) {
+        playbackController.setTime(10);
+        playbackController.getTimeToStreamEnd = () => 24 - playbackController.getTime();
+        bufferController._getRealBufferLengthInSeconds = () => realAheadInSeconds;
+        bufferController._getPlayheadLag = () => lagInSeconds;
+        bufferController.updateBufferLevel();
+        // An index past the last appended, so that only the buffered time can decide.
+        bufferController.segmentRequestingCompleted(100);
+        return bufferController.getIsBufferingCompleted();
+    }
+
+    it('decides the period buffered against the playhead the level is measured against', function () {
+        expect(completesWith(14, 0.14)).to.be.true; // jshint ignore:line
+    });
+
+    it('does not decide it buffered while media is missing before the period\'s end', function () {
+        expect(completesWith(13, 0.14)).to.be.false; // jshint ignore:line
+    });
+
+    it('decides it as before where the level is measured against the real playhead', function () {
+        expect(completesWith(14, 0)).to.be.true; // jshint ignore:line
     });
 
     // PLAY-3: whether the stream stalls is decided from what is buffered ahead of the real playhead.
@@ -162,6 +228,20 @@ describe('Dodge mock buffer reporting', function () {
         bufferController.setMockBuffer(0.2);
         const states = bufferStates(() => bufferController.updateBufferLevel());
 
+        expect(states).to.deep.equal([MetricsConstants.BUFFER_EMPTY]);
+    });
+
+    // After a switch that replaces the buffer, a defended stream resumes at the playhead clock, which can run seconds
+    // ahead of the real playhead, and the level counts from the start of the segment there: nothing is buffered at
+    // the real playhead, which stalls until the gap controller takes it to the media, rather than playing on with
+    // the other media type.
+    it('decides a stall from the real buffered length, not the level\'s', function () {
+        playbackController.setTime(10);
+        bufferController._getRealBufferLengthInSeconds = () => 0;
+        bufferController._getRealLengthForLevelInSeconds = () => 3;
+        const states = bufferStates(() => bufferController.updateBufferLevel());
+
+        expect(bufferController.getBufferLevel()).to.be.closeTo(3, 1e-9);
         expect(states).to.deep.equal([MetricsConstants.BUFFER_EMPTY]);
     });
 
@@ -323,7 +403,21 @@ class ScriptedSourceBuffer {
     }
 
     appendBuffer() {
+        if (this.quotaLeft > 0) {
+            this.quotaLeft -= 1;
+            throw new DOMException('The SourceBuffer is full', 'QuotaExceededError');
+        }
         this.operate();
+    }
+
+    remove(start, end) {
+        this.updating = true;
+        setTimeout(() => {
+            this.ranges = this.ranges.flatMap(([a, b]) => [[a, Math.min(b, start)], [Math.max(a, end), b]])
+                .filter(([a, b]) => b > a);
+            this.updating = false;
+            (this.listeners.updateend || []).forEach((fn) => fn());
+        }, 0);
     }
 
     abort() {
@@ -390,14 +484,18 @@ function mediaChunk(index, overrides) {
  * The step that measures a released segment's real duration: the first growth of
  * the buffered time, under twice the nominal duration, from just before the append
  * was queued to its end. It is what the mock buffer corrects every member's level
- * by (PACE-6), and runs in BufferController itself, so it is driven here through
- * the real controller and its real SourceBufferSink.
+ * by (PACE-6). The override takes it at the end of each append (BufferController's
+ * _onAppendEnded), so it is driven here through the real controller with the
+ * override merged, and its real SourceBufferSink.
  */
 describe('Dodge mock buffer: the real duration of an appended segment', function () {
     let bufferContext, bufferController, sourceBuffer, cycleLoaded;
 
     beforeEach(function () {
         bufferContext = createDodgeContext();
+        Debug(bufferContext).getInstance();
+        bufferContext._dodgeHandler = { getPlayheadClock: () => null, setLastInitializedRepresentation: () => {} };
+        FactoryMaker.extend('BufferController', DodgeBufferControllerOverride, true, bufferContext);
         bufferController = makeBufferController(bufferContext);
         sourceBuffer = new ScriptedSourceBuffer();
         bufferController.initialize(scriptedMediaSource(sourceBuffer));
@@ -491,6 +589,125 @@ describe('Dodge mock buffer: the real duration of an appended segment', function
         await append(mediaChunk(0, { endFragment: false }), { buffer: true, trail: false });
 
         expect(cycleLoaded.called).to.be.false; // jshint ignore:line
+    });
+});
+
+// Without the module, BufferController measures nothing at the end of an append: the step above is the override's.
+describe('Dodge mock buffer: BufferController alone', function () {
+    let bufferContext, bufferController, sourceBuffer, cycleLoaded;
+
+    beforeEach(function () {
+        bufferContext = createDodgeContext();
+        bufferController = makeBufferController(bufferContext);
+        sourceBuffer = new ScriptedSourceBuffer();
+        bufferController.initialize(scriptedMediaSource(sourceBuffer));
+        cycleLoaded = sinon.spy();
+        bufferController.onBufferCycleLoaded = cycleLoaded;
+        return bufferController.createBufferSink(MEDIA_INFO);
+    });
+
+    afterEach(function () {
+        bufferController.reset();
+        releaseDodgeContexts();
+    });
+
+    it('measures no segment at the end of an append', async function () {
+        sourceBuffer.script.push([0, 1.96]);
+        await bufferController.appendToBuffer(mediaChunk(0), { buffer: true, trail: false });
+
+        expect(cycleLoaded.called).to.be.false; // jshint ignore:line
+    });
+});
+
+// StreamProcessor waits for a prune of the buffer before a request; a defended stream waits only for a removal that
+// reaches the playhead or beyond, a seek's or a switch's clear, which BufferController tells apart (PACE-14).
+describe('BufferController: whether a pruning is behind the playhead', function () {
+    let bufferContext, bufferController, sourceBuffer, playbackController;
+
+    beforeEach(function () {
+        bufferContext = createDodgeContext();
+        playbackController = new PlaybackControllerMock();
+        playbackController.time = 8;
+        bufferController = BufferController(bufferContext).create({
+            streamInfo: { id: 'stream-1' },
+            type: 'video',
+            dashMetrics: new DashMetricsMock(),
+            errHandler: new ErrorHandlerMock(),
+            streamController: new StreamControllerMock(),
+            mediaController: new MediaControllerMock(),
+            adapter: new AdapterMock(),
+            textController: new TextControllerMock(),
+            abrController: new AbrControllerMock(),
+            representationController: new RepresentationControllerMock(),
+            playbackController,
+            mediaPlayerModel: new MediaPlayerModelMock(),
+            settings: Settings(bufferContext).getInstance()
+        });
+        sourceBuffer = new ScriptedSourceBuffer();
+        sourceBuffer.ranges = [[0, 12]];
+        bufferController.initialize(scriptedMediaSource(sourceBuffer));
+        return bufferController.createBufferSink(MEDIA_INFO);
+    });
+
+    afterEach(function () {
+        bufferController.reset();
+        releaseDodgeContexts();
+    });
+
+    it('is while it removes media behind the playhead only, and not once it is done', async function () {
+        const cleared = bufferController.clearBuffers([{ start: 0, end: 5 }]);
+        expect(bufferController.getIsPruningInProgress()).to.be.true; // jshint ignore:line
+        expect(bufferController.getIsPruningBehindPlayhead()).to.be.true; // jshint ignore:line
+        await cleared;
+        expect(bufferController.getIsPruningBehindPlayhead()).to.be.false; // jshint ignore:line
+    });
+
+    it('is not while it removes media that reaches past the playhead', function () {
+        bufferController.clearBuffers([{ start: 0, end: 12 }]);
+        expect(bufferController.getIsPruningInProgress()).to.be.true; // jshint ignore:line
+        expect(bufferController.getIsPruningBehindPlayhead()).to.be.false; // jshint ignore:line
+    });
+
+    it('is not while a removal queued behind one behind the playhead reaches past it', function () {
+        bufferController.clearBuffers([{ start: 0, end: 5 }, { start: 9, end: 12 }]);
+        expect(bufferController.getIsPruningBehindPlayhead()).to.be.false; // jshint ignore:line
+    });
+
+    it('is not while nothing is being removed', function () {
+        expect(bufferController.getIsPruningBehindPlayhead()).to.be.false; // jshint ignore:line
+    });
+});
+
+// BufferController hands an append's error to a handler its instance exposes, which the Dodge override takes for a
+// QuotaExceededError of a defended stream (REL-11).
+describe('BufferController: an append\'s error', function () {
+    let bufferContext, bufferController, sourceBuffer, handled;
+
+    beforeEach(function () {
+        bufferContext = createDodgeContext();
+        handled = [];
+        FactoryMaker.extend('BufferController', function () {
+            return { _handleAppendedError: (e) => handled.push(e) };
+        }, true, bufferContext);
+        bufferController = makeBufferController(bufferContext);
+        sourceBuffer = new ScriptedSourceBuffer();
+        bufferController.initialize(scriptedMediaSource(sourceBuffer));
+        return bufferController.createBufferSink(MEDIA_INFO);
+    });
+
+    afterEach(function () {
+        bufferController.reset();
+        releaseDodgeContexts();
+    });
+
+    it('goes to the handler its instance exposes', async function () {
+        sourceBuffer.quotaLeft = 1;
+        const chunk = mediaChunk(0);
+        await bufferController.appendToBuffer(chunk, { buffer: true, trail: false });
+
+        expect(handled.length).to.equal(1);
+        expect(handled[0].error.code).to.equal(22);
+        expect(handled[0].chunk).to.equal(chunk);
     });
 });
 

@@ -1,5 +1,6 @@
 import DodgeDashHandlerOverride from '../../../../src/dodge/overrides/DodgeDashHandlerOverride.js';
 import DashHandler from '../../../../src/dash/DashHandler.js';
+import FactoryMaker from '../../../../src/core/FactoryMaker.js';
 import DefenseRegistry from '../../../../src/dodge/DefenseRegistry.js';
 import DodgeHandler from '../../../../src/dodge/DodgeHandler.js';
 import DodgeScheduleControllerOverride from '../../../../src/dodge/overrides/DodgeScheduleControllerOverride.js';
@@ -271,6 +272,81 @@ describe('DodgeDashHandlerOverride', function () {
 
         it('getDefendedPlanDurationInSeconds() with no defended stream info, returns NaN', function () {
             expect(override.getDefendedPlanDurationInSeconds(rep)).to.be.NaN; // jshint ignore:line
+        });
+
+        // dash.js's own getNextSegmentRequest keeps the last segment it requested, and StreamProcessor reads it back
+        // through these three: the index tells BufferController which append completes buffering, and a request the
+        // abandon rule cancelled is requested again from the segment. An undefended stream's segments are dash.js's.
+        describe('the segment an undefended stream requested last is dash.js\'s', function () {
+            const parentSegment = { index: 7, presentationStartTime: 28 };
+
+            beforeEach(function () {
+                mockParent.getCurrentIndex = sinon.stub().returns(7);
+                mockParent.getLastSegment = sinon.stub().returns(parentSegment);
+                mockParent.repeatSegmentRequest = sinon.stub().returns({ parentRepeat: true });
+                override = buildOverride(Settings(context).getInstance());
+                override.getNextSegmentRequest({}, rep);
+            });
+
+            it('getCurrentIndex() calls the parent and returns its index', function () {
+                expect(override.getCurrentIndex()).to.equal(7);
+                expect(mockParent.getCurrentIndex.calledOnce).to.be.true; // jshint ignore:line
+            });
+
+            it('getLastSegment() calls the parent and returns its segment', function () {
+                expect(override.getLastSegment()).to.equal(parentSegment);
+            });
+
+            it('repeatSegmentRequest() calls the parent and returns its request', function () {
+                const mediaInfo = {};
+                expect(override.repeatSegmentRequest(mediaInfo, rep)).to.deep.equal({ parentRepeat: true });
+                expect(mockParent.repeatSegmentRequest.calledOnceWith(mediaInfo, rep)).to.be.true; // jshint ignore:line
+            });
+        });
+
+        // As a player has it: FactoryMaker puts the override's methods on dash.js's DashHandler, so a method that
+        // reached dash.js's through the merged instance would call itself.
+        describe('through dash.js\'s DashHandler with the override merged in', function () {
+            let mergedContext, handler;
+
+            beforeEach(function () {
+                mergedContext = createDodgeContext();
+                FactoryMaker.extend('DashHandler', DodgeDashHandlerOverride, true, mergedContext);
+                segmentsController.initialize = sinon.stub();
+                handler = DashHandler(mergedContext).create({
+                    eventBus: EventBus(mergedContext).getInstance(),
+                    events: Events,
+                    debug: Debug(mergedContext).getInstance(),
+                    urlUtils: URLUtils(mergedContext).getInstance(),
+                    type: 'video',
+                    streamInfo: { id: 'stream-1' },
+                    adapter,
+                    segmentsController,
+                    baseURLController: objectsHelper.getDummyBaseURLController(),
+                    timelineConverter: objectsHelper.getDummyTimelineConverter(),
+                    playbackController: {
+                        getTimeSinceStreamEnd: sinon.stub().returns(0),
+                        getStreamEndTime: sinon.stub().returns(100),
+                        getTime: sinon.stub().returns(0),
+                    },
+                    settings: Settings(mergedContext).getInstance()
+                });
+                handler.initialize(false);
+                handler.getNextSegmentRequest({}, rep);
+                handler.getNextSegmentRequest({}, rep);
+            });
+
+            it('getCurrentIndex() is the index of the segment dash.js requested last', function () {
+                expect(handler.getCurrentIndex()).to.equal(1);
+            });
+
+            it('getLastSegment() is that segment', function () {
+                expect(handler.getLastSegment().index).to.equal(1);
+            });
+
+            it('repeatSegmentRequest() requests that segment again', function () {
+                expect(handler.repeatSegmentRequest({}, rep).index).to.equal(1);
+            });
         });
     });
 
@@ -700,6 +776,287 @@ describe('DodgeDashHandlerOverride', function () {
 
     // The long-form buffer target follows a defended stream's plan length (POL-8): its segments and trailing
     // buffer directives, each of which the mock buffer credits a nominal segment, at the segment duration.
+    // STALL-3: a request that fails after dash.js's retries is requested again, built from the plan at the same
+    // place, and the stream does not move on without it. The handler learns of the failure from the request's own
+    // completion, and asks again only for the last request it built.
+    describe('a cycle whose download failed', function () {
+
+        beforeEach(function () {
+            defenseController.addExtendedManifest(makeManifest());
+            override.updateDefendedStreamInfo(rep);
+        });
+
+        function fail(request) {
+            eventBus.trigger(Events.FRAGMENT_LOADING_COMPLETED,
+                { request, response: null, error: { message: 'network' }, sender: {} },
+                { streamId: 'stream-1', mediaType: 'video' });
+        }
+
+        it('is requested again, its place in the plan unchanged', function () {
+            const failed = override.getNextSegmentRequest({}, rep); // cycle 0
+            fail(failed);
+            const again = override.getNextSegmentRequest({}, rep);
+            expect([again.index, again.cyclePosition, again.padding, again.range]).to.deep.equal(
+                [failed.index, failed.cyclePosition, failed.padding, failed.range]);
+            expect(again).to.not.equal(failed);
+            const next = override.getNextSegmentRequest({}, rep);
+            expect(next.cyclePosition).to.equal(1);
+        });
+
+        it('an init cycle is requested again, and counts as remaining until it is', function () {
+            const failed = override.getInitRequest({}, rep); // init[0]
+            expect(override.getRemainingInitCycles()).to.equal(1);
+            fail(failed);
+            expect(override.getRemainingInitCycles()).to.equal(2);
+            const again = override.getInitRequest({}, rep);
+            expect([again.range, again.full, again.buffer]).to.deep.equal(['0-855', false, false]);
+            const last = override.getInitRequest({}, rep);
+            expect([last.range, last.full, last.buffer]).to.deep.equal(['856-1711', true, true]);
+        });
+
+        // The trailing phase begins when the last content cycle is requested, and a failed request has been
+        // requested: the phase does not end while its retry is pending (END-9 reads the handler's state).
+        it('the plan\'s last cycle keeps the stream unfinished and trailing until it is requested again', function () {
+            override.getNextSegmentRequest({}, rep); // cycle 0
+            override.getNextSegmentRequest({}, rep); // cycle 1, the last content cycle
+            const failed = override.getNextSegmentRequest({}, rep); // cycle 2, trailing padding, the last
+            expect(override.isLastSegmentRequested(rep, NaN)).to.be.true; // jshint ignore:line
+            expect(override.getNextSegmentRequest({}, rep)).to.be.null; // jshint ignore:line
+
+            fail(failed);
+            expect(override.isLastSegmentRequested(rep, NaN)).to.be.false; // jshint ignore:line
+            expect(override.hasUnrequestedCycles()).to.be.true; // jshint ignore:line
+            expect(override.getIsTrailing()).to.be.true; // jshint ignore:line
+
+            const again = override.getNextSegmentRequest({}, rep);
+            expect([again.cyclePosition, again.trail, again.padding]).to.deep.equal([2, true, true]);
+            expect(override.isLastSegmentRequested(rep, NaN)).to.be.true; // jshint ignore:line
+            expect(override.hasUnrequestedCycles()).to.be.false; // jshint ignore:line
+            expect(override.getIsTrailing()).to.be.false; // jshint ignore:line
+        });
+
+        // Built from the plan one at a time, a stream's requests have one in flight; a failure of an earlier one, with
+        // later ones built since (no resume between), cannot be requested again without the later ones, and the
+        // plan cannot go on without it: the stream stalls (STALL-5), as every failure did before.
+        it('a failure of a request that is not the last one built stalls the stream', function () {
+            const recordStall = sinon.spy();
+            context._dodgeHandler = { recordStall };
+            const first = override.getNextSegmentRequest({}, rep); // cycle 0
+            override.getNextSegmentRequest({}, rep); // cycle 1
+            fail(first);
+            expect(recordStall.calledOnce, 'Expected the stream to be recorded as stalled').to.be.true; // jshint ignore:line
+            expect(recordStall.firstCall.args.slice(0, 2)).to.deep.equal(['stream-1', 'video']);
+            context._dodgeHandler = undefined;
+        });
+
+        it('a failure of a request built before a resume asks for nothing again and stalls nothing', function () {
+            const recordStall = sinon.spy();
+            context._dodgeHandler = { recordStall };
+            segmentsController.getSegmentByTime.callsFake((r, time) => makeSegment(r, Math.floor(time / 4)));
+            const before = override.getNextSegmentRequest({}, rep); // cycle 0
+            override.getSegmentRequestForTime({}, rep, 4.5);
+            fail(before);
+            expect(recordStall.called).to.be.false; // jshint ignore:line
+            expect(override.getNextSegmentRequest({}, rep).cyclePosition).to.equal(1);
+            context._dodgeHandler = undefined;
+        });
+
+        it('a seek after the failure resumes where it lands, and the failed cycle is not requested again', function () {
+            segmentsController.getSegmentByTime.callsFake((r, time) => makeSegment(r, Math.floor(time / 4)));
+            override.getNextSegmentRequest({}, rep); // cycle 0
+            const failed = override.getNextSegmentRequest({}, rep); // cycle 1
+            fail(failed);
+            const resumed = override.getSegmentRequestForTime({}, rep, 4);
+            expect([resumed.cyclePosition, resumed.padding]).to.deep.equal([0, true]);
+            expect(override.getNextSegmentRequest({}, rep).cyclePosition).to.equal(1);
+            expect(override.getNextSegmentRequest({}, rep).cyclePosition).to.equal(2);
+        });
+
+        it('a response that did not fail asks for nothing again', function () {
+            const answered = override.getNextSegmentRequest({}, rep); // cycle 0
+            eventBus.trigger(Events.FRAGMENT_LOADING_COMPLETED,
+                { request: answered, response: new ArrayBuffer(8), sender: {} },
+                { streamId: 'stream-1', mediaType: 'video' });
+            expect(override.getNextSegmentRequest({}, rep).cyclePosition).to.equal(1);
+        });
+
+        it('reset() forgets a failed cycle', function () {
+            const failed = override.getNextSegmentRequest({}, rep);
+            fail(failed);
+            override.reset();
+            defenseController.addExtendedManifest(makeManifest());
+            override.updateDefendedStreamInfo(rep);
+            expect(override.hasUnrequestedCycles()).to.be.true; // jshint ignore:line
+            expect(override.getNextSegmentRequest({}, rep).cyclePosition).to.equal(0);
+            expect(override.getNextSegmentRequest({}, rep).cyclePosition).to.equal(1);
+        });
+    });
+
+    // A switch that replaces the buffer (a switch of the audio track, or a quality switch the application forces to
+    // replace what is buffered): dash.js clears the buffer and asks for media at the playhead, as after a seek.
+    // Resumed where the outgoing representation's buffer directives had reached, the new plan left the stretch
+    // from the playhead to there unfetched, and playback stood there for good.
+    describe('a switch that replaces the buffer', function () {
+
+        function addTracks() {
+            const data = [0, 1, 2, 3, 4, 5].map((index) => ({ index, buffer: true }));
+            defenseController.addExtendedManifest({
+                start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
+                streams: [
+                    { label: 'rep_en', init: [{ buffer: true }], data },
+                    { label: 'rep_de', init: [{ buffer: true }], data }
+                ]
+            });
+        }
+
+        function representationFor(label) {
+            const representation = makeRepresentation();
+            representation.id = label;
+            return representation;
+        }
+
+        function replace(mediaType) {
+            eventBus.trigger(Events.BUFFER_REPLACEMENT_STARTED, { mediaType, streamId: 'stream-1' },
+                { mediaType, streamId: 'stream-1' });
+        }
+
+        beforeEach(function () {
+            addTracks();
+            segmentsController.getSegmentByTime.callsFake((r, time) => makeSegment(r, Math.floor(time / 4)));
+            const en = representationFor('rep_en');
+            override.updateDefendedStreamInfo(en);
+            override.getInitRequest({}, en);
+            for (let i = 0; i < 5; i++) {
+                override.getNextSegmentRequest({}, en);
+            }
+        });
+
+        it('resumes at the playhead, not where the outgoing representation\'s buffer directives had reached', function () {
+            replace('video');
+            const de = representationFor('rep_de');
+            override.updateDefendedStreamInfo(de);
+            const first = override.getSegmentRequestForTime({}, de, 4.5);
+            expect([first.index, first.padding]).to.deep.equal([1, false]);
+            expect(override.getNextSegmentRequest({}, de).index).to.equal(2);
+        });
+
+        it('the new representation\'s init cycles go out first', function () {
+            replace('video');
+            const de = representationFor('rep_de');
+            override.updateDefendedStreamInfo(de);
+            expect(override.getRemainingInitCycles()).to.equal(1);
+        });
+
+        it('a replacement of another media type leaves this one\'s switch as it was', function () {
+            replace('audio');
+            const de = representationFor('rep_de');
+            override.updateDefendedStreamInfo(de);
+            // Where the outgoing representation's buffer directives had reached (SW-3).
+            const first = override.getSegmentRequestForTime({}, de, 4.5);
+            expect(first.index).to.equal(4);
+        });
+
+        // Each member's real playhead stands where its own holes and stalls left it; the playhead clock is the same
+        // in every member of a set (PACE-11). Resumed at the real playhead, members on either side of a segment
+        // boundary sent different cycles.
+        it('resumes at the playhead clock\'s position, not at the real playhead\'s', function () {
+            context._dodgeHandler = { getPlayheadClock: () => ({ getTime: () => 9 }) };
+            replace('video');
+            const de = representationFor('rep_de');
+            override.updateDefendedStreamInfo(de);
+            const first = override.getSegmentRequestForTime({}, de, 7.9);
+            expect([first.index, first.padding]).to.deep.equal([2, false]);
+            context._dodgeHandler = undefined;
+        });
+    });
+
+    // A shorter member of a set that replaces its buffer in its trailing padding: its playhead clock stands in the
+    // trailing indices, where a longer member's stands in segments. It resumes for the trailing index the clock is
+    // at, as a longer member resumes for that segment, and credits no trailing index below it, as a longer member
+    // releases no segment below the one it needs.
+    describe('a switch that replaces the buffer in the trailing padding', function () {
+
+        beforeEach(function () {
+            const data = [{ index: 0, buffer: true }, { index: 1, buffer: true }, { index: 2, buffer: true }]
+                .concat([3, 4, 5].map(() => ({ index: 2, padding: true, buffer: true })));
+            defenseController.addExtendedManifest({
+                start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
+                streams: [
+                    { label: 'rep_en', init: [{ buffer: true }], data },
+                    { label: 'rep_de', init: [{ buffer: true }], data }
+                ]
+            });
+            const en = makeRepresentation();
+            en.id = 'rep_en';
+            override.updateDefendedStreamInfo(en);
+            override.getInitRequest({}, en);
+            for (let i = 0; i < 4; i++) {
+                override.getNextSegmentRequest({}, en);
+            }
+            segmentsController.getSegmentByTime.returns(null);
+            context._dodgeHandler = { getPlayheadClock: () => ({ getTime: () => 16.5 }) };
+            eventBus.trigger(Events.BUFFER_REPLACEMENT_STARTED, { mediaType: 'video', streamId: 'stream-1' },
+                { mediaType: 'video', streamId: 'stream-1' });
+        });
+
+        afterEach(function () {
+            context._dodgeHandler = undefined;
+        });
+
+        it('resumes for the trailing index the clock is at', function () {
+            const de = makeRepresentation();
+            de.id = 'rep_de';
+            override.updateDefendedStreamInfo(de);
+            const first = override.getSegmentRequestForTime({}, de, 11.9);
+            expect([first.cyclePosition, first.trail, first.trailingIndex]).to.deep.equal([4, true, 4]);
+            expect(override.getIsTrailing()).to.be.true; // jshint ignore:line
+            expect(override.getNextSegmentRequest({}, de).trailingIndex).to.equal(5);
+        });
+    });
+
+    // END-13: a member whose earlier period is shorter than its set's, declared at the set's length, can be sought into
+    // that period's trailing padding, which the buffer is cleared for; the resume goes back a burst for the prefetch,
+    // as a longer member's goes back to a segment below the one it needs, which it does not release again.
+    describe('a seek that clears the buffer, into the trailing padding', function () {
+
+        beforeEach(function () {
+            const data = [{ index: 0, buffer: true }, { index: 1, buffer: true }, { index: 2, buffer: true }]
+                .concat([3, 4, 5].map(() => ({ index: 2, padding: true, buffer: true })));
+            defenseController.addExtendedManifest({
+                start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
+                streams: [{ label: 'rep0', init: [{ buffer: true }], data, prefetchBursts: 1 }]
+            });
+            override.updateDefendedStreamInfo(rep);
+            override.getInitRequest({}, rep);
+            while (override.getNextSegmentRequest({}, rep)) { /* the whole plan */ }
+            segmentsController.getSegmentByTime.returns(null);
+            override.restartInitCycles(rep, true);
+            override.getInitRequest({}, rep);
+        });
+
+        it('resumes for the trailing index of the target and credits none below it', function () {
+            const first = override.getSegmentRequestForTime({}, rep, 17);
+            expect([first.cyclePosition, first.trailingIndex]).to.deep.equal([3, -1]);
+            expect(override.getNextSegmentRequest({}, rep).trailingIndex).to.equal(4);
+        });
+
+        // SegmentTemplate@duration has a segment wherever the period does, past a member's content too.
+        it('credits none below the target where the timeline has a segment there', function () {
+            segmentsController.getSegmentByTime.callsFake((r, time) => makeSegment(r, Math.floor(time / 4)));
+            const first = override.getSegmentRequestForTime({}, rep, 17);
+            expect([first.cyclePosition, first.trailingIndex]).to.deep.equal([3, -1]);
+        });
+
+        // A seek of the viewer's into a period from another starts the period's streams afresh, no clear of theirs.
+        it('a stream that starts at a target in its trailing padding resumes for its trailing index', function () {
+            const fresh = buildOverride(Settings(context).getInstance());
+            fresh.updateDefendedStreamInfo(rep);
+            fresh.getInitRequest({}, rep);
+            const first = fresh.getSegmentRequestForTime({}, rep, 17);
+            expect([first.cyclePosition, first.trailingIndex]).to.deep.equal([3, -1]);
+        });
+    });
+
     describe('the length of a defended plan', function () {
 
         function load(data) {
@@ -1033,6 +1390,17 @@ describe('DodgeDashHandlerOverride', function () {
             override.getNextSegmentRequest({}, rep); // cycle 0, no override
             const request = override.getNextSegmentRequest({}, rep); // cycle 1, quality: 'rep_low'
             expect(request.homeRepresentationId).to.equal('rep0');
+        });
+
+        // What ABR hears of the cycle carries the representation the stream plays (SW-10).
+        it('getNextSegmentRequest carries the home representation itself when quality override resolves to a different one', function () {
+            makeSiblings(rep);
+            defenseController.addExtendedManifest(makeQualityManifest());
+            override.updateDefendedStreamInfo(rep);
+
+            override.getNextSegmentRequest({}, rep); // cycle 0, no override
+            const request = override.getNextSegmentRequest({}, rep); // cycle 1, quality: 'rep_low'
+            expect(request.homeRepresentation).to.equal(rep);
         });
 
         it('getNextSegmentRequest does not set homeRepresentationId when no quality override', function () {
@@ -1607,6 +1975,19 @@ describe('DodgeDashHandlerOverride', function () {
             expect(result).to.be.false; // jshint ignore:line
         });
 
+        // dash.js's own repeat of a stream whose requests the override made has no last segment, and asks for the
+        // first.
+        it('with extended manifest loaded but unknown label, repeatSegmentRequest returns null', function () {
+            mockParent.repeatSegmentRequest = sinon.stub().returns({ parentRepeat: true });
+            override = buildOverride(Settings(context).getInstance());
+            defenseController.addExtendedManifest(makeManifest());
+            const unknownRep = Object.assign({}, rep, { id: 'unknown_label', segmentInfoType: 'SegmentTemplate' });
+            override.updateDefendedStreamInfo(unknownRep);
+            const result = override.repeatSegmentRequest({}, unknownRep);
+            expect(mockParent.repeatSegmentRequest.called).to.be.false; // jshint ignore:line
+            expect(result).to.be.null; // jshint ignore:line
+        });
+
         it('with extended manifest loaded but unknown label, getNextSegmentRequestIdempotent returns null', function () {
             defenseController.addExtendedManifest(makeManifest());
             const unknownRep = Object.assign({}, rep, { id: 'unknown_label', segmentInfoType: 'SegmentTemplate' });
@@ -2155,6 +2536,42 @@ describe('DodgeDashHandlerOverride', function () {
         });
     });
 
+    // END-10, END-13: dash.js marks playback ended where the element waits within smallGapLimit of the stream's end,
+    // and a seek into the next period has the element wait at its target while the period before is still the active
+    // one, so the mark is set there and stays until the element plays.
+    describe('getSegmentRequestForTime in a stream that has requested nothing yet', function () {
+        it('resumes at its target, where dash.js has marked playback ended', function () {
+            defenseController.addExtendedManifest({
+                start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
+                streams: [{ label: 'rep0', init: [{ buffer: true }],
+                    data: [{ index: 0, buffer: true }, { index: 1, buffer: true }, { index: 2, buffer: true }] }]
+            });
+            const fresh = DodgeDashHandlerOverride.call(
+                { context, parent: mockParent, factory: {} },
+                {
+                    adapter, eventBus, events: Events,
+                    debug: Debug(context).getInstance(),
+                    settings: Settings(context).getInstance(),
+                    urlUtils: URLUtils(context).getInstance(),
+                    segmentsController: {
+                        getSegmentByIndex: sinon.stub().callsFake((r, idx) => makeSegment(r, idx)),
+                        getSegmentByTime: sinon.stub().callsFake((r, time) => makeSegment(r, Math.floor(time / 4)))
+                    },
+                    baseURLController: objectsHelper.getDummyBaseURLController(),
+                    timelineConverter: objectsHelper.getDummyTimelineConverter(),
+                    playbackController: {
+                        getTimeSinceStreamEnd: sinon.stub().returns(1),
+                        getStreamEndTime: sinon.stub().returns(12),
+                        getTime: sinon.stub().returns(9)
+                    }
+                }
+            );
+            fresh.updateDefendedStreamInfo(rep);
+            fresh.getInitRequest({}, rep);
+            expect(fresh.getSegmentRequestForTime({}, rep, 9).index).to.equal(2);
+        });
+    });
+
     // getLastSegment during defended playback
 
     describe('getLastSegment during defended playback', function () {
@@ -2375,8 +2792,9 @@ describe('DodgeDashHandlerOverride', function () {
         }
 
         // The switch guard prices a switch from what it would resume for (SW-8): one made before
-        // the cursor has passed the release of the last resume's floor resumes for that floor.
-        it('getSwitchFloor is the floor the last resume was made for, until a seek', function () {
+        // the cursor has passed the release of the last resume's floor resumes for that floor. A seek
+        // that keeps the buffer leaves the plan where it was, and the floor with it (SW-3).
+        it('getSwitchFloor is the floor the last resume was made for, until a seek that clears the buffer', function () {
             addLookahead();
             const repLow = representationFor('rep_low');
             playLowCycles(repLow, 4);
@@ -2384,6 +2802,9 @@ describe('DodgeDashHandlerOverride', function () {
             const repHigh = representationFor('rep_high');
             override.updateDefendedStreamInfo(repHigh);
             expect(override.getSwitchFloor()).to.equal(1);
+            eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { seekTime: 6 });
+            expect(override.getSwitchFloor()).to.equal(1);
+            override.restartInitCycles(repHigh, true, 0);
             eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { seekTime: 0 });
             expect(override.getSwitchFloor()).to.equal(-Infinity);
         });
@@ -2948,8 +3369,10 @@ describe('DodgeDashHandlerOverride', function () {
             override.updateDefendedStreamInfo(repHigh);
             override.getInitRequest({}, repHigh);
             segmentsController.getSegmentByTime.callsFake((r, time) => makeSegment(r, Math.floor(time / 4)));
-            eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { seekTime: 8 });
-            const first = override.getSegmentRequestForTime({}, repHigh, 8);
+            // A seek to where nothing is buffered, as the stream processor override tells it, 1 s into segment 2.
+            override.restartInitCycles(repHigh, true, 9);
+            eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { seekTime: 9 });
+            const first = override.getSegmentRequestForTime({}, repHigh, 9);
             expect([first.index, first.padding]).to.deep.equal([0, true]);
         });
 
@@ -3213,6 +3636,35 @@ describe('DodgeDashHandlerOverride', function () {
             }
         });
 
+        // SW-13: what the representation being left had queued covers media that a seek clearing the buffer, made
+        // before the switch was seen, took out; released then, it went in after the clear.
+        it('says whether a seek that cleared the buffer came before the switch was seen', function () {
+            const pc = {
+                getTimeSinceStreamEnd: sinon.stub().returns(0),
+                getStreamEndTime: sinon.stub().returns(4),
+                getTime: sinon.stub().returns(0),
+            };
+            const seekOverride = DodgeDashHandlerOverride.call(
+                { context, parent: mockParent, factory: {} },
+                {
+                    adapter, eventBus, events: Events,
+                    debug: Debug(context).getInstance(),
+                    settings: Settings(context).getInstance(),
+                    urlUtils: URLUtils(context).getInstance(),
+                    segmentsController,
+                    baseURLController: objectsHelper.getDummyBaseURLController(),
+                    timelineConverter: objectsHelper.getDummyTimelineConverter(),
+                    playbackController: pc,
+                }
+            );
+            seekOverride.updateDefendedStreamInfo(representationFor('rep0'));
+            seekOverride.updateDefendedStreamInfo(representationFor('rep1'));
+            seekOverride.restartInitCycles(representationFor('rep1'), true, 2);
+            seekOverride.updateDefendedStreamInfo(representationFor('rep0'));
+
+            expect(switchSpy.getCalls().map((call) => call.args[0].isAfterClearingSeek)).to.deep.equal([false, true]);
+        });
+
         it('stays quiet while the home representation is unchanged', function () {
             override.updateDefendedStreamInfo(representationFor('rep0'));
             override.updateDefendedStreamInfo(representationFor('rep0'));
@@ -3263,6 +3715,18 @@ describe('DodgeDashHandlerOverride', function () {
             expect(last.range).to.equal('856-1711');
             expect(last.full).to.be.true; // jshint ignore:line
             expect(last.buffer).to.be.true; // jshint ignore:line
+        });
+
+        // A seek to where nothing is buffered may abort a piece of an init that is under way; the stream processor
+        // override restarts the sequence then (SW-6), and the pieces already requested go out again with the rest.
+        it('restarted in the middle of the sequence, serves all of it again from the first cycle', function () {
+            override.getInitRequest({}, rep);
+            expect(override.restartInitCycles(rep)).to.equal(2);
+            expect(override.getRemainingInitCycles()).to.equal(2);
+
+            expect(override.getInitRequest({}, rep).range).to.equal('0-855');
+            expect(override.getInitRequest({}, rep).range).to.equal('856-1711');
+            expect(override.getRemainingInitCycles()).to.equal(0);
         });
 
         it('leaves the data cycle position alone', function () {
@@ -3347,8 +3811,14 @@ describe('DodgeDashHandlerOverride', function () {
             endOverride.getInitRequest({}, rep);
         });
 
+        // The whole plan, each response in: a seek's abort cuts off nothing of a plan that has gone out.
         function requestEveryCycle() {
-            while (endOverride.getNextSegmentRequest({}, rep)) { /* the whole plan */ }
+            let request;
+            while ((request = endOverride.getNextSegmentRequest({}, rep))) {
+                eventBus.trigger(Events.FRAGMENT_LOADING_COMPLETED,
+                    { request, response: new ArrayBuffer(8), sender: {} },
+                    { streamId: 'stream-1', mediaType: 'video' });
+            }
         }
 
         it('does not replay after the plan is out and the playhead is at the end', function () {
@@ -3377,6 +3847,789 @@ describe('DodgeDashHandlerOverride', function () {
             pc.getTime.returns(99.999999);
 
             expect(endOverride.restartInitCycles(rep)).to.equal(2);
+        });
+
+        it('takes no target for past the finished plan while cycles remain', function () {
+            expect(endOverride.isPastFinishedPlan(rep, 8)).to.be.false; // jshint ignore:line
+            expect(endOverride.isPastFinishedPlan(rep, 100)).to.be.false; // jshint ignore:line
+        });
+
+        // A seek of the viewer's past the plan's end while cycles remain goes on with the plan (SW-11), its init
+        // cycles first, in every member.
+        it('replays at a seek that clears the buffer past the plan\'s end while cycles remain', function () {
+            pc.getStreamEndTime.returns(8);
+            pc.getTime.returns(8);
+
+            expect(endOverride.restartInitCycles(rep, true)).to.equal(2);
+        });
+
+        // SW-13: what the media type had assembled and not yet released, or collected in pieces, covers media a seek
+        // that clears the buffer takes out, and the plan fetches again what it needs from where the seek resumes. Past
+        // the plan's end while cycles remain the plan goes on from where it was (SW-11), and its segments under way
+        // need it.
+        describe('what the media type had queued, at a seek that clears the buffer', function () {
+            let dropQueued;
+
+            beforeEach(function () {
+                dropQueued = sinon.spy();
+                context._dodgeHandler = { dropQueued };
+                pc.getStreamEndTime.returns(8);
+            });
+
+            afterEach(function () {
+                context._dodgeHandler = undefined;
+            });
+
+            it('is dropped, for the stream and media type, where the seek resumes the plan at its target', function () {
+                endOverride.restartInitCycles(rep, true, 7);
+
+                expect(dropQueued.calledOnceWithExactly('stream-1', 'video')).to.be.true; // jshint ignore:line
+            });
+
+            it('is dropped where the seek resumes for the plan\'s last segment', function () {
+                endOverride.restartInitCycles(rep, true, 8.25);
+
+                expect(dropQueued.calledOnce).to.be.true; // jshint ignore:line
+            });
+
+            it('is kept where the seek\'s resume lies past the plan while cycles remain, the plan going on from where it was', function () {
+                endOverride.restartInitCycles(rep, true, 8.6);
+
+                expect(dropQueued.called).to.be.false; // jshint ignore:line
+            });
+
+            it('is kept at dash.js\'s own ask for the init', function () {
+                endOverride.restartInitCycles(rep);
+
+                expect(dropQueued.called).to.be.false; // jshint ignore:line
+            });
+        });
+
+        // END-13, SW-12: a defended stream clears all of its buffer at a seek of the viewer's it takes for unbuffered,
+        // which every seek within a period that has sent its plan, its next period loading, is; the stream then fetches
+        // from the target, init first, wherever the target lies.
+        describe('a seek that clears the buffer, once the plan is out', function () {
+            beforeEach(function () {
+                requestEveryCycle();
+                pc.getStreamEndTime.returns(8);
+            });
+
+            it('replays the init cycles for a target within the last segment', function () {
+                pc.getTime.returns(7);
+
+                expect(endOverride.restartInitCycles(rep, true)).to.equal(2);
+            });
+
+            // A target at the plan's end or past it has nothing left to fetch (SW-11): the buffer controller keeps
+            // the buffer there in every member, and dash.js's asks there get nothing.
+            it('takes a target at the plan\'s end or past it for past the finished plan, and dash.js\'s asks there get nothing', function () {
+                pc.getTime.returns(8);
+
+                expect(endOverride.isPastFinishedPlan(rep, 8)).to.be.true; // jshint ignore:line
+                expect(endOverride.isPastFinishedPlan(rep, 8.25)).to.be.true; // jshint ignore:line
+                expect(endOverride.isPastFinishedPlan(rep, 7.9)).to.be.false; // jshint ignore:line
+                expect(endOverride.restartInitCycles(rep)).to.equal(0);
+                expect(endOverride.getSegmentRequestForTime({}, rep, 8)).to.be.null; // jshint ignore:line
+            });
+
+            it('resumes at a target within the last segment', function () {
+                pc.getTime.returns(7);
+                segmentsController.getSegmentByTime = sinon.stub().callsFake((r, time) => makeSegment(r, Math.floor(time / 4)));
+                endOverride.restartInitCycles(rep, true);
+                endOverride.getInitRequest({}, rep);
+                endOverride.getInitRequest({}, rep);
+
+                const request = endOverride.getSegmentRequestForTime({}, rep, 7);
+                expect(request).to.exist; // jshint ignore:line
+                expect(request.index).to.equal(0);
+            });
+
+            // SW-11: a target past the plan's end, which a member whose media runs long has media at, is the end of the
+            // stream in every member, beyond the half second past it where a seek resumes for the plan's last segment.
+            it('takes a target past where a seek resumes for the plan\'s last segment for the end of the stream', function () {
+                pc.getTime.returns(8.6);
+                segmentsController.getSegmentByTime = sinon.stub().callsFake((r, time) => makeSegment(r, Math.floor(time / 4)));
+                endOverride.restartInitCycles(rep, true);
+                endOverride.getInitRequest({}, rep);
+                endOverride.getInitRequest({}, rep);
+
+                expect(endOverride.getSegmentRequestForTime({}, rep, 8.6)).to.be.null; // jshint ignore:line
+            });
+
+            // An abort before the target's media has dash.js ask for the init again, which is still the target's.
+            it('replays them again where dash.js asks for the init once more before the target\'s media', function () {
+                pc.getTime.returns(7);
+                endOverride.restartInitCycles(rep, true);
+                endOverride.getInitRequest({}, rep);
+                endOverride.getInitRequest({}, rep);
+
+                expect(endOverride.restartInitCycles(rep)).to.equal(2);
+            });
+
+            // A switch that replaces the buffer after such a seek resumes at the playhead clock, the seek's resume
+            // included: dash.js's ask for the init at the end of the stream afterwards is not that seek's.
+            it('a switch that replaces the buffer after it takes over its resume', function () {
+                pc.getTime.returns(7);
+                segmentsController.getSegmentByTime = sinon.stub().callsFake((r, time) => makeSegment(r, Math.floor(time / 4)));
+                endOverride.restartInitCycles(rep, true);
+                context._dodgeHandler = { getPlayheadClock: () => ({ getTime: () => 7 }) };
+                eventBus.trigger(Events.BUFFER_REPLACEMENT_STARTED, { mediaType: 'video', streamId: 'stream-1' },
+                    { mediaType: 'video', streamId: 'stream-1' });
+                endOverride.getInitRequest({}, rep);
+                endOverride.getInitRequest({}, rep);
+                expect(endOverride.getSegmentRequestForTime({}, rep, 7)).to.exist; // jshint ignore:line
+                requestEveryCycle();
+                pc.getTime.returns(7.99);
+
+                expect(endOverride.restartInitCycles(rep)).to.equal(0);
+            });
+
+            it('dash.js\'s own seek to the end afterwards gets nothing again', function () {
+                pc.getTime.returns(7);
+                segmentsController.getSegmentByTime = sinon.stub().callsFake((r, time) => makeSegment(r, Math.floor(time / 4)));
+                endOverride.restartInitCycles(rep, true);
+                endOverride.getInitRequest({}, rep);
+                endOverride.getInitRequest({}, rep);
+                endOverride.getSegmentRequestForTime({}, rep, 7);
+                requestEveryCycle();
+
+                expect(endOverride.getSegmentRequestForTime({}, rep, 7.99)).to.be.null; // jshint ignore:line
+            });
+        });
+    });
+
+    // SW-11: a seek of the viewer's that clears the buffer resumes one segment back where its target lies at a
+    // segment's nominal start or within half a second after it.
+    describe('A seek that clears the buffer at a segment\'s nominal start or just past it', function () {
+        let pc, seekOverride;
+
+        beforeEach(function () {
+            pc = {
+                getTimeSinceStreamEnd: sinon.stub().returns(0),
+                getStreamEndTime: sinon.stub().returns(12),
+                getTime: sinon.stub().returns(0),
+            };
+            seekOverride = DodgeDashHandlerOverride.call(
+                { context, parent: mockParent, factory: {} },
+                {
+                    adapter, eventBus, events: Events,
+                    debug: Debug(context).getInstance(),
+                    settings: Settings(context).getInstance(),
+                    urlUtils: URLUtils(context).getInstance(),
+                    segmentsController,
+                    baseURLController: objectsHelper.getDummyBaseURLController(),
+                    timelineConverter: objectsHelper.getDummyTimelineConverter(),
+                    playbackController: pc,
+                }
+            );
+            defenseController.addExtendedManifest({
+                start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
+                streams: [{ label: 'rep0', init: [{ range: '0-855', buffer: true }],
+                    data: [{ index: 0, buffer: true }, { index: 1, buffer: true }, { index: 2, buffer: true }] }]
+            });
+            seekOverride.updateDefendedStreamInfo(rep);
+            seekOverride.getInitRequest({}, rep);
+            segmentsController.getSegmentByTime = sinon.stub().callsFake((r, time) =>
+                (time < 12 ? makeSegment(r, Math.floor(time / 4)) : null));
+        });
+
+        function resumeAt(time) {
+            pc.getTime.returns(time);
+            seekOverride.restartInitCycles(rep, true);
+            seekOverride.getInitRequest({}, rep);
+            return seekOverride.getSegmentRequestForTime({}, rep, time);
+        }
+
+        it('resumes for the segment before where the target lies within half a second after its nominal start', function () {
+            expect(resumeAt(4.3).index).to.equal(0);
+            expect(resumeAt(8.5).index).to.equal(1);
+        });
+
+        // A shorter member's seek to the nominal end of its own content, a time a page can take from its MPD, resumed
+        // in its trailing padding, which appends nothing.
+        it('resumes for the segment before where the target lies at a segment\'s nominal start', function () {
+            expect(resumeAt(4).index).to.equal(0);
+            expect(resumeAt(8).index).to.equal(1);
+        });
+
+        it('resumes for the target\'s segment further into it', function () {
+            expect(resumeAt(4.6).index).to.equal(1);
+        });
+
+        it('resumes for the first segment at its start', function () {
+            expect(resumeAt(0).index).to.equal(0);
+        });
+
+        it('resumes for the first segment within half a second after its start', function () {
+            expect(resumeAt(0.3).index).to.equal(0);
+        });
+
+        // SW-9: a switch that replaces the buffer resumes at the segment that holds the playhead clock, and the buffer
+        // controller counts the level from there; a seek that comes after it, before the switch's resume, takes the
+        // resume over, as the buffer controller then counts from where a seek resumes.
+        it('resumes as a seek does where the seek comes after a switch that replaced the buffer', function () {
+            context._dodgeHandler = { getPlayheadClock: () => ({ getTime: () => 4.3 }) };
+            eventBus.trigger(Events.BUFFER_REPLACEMENT_STARTED, { mediaType: 'video', streamId: 'stream-1' },
+                { mediaType: 'video', streamId: 'stream-1' });
+            expect(resumeAt(4.3).index).to.equal(0);
+        });
+
+        // With cycles left to send, a target past the plan's end goes on with the plan (SW-11); within half a second
+        // after it, at the end of a member's seek bar, it resumes for the plan's last segment.
+        it('resumes for the plan\'s last segment where the target lies within half a second past the plan\'s end', function () {
+            expect(resumeAt(12).index).to.equal(2);
+            expect(resumeAt(12.25).index).to.equal(2);
+        });
+
+        // SW-11: further past the plan's end, which a member whose media runs a quarter of a second or more past its
+        // nominal end (with dash.js's append window off, which otherwise cuts media off at the period's end) has in
+        // its seek bar once that media is in, the plan goes on from where it was. dash.js aborts the request under way
+        // at such a seek, and its cycle, which the cursor had passed, was never requested again: its segment went in
+        // without that piece, or its buffer directive never came. It is requested again first, as a request whose
+        // download failed is (STALL-3).
+        describe('further past the plan\'s end while cycles remain', function () {
+            function answer(request) {
+                eventBus.trigger(Events.FRAGMENT_LOADING_COMPLETED,
+                    { request, response: new ArrayBuffer(8), sender: {} },
+                    { streamId: 'stream-1', mediaType: 'video' });
+            }
+
+            it('requests again the cycle whose response the seek cut off, then goes on with the plan', function () {
+                answer(seekOverride.getNextSegmentRequest({}, rep)); // cycle 0
+                const cutOff = seekOverride.getNextSegmentRequest({}, rep); // cycle 1, under way at the seek
+                const again = resumeAt(12.6);
+                expect(again).to.exist; // jshint ignore:line
+                expect([again.cyclePosition, again.index]).to.deep.equal([cutOff.cyclePosition, cutOff.index]);
+                expect(again).to.not.equal(cutOff);
+                expect(seekOverride.getNextSegmentRequest({}, rep).cyclePosition).to.equal(2);
+            });
+
+            it('goes on from the cursor where the last cycle requested was answered', function () {
+                answer(seekOverride.getNextSegmentRequest({}, rep)); // cycle 0
+                answer(seekOverride.getNextSegmentRequest({}, rep)); // cycle 1
+                expect(resumeAt(12.6).cyclePosition).to.equal(2);
+            });
+
+            // A target that resumes the plan elsewhere fetches from there, every cycle the seek cut off included (a
+            // guard: the resume forgets what was requested before it, as before this change).
+            it('leaves a seek that resumes the plan within it to the resume', function () {
+                answer(seekOverride.getNextSegmentRequest({}, rep)); // cycle 0
+                seekOverride.getNextSegmentRequest({}, rep); // cycle 1, under way at the seek
+                expect(resumeAt(4.6).cyclePosition).to.equal(1);
+                expect(seekOverride.getNextSegmentRequest({}, rep).cyclePosition).to.equal(2);
+            });
+        });
+
+        // dash.js's own requests for a time, its seek fix's say, are its own.
+        it('leaves a request for a time that no such seek asked for at that time\'s segment', function () {
+            pc.getTime.returns(4.3);
+            expect(seekOverride.getSegmentRequestForTime({}, rep, 4.3).index).to.equal(1);
+        });
+    });
+
+    // SW-3: a switch resumes where the outgoing representation's cursor stood, read when the new representation's
+    // first request is built. A switch that a seek clearing the buffer overtakes (ABR's empty-buffer rule, say,
+    // deciding in the moment between the element's seek and dash.js's handling of it) has that request come after the
+    // seek, and resumed from the cursor before the seek, the new plan went on there, far from the target the element
+    // waited at, for good.
+    describe('A switch whose first request comes after a seek that clears the buffer', function () {
+        let pc, switchOverride, repLow, repHigh;
+
+        function representationFor(label) {
+            const representation = makeRepresentation();
+            representation.id = label;
+            return representation;
+        }
+
+        beforeEach(function () {
+            pc = {
+                getTimeSinceStreamEnd: sinon.stub().returns(0),
+                getStreamEndTime: sinon.stub().returns(32),
+                getTime: sinon.stub().returns(0),
+            };
+            switchOverride = DodgeDashHandlerOverride.call(
+                { context, parent: mockParent, factory: {} },
+                {
+                    adapter, eventBus, events: Events,
+                    debug: Debug(context).getInstance(),
+                    settings: Settings(context).getInstance(),
+                    urlUtils: URLUtils(context).getInstance(),
+                    segmentsController,
+                    baseURLController: objectsHelper.getDummyBaseURLController(),
+                    timelineConverter: objectsHelper.getDummyTimelineConverter(),
+                    playbackController: pc,
+                }
+            );
+            const data = Array.from({ length: 8 }, (_, index) => ({ index, buffer: true }));
+            defenseController.addExtendedManifest({
+                start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
+                streams: [
+                    { label: 'rep_low', init: [{ range: '0-855', buffer: true }], data },
+                    { label: 'rep_high', init: [{ range: '0-855', buffer: true }], data }
+                ]
+            });
+            segmentsController.getSegmentByTime = sinon.stub().callsFake((r, time) =>
+                (time < 32 ? makeSegment(r, Math.floor(time / 4)) : null));
+            repLow = representationFor('rep_low');
+            repHigh = representationFor('rep_high');
+            // rep_low through segment 5: its cursor stands at 5 when the switch comes.
+            switchOverride.updateDefendedStreamInfo(repLow);
+            switchOverride.getInitRequest({}, repLow);
+            for (let i = 0; i <= 5; i++) {
+                switchOverride.getNextSegmentRequest({}, repLow);
+            }
+        });
+
+        // The seek of the viewer's to `time` that clears the buffer. dash.js's StreamController hears PLAYBACK_SEEKING
+        // first and has the stream processor override restart the init cycles for the target there, before the
+        // DashHandler override hears the event; both orders are tested.
+        function seekTo(time, isOverrideFirst) {
+            pc.getTime.returns(time);
+            if (isOverrideFirst) {
+                eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { seekTime: time });
+                switchOverride.restartInitCycles(repHigh, true, time);
+            } else {
+                switchOverride.restartInitCycles(repHigh, true, time);
+                eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { seekTime: time });
+            }
+        }
+
+        function firstDataRequestAfter(representation, time) {
+            switchOverride.updateDefendedStreamInfo(representation);
+            switchOverride.getInitRequest({}, representation);
+            return switchOverride.getSegmentRequestForTime({}, representation, time);
+        }
+
+        for (const isOverrideFirst of [false, true]) {
+            const order = isOverrideFirst ? ' (the override hearing the seek first)' : '';
+
+            it('resumes at the seek\'s target where the switch is first seen after the seek' + order, function () {
+                seekTo(4.6, isOverrideFirst);
+                const request = firstDataRequestAfter(repHigh, 4.6);
+                expect([request.index, request.representation.id]).to.deep.equal([1, 'rep_high']);
+            });
+
+            it('resumes at the seek\'s target where the switch was seen before the seek' + order, function () {
+                switchOverride.updateDefendedStreamInfo(repHigh);
+                seekTo(4.6, isOverrideFirst);
+                const request = firstDataRequestAfter(repHigh, 4.6);
+                expect([request.index, request.representation.id]).to.deep.equal([1, 'rep_high']);
+            });
+
+            // A guard: past the plan while cycles remain, the plan goes on (SW-11), from the switch's resume.
+            it('goes on from the switch\'s resume where the seek lies past the plan' + order, function () {
+                seekTo(33, isOverrideFirst);
+                const request = firstDataRequestAfter(repHigh, 33);
+                expect([request.index, request.representation.id]).to.deep.equal([5, 'rep_high']);
+            });
+        }
+
+        // A guard: with no seek, the switch resumes where the cursor stood (the tests of the ABR switch above).
+        it('resumes where the cursor stood where no seek comes', function () {
+            switchOverride.updateDefendedStreamInfo(repHigh);
+            switchOverride.getInitRequest({}, repHigh);
+            expect(switchOverride.getNextSegmentRequest({}, repHigh).index).to.equal(5);
+        });
+    });
+
+    // SW-3, SW-11: past the plan while cycles remain, a seek's resume does not happen and the plan goes on from where
+    // it was, and so do the floors of the resume it goes on from: a switch right after a resume reads a cursor the
+    // resume put back by up to prefetchBursts bursts (the tests of the ABR switch above). The seek had set them aside,
+    // so a second switch within the refetch walked a further prefetchBursts bursts back, and whether ABR's switch came
+    // just before the seek or just after it could differ between members.
+    describe('A switch and a seek past the plan, with prefetching', function () {
+        let pc, switchOverride, repLow, repHigh;
+
+        function representationFor(label) {
+            const representation = makeRepresentation();
+            representation.id = label;
+            return representation;
+        }
+
+        beforeEach(function () {
+            pc = {
+                getTimeSinceStreamEnd: sinon.stub().returns(0),
+                getStreamEndTime: sinon.stub().returns(32),
+                getTime: sinon.stub().returns(0),
+            };
+            switchOverride = DodgeDashHandlerOverride.call(
+                { context, parent: mockParent, factory: {} },
+                {
+                    adapter, eventBus, events: Events,
+                    debug: Debug(context).getInstance(),
+                    settings: Settings(context).getInstance(),
+                    urlUtils: URLUtils(context).getInstance(),
+                    segmentsController,
+                    baseURLController: objectsHelper.getDummyBaseURLController(),
+                    timelineConverter: objectsHelper.getDummyTimelineConverter(),
+                    playbackController: pc,
+                }
+            );
+            const data = Array.from({ length: 8 }, (_, index) => ({ index, buffer: true }));
+            defenseController.addExtendedManifest({
+                start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
+                streams: ['rep_low', 'rep_high'].map((label) =>
+                    ({ label, init: [{ range: '0-855', buffer: true }], data, prefetchBursts: 2 }))
+            });
+            segmentsController.getSegmentByTime = sinon.stub().callsFake((r, time) =>
+                (time < 32 ? makeSegment(r, Math.floor(time / 4)) : null));
+            repLow = representationFor('rep_low');
+            repHigh = representationFor('rep_high');
+            switchOverride.updateDefendedStreamInfo(repLow);
+            switchOverride.getInitRequest({}, repLow);
+            for (let i = 0; i <= 5; i++) {
+                switchOverride.getNextSegmentRequest({}, repLow);
+            }
+        });
+
+        afterEach(function () {
+            context._dodgeHandler = undefined;
+        });
+
+        // dash.js's StreamController hears PLAYBACK_SEEKING before the DashHandler override does, and has the
+        // stream processor override restart the init cycles there; either order gives the same.
+        function seekTo(time, isOverrideFirst) {
+            pc.getTime.returns(time);
+            if (isOverrideFirst) {
+                eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { seekTime: time });
+                switchOverride.restartInitCycles(repHigh, true, time);
+            } else {
+                switchOverride.restartInitCycles(repHigh, true, time);
+                eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { seekTime: time });
+            }
+        }
+
+        // A seek of the viewer's to `time` that keeps the buffer: dash.js's StreamController hears PLAYBACK_SEEKING,
+        // and the stream processor override, the target buffered, restarts no init cycle.
+        function keptSeekTo(time) {
+            pc.getTime.returns(time);
+            eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { seekTime: time });
+        }
+
+        // The cycle the stream sends first after a switch back to rep_low, the switch to rep_high's resume
+        // unanswered.
+        function firstIndexAfterSwitchBack() {
+            switchOverride.updateDefendedStreamInfo(repLow);
+            switchOverride.getInitRequest({}, repLow);
+            return switchOverride.getNextSegmentRequest({}, repLow).index;
+        }
+
+        // A guard: the floors of a switch with no seek.
+        it('a second switch within the refetch resumes no further back where no seek comes', function () {
+            switchOverride.updateDefendedStreamInfo(repHigh);
+            switchOverride.getInitRequest({}, repHigh);
+            expect(switchOverride.getNextSegmentRequest({}, repHigh).index).to.equal(3);
+            expect(firstIndexAfterSwitchBack()).to.equal(3);
+        });
+
+        for (const isOverrideFirst of [false, true]) {
+            const order = isOverrideFirst ? ' (the override hearing the seek first)' : '';
+
+            it('a second switch within the refetch resumes no further back where the switch is first seen after the seek' +
+                order, function () {
+                seekTo(33, isOverrideFirst);
+                switchOverride.updateDefendedStreamInfo(repHigh);
+                switchOverride.getInitRequest({}, repHigh);
+                expect(switchOverride.getSegmentRequestForTime({}, repHigh, 33).index).to.equal(3);
+                expect(firstIndexAfterSwitchBack()).to.equal(3);
+            });
+
+            it('a second switch within the refetch resumes no further back where the switch was seen before the seek' +
+                order, function () {
+                switchOverride.updateDefendedStreamInfo(repHigh);
+                seekTo(33, isOverrideFirst);
+                switchOverride.getInitRequest({}, repHigh);
+                expect(switchOverride.getSegmentRequestForTime({}, repHigh, 33).index).to.equal(3);
+                expect(firstIndexAfterSwitchBack()).to.equal(3);
+            });
+
+            // A switch first seen after the seek reads the floors the seek set aside, as one seen before it reads them.
+            it('a switch first seen after the seek resumes no further back than a resume before the seek' + order,
+                function () {
+                    switchOverride.updateDefendedStreamInfo(repHigh);
+                    switchOverride.getInitRequest({}, repHigh);
+                    expect(switchOverride.getNextSegmentRequest({}, repHigh).index).to.equal(3);
+                    seekTo(33, isOverrideFirst);
+                    expect(firstIndexAfterSwitchBack()).to.equal(3);
+                });
+
+            // A guard: a seek within the plan resumes at its target, the floors from before it aside.
+            it('resumes at the target where the seek lies within the plan' + order, function () {
+                switchOverride.updateDefendedStreamInfo(repHigh);
+                seekTo(4.6, isOverrideFirst);
+                switchOverride.getInitRequest({}, repHigh);
+                expect(switchOverride.getSegmentRequestForTime({}, repHigh, 4.6).index).to.equal(0);
+            });
+
+            // SW-9: a switch that replaces the buffer resumes at the playhead clock, and a seek that comes before
+            // that resume takes it over. Past the plan there is no resume to take over, and the stream, its cursor
+            // reset by the switch, started the plan again from its first cycle.
+            it('goes on from where the plan was where a seek past the plan follows a switch that replaced the buffer' +
+                order, function () {
+                context._dodgeHandler = { getPlayheadClock: () => ({ getTime: () => 10 }) };
+                eventBus.trigger(Events.BUFFER_REPLACEMENT_STARTED, { mediaType: 'video', streamId: 'stream-1' },
+                    { mediaType: 'video', streamId: 'stream-1' });
+                switchOverride.updateDefendedStreamInfo(repHigh);
+                switchOverride.getInitRequest({}, repHigh);
+                seekTo(33, isOverrideFirst);
+                switchOverride.getInitRequest({}, repHigh);
+                expect(switchOverride.getSegmentRequestForTime({}, repHigh, 33).index).to.equal(3);
+            });
+
+            it('goes on from where the plan was where the switch that replaced the buffer is first seen after a seek ' +
+                'past the plan' + order, function () {
+                context._dodgeHandler = { getPlayheadClock: () => ({ getTime: () => 10 }) };
+                eventBus.trigger(Events.BUFFER_REPLACEMENT_STARTED, { mediaType: 'video', streamId: 'stream-1' },
+                    { mediaType: 'video', streamId: 'stream-1' });
+                seekTo(33, isOverrideFirst);
+                switchOverride.updateDefendedStreamInfo(repHigh);
+                switchOverride.getInitRequest({}, repHigh);
+                expect(switchOverride.getSegmentRequestForTime({}, repHigh, 33).index).to.equal(3);
+            });
+        }
+
+        // SW-3: a seek that keeps the buffer leaves the plan where it was, and the floors with it. It had set them
+        // aside, so a switch first seen just after it walked a further prefetchBursts bursts back where one seen just
+        // before it did not.
+        it('a switch first seen just after a seek that keeps the buffer resumes no further back than one seen before it',
+            function () {
+                switchOverride.updateDefendedStreamInfo(repHigh);
+                switchOverride.getInitRequest({}, repHigh);
+                expect(switchOverride.getNextSegmentRequest({}, repHigh).index).to.equal(3);
+                keptSeekTo(14);
+                expect(firstIndexAfterSwitchBack()).to.equal(3);
+            });
+
+        // A guard: the same switch seen just before the seek.
+        it('a switch seen just before a seek that keeps the buffer resumes no further back', function () {
+            switchOverride.updateDefendedStreamInfo(repHigh);
+            switchOverride.getInitRequest({}, repHigh);
+            expect(switchOverride.getNextSegmentRequest({}, repHigh).index).to.equal(3);
+            switchOverride.updateDefendedStreamInfo(repLow);
+            keptSeekTo(14);
+            switchOverride.getInitRequest({}, repLow);
+            expect(switchOverride.getNextSegmentRequest({}, repLow).index).to.equal(3);
+        });
+
+        for (const isOverrideFirst of [false, true]) {
+            const order = isOverrideFirst ? ' (the override hearing the seek first)' : '';
+
+            // After a seek that keeps the buffer, a seek past the plan: a switch seen between the two read no floors,
+            // one seen after the second read those the first had set aside.
+            it('a switch between a seek that keeps the buffer and a seek past the plan resumes no further back' + order,
+                function () {
+                    switchOverride.updateDefendedStreamInfo(repHigh);
+                    switchOverride.getInitRequest({}, repHigh);
+                    expect(switchOverride.getNextSegmentRequest({}, repHigh).index).to.equal(3);
+                    keptSeekTo(14);
+                    switchOverride.updateDefendedStreamInfo(repLow);
+                    seekTo(33, isOverrideFirst);
+                    switchOverride.getInitRequest({}, repLow);
+                    expect(switchOverride.getSegmentRequestForTime({}, repLow, 33).index).to.equal(3);
+                });
+
+            // A guard: the switch seen after the seek past the plan.
+            it('a switch after a seek that keeps the buffer and a seek past the plan resumes no further back' + order,
+                function () {
+                    switchOverride.updateDefendedStreamInfo(repHigh);
+                    switchOverride.getInitRequest({}, repHigh);
+                    expect(switchOverride.getNextSegmentRequest({}, repHigh).index).to.equal(3);
+                    keptSeekTo(14);
+                    seekTo(33, isOverrideFirst);
+                    expect(firstIndexAfterSwitchBack()).to.equal(3);
+                });
+        }
+
+        // A guard: with no seek, a switch that replaces the buffer resumes at the playhead clock (SW-9): at 10 s,
+        // segment 2, which prefetching resumes two bursts back, not at the cursor's resume (segment 3) or at the real
+        // playhead dash.js asks for (21.9 s, segment 5, which resumes at 3 too).
+        it('resumes at the playhead clock where no seek follows a switch that replaced the buffer', function () {
+            context._dodgeHandler = { getPlayheadClock: () => ({ getTime: () => 10 }) };
+            eventBus.trigger(Events.BUFFER_REPLACEMENT_STARTED, { mediaType: 'video', streamId: 'stream-1' },
+                { mediaType: 'video', streamId: 'stream-1' });
+            switchOverride.updateDefendedStreamInfo(repHigh);
+            switchOverride.getInitRequest({}, repHigh);
+            expect(switchOverride.getSegmentRequestForTime({}, repHigh, 21.9).index).to.equal(0);
+        });
+    });
+
+    // SW-9: a switch that replaces the buffer keeps the resume it would have had from the outgoing representation's
+    // cursor, for a seek past the plan that takes the playhead clock's resume over. That resume names cycles of the
+    // representation switched to; a second switch before the clock's resume (ABR's, during the first one's init
+    // cycles) read no cursor and kept it, and the seek then set the cursor there in the second representation's
+    // plan, whose cycles lie elsewhere: here in the middle of segment 1, where the plan was at segment 3.
+    describe('A switch that replaced the buffer, a second switch before its resume, and a seek past the plan', function () {
+        let pc, switchOverride, repA, repB, repC;
+
+        function representationFor(label) {
+            const representation = makeRepresentation();
+            representation.id = label;
+            return representation;
+        }
+
+        beforeEach(function () {
+            pc = {
+                getTimeSinceStreamEnd: sinon.stub().returns(0),
+                getStreamEndTime: sinon.stub().returns(32),
+                getTime: sinon.stub().returns(0),
+            };
+            switchOverride = DodgeDashHandlerOverride.call(
+                { context, parent: mockParent, factory: {} },
+                {
+                    adapter, eventBus, events: Events,
+                    debug: Debug(context).getInstance(),
+                    settings: Settings(context).getInstance(),
+                    urlUtils: URLUtils(context).getInstance(),
+                    segmentsController,
+                    baseURLController: objectsHelper.getDummyBaseURLController(),
+                    timelineConverter: objectsHelper.getDummyTimelineConverter(),
+                    playbackController: pc,
+                }
+            );
+            const whole = Array.from({ length: 8 }, (_, index) => ({ index, buffer: true }));
+            // Two cycles a segment: segment i's are cycles 2i and 2i + 1.
+            const inPieces = [];
+            for (let index = 0; index < 8; index++) {
+                inPieces.push({ index, range: '0-999' }, { index, range: '1000-', buffer: true });
+            }
+            defenseController.addExtendedManifest({
+                start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
+                streams: [
+                    { label: 'rep_a', init: [{ range: '0-855', buffer: true }], data: whole, prefetchBursts: 2 },
+                    { label: 'rep_b', init: [{ range: '0-855', buffer: true }], data: whole, prefetchBursts: 2 },
+                    { label: 'rep_c', init: [{ range: '0-855', buffer: true }], data: inPieces, prefetchBursts: 2 }
+                ]
+            });
+            segmentsController.getSegmentByTime = sinon.stub().callsFake((r, time) =>
+                (time < 32 ? makeSegment(r, Math.floor(time / 4)) : null));
+            repA = representationFor('rep_a');
+            repB = representationFor('rep_b');
+            repC = representationFor('rep_c');
+            switchOverride.updateDefendedStreamInfo(repA);
+            switchOverride.getInitRequest({}, repA);
+            for (let i = 0; i <= 5; i++) {
+                switchOverride.getNextSegmentRequest({}, repA);
+            }
+            // The playhead clock at 10 s, segment 2, which prefetching resumes two bursts back, at segment 0.
+            context._dodgeHandler = { getPlayheadClock: () => ({ getTime: () => 10 }) };
+            eventBus.trigger(Events.BUFFER_REPLACEMENT_STARTED, { mediaType: 'video', streamId: 'stream-1' },
+                { mediaType: 'video', streamId: 'stream-1' });
+            switchOverride.updateDefendedStreamInfo(repB);
+            switchOverride.getInitRequest({}, repB);
+            switchOverride.updateDefendedStreamInfo(repC);
+            switchOverride.getInitRequest({}, repC);
+        });
+
+        afterEach(function () {
+            context._dodgeHandler = undefined;
+        });
+
+        for (const isOverrideFirst of [false, true]) {
+            it('goes on from where the plan was, in the plan of the last representation' +
+                (isOverrideFirst ? ' (the override hearing the seek first)' : ''), function () {
+                pc.getTime.returns(33);
+                if (isOverrideFirst) {
+                    eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { seekTime: 33 });
+                    switchOverride.restartInitCycles(repC, true, 33);
+                } else {
+                    switchOverride.restartInitCycles(repC, true, 33);
+                    eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { seekTime: 33 });
+                }
+                switchOverride.getInitRequest({}, repC);
+                const request = switchOverride.getSegmentRequestForTime({}, repC, 33);
+                expect([request.index, request.cyclePosition]).to.deep.equal([3, 6]);
+            });
+        }
+
+        // A guard: with no seek, the stream resumes at the playhead clock, not at the cursor's resume.
+        it('resumes at the playhead clock where no seek follows', function () {
+            const request = switchOverride.getSegmentRequestForTime({}, repC, 21.9);
+            expect([request.index, request.cyclePosition]).to.deep.equal([0, 0]);
+        });
+
+        // The resume at the playhead clock finds no cycle where the clock lies outside the plan (here past its end),
+        // and dash.js asks again; nothing can take the clock's resume over from there, so a switch before it asks
+        // again reads no floors of the resume the switch that replaced the buffer had kept for that, and the
+        // stream resumes for the time dash.js asks for (9 s, segment 2, two bursts back: segment 0).
+        it('keeps nothing of the replaced switch\'s resume once the resume at the playhead clock has been tried', function () {
+            context._dodgeHandler = { getPlayheadClock: () => ({ getTime: () => 40 }) };
+            expect(switchOverride.getSegmentRequestForTime({}, repC, 9)).to.be.null; // jshint ignore:line
+            switchOverride.updateDefendedStreamInfo(repA);
+            switchOverride.getInitRequest({}, repA);
+            expect(switchOverride.getSegmentRequestForTime({}, repA, 9).index).to.equal(0);
+        });
+    });
+
+    // A plan generated during playback, at a seek of the viewer's that clears the buffer (SW-11, SW-12, END-13).
+    describe('A progressive plan at a seek that clears the buffer', function () {
+        let pc, progOverride;
+
+        beforeEach(function () {
+            pc = {
+                getTimeSinceStreamEnd: sinon.stub().returns(0),
+                getStreamEndTime: sinon.stub().returns(12),
+                getTime: sinon.stub().returns(0),
+            };
+            progOverride = DodgeDashHandlerOverride.call(
+                { context, parent: mockParent, factory: {} },
+                {
+                    adapter, eventBus, events: Events,
+                    debug: Debug(context).getInstance(),
+                    settings: Settings(context).getInstance(),
+                    urlUtils: URLUtils(context).getInstance(),
+                    segmentsController,
+                    baseURLController: objectsHelper.getDummyBaseURLController(),
+                    timelineConverter: objectsHelper.getDummyTimelineConverter(),
+                    playbackController: pc,
+                }
+            );
+            defenseController.addExtendedManifest({
+                start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
+                streams: [{ label: 'rep0', progressive: true, init: [{ range: '0-855', buffer: true }],
+                    data: [{ index: 0, buffer: true }, { index: 1, buffer: true }] }]
+            });
+            progOverride.updateDefendedStreamInfo(rep);
+            progOverride.getInitRequest({}, rep);
+            progOverride.getNextSegmentRequest({}, rep);
+            segmentsController.getSegmentByTime = sinon.stub().callsFake((r, time) =>
+                (time < 8 ? makeSegment(r, Math.floor(time / 4)) : null));
+        });
+
+        // Once finalized, the plan's end is known: a target at it or past it goes on with the plan, as in a plan
+        // generated before playback, where it fetched nothing and had dash.js seek back from the end as the viewer's.
+        it('after finalizeStream, takes a target at the plan\'s end for the end of the stream', function () {
+            defenseController.finalizeStream('rep0', 0, [{ index: 1, padding: true, buffer: true }]);
+            pc.getTime.returns(12);
+            progOverride.restartInitCycles(rep, true);
+            progOverride.getInitRequest({}, rep);
+
+            const request = progOverride.getSegmentRequestForTime({}, rep, 12);
+            expect(request).to.exist; // jshint ignore:line
+            expect(request.index).to.equal(1);
+        });
+
+        it('after finalizeStream and every cycle requested, takes a target at the plan\'s end for past the finished plan', function () {
+            defenseController.finalizeStream('rep0', 0, [{ index: 1, padding: true, buffer: true }]);
+            expect(progOverride.isPastFinishedPlan(rep, 12)).to.be.false; // jshint ignore:line
+            while (progOverride.getNextSegmentRequest({}, rep)) { /* the whole plan */ }
+
+            expect(progOverride.isPastFinishedPlan(rep, 12)).to.be.true; // jshint ignore:line
+        });
+
+        // Until then a target past what has been generated waits for it, and the retry is for the same target, even
+        // where dash.js has marked playback ended there.
+        it('while progressive, retries for the target once the plan is generated that far', function () {
+            pc.getTime.returns(11);
+            pc.getTimeSinceStreamEnd.returns(0.5);
+            segmentsController.getSegmentByTime = sinon.stub().callsFake((r, time) => makeSegment(r, Math.floor(time / 4)));
+            progOverride.restartInitCycles(rep, true);
+            progOverride.getInitRequest({}, rep);
+
+            expect(progOverride.getSegmentRequestForTime({}, rep, 11)).to.be.null; // jshint ignore:line
+            defenseController.appendDataCycles('rep0', 0, [{ index: 2, buffer: true }]);
+            const request = progOverride.getSegmentRequestForTime({}, rep, 11);
+            expect(request).to.exist; // jshint ignore:line
+            expect(request.index).to.equal(2);
         });
     });
 

@@ -16,6 +16,7 @@ import VideoModelMock from '../../mocks/VideoModelMock.js';
 import PlaybackControllerMock from '../../mocks/PlaybackControllerMock.js';
 import URIFragmentModelMock from '../../mocks/URIFragmentModelMock.js';
 import CapabilitiesFilterMock from '../../mocks/CapabilitiesFilterMock.js';
+import CapabilitiesMock from '../../mocks/CapabilitiesMock.js';
 import ContentSteeringControllerMock from '../../mocks/ContentSteeringControllerMock.js';
 import TextControllerMock from '../../mocks/TextControllerMock.js';
 import ManifestUpdaterMock from '../../mocks/ManifestUpdaterMock.js';
@@ -46,6 +47,7 @@ const playbackControllerMock = new PlaybackControllerMock();
 const baseUrlControllerMock = new BaseURLControllerMock();
 const uriFragmentModelMock = new URIFragmentModelMock();
 const capabilitiesFilterMock = new CapabilitiesFilterMock();
+const capabilitiesMock = new CapabilitiesMock();
 const textControllerMock = new TextControllerMock();
 const contentSteeringControllerMock = new ContentSteeringControllerMock();
 const manifestUpdaterMock = new ManifestUpdaterMock();
@@ -227,10 +229,10 @@ describe('StreamController', function () {
                 expect(streamController._isPlaybackEndReached()).to.be.true; // jshint ignore:line
             });
 
-            it('not while a defended stream is in its trailing phase', function () {
-                context._dodgeHandler = { isDodgeTrailing: () => true };
+            it('not while a defended stream is in its trailing phase, or its end waits for the end of the plan', function () {
+                context._dodgeHandler = { holdsPlaybackEnd: () => true };
                 expect(streamController._isPlaybackEndReached()).to.be.false; // jshint ignore:line
-                context._dodgeHandler = { isDodgeTrailing: () => false };
+                context._dodgeHandler = { holdsPlaybackEnd: () => false };
                 expect(streamController._isPlaybackEndReached()).to.be.true; // jshint ignore:line
             });
         });
@@ -496,6 +498,102 @@ describe('StreamController', function () {
 
                     getStreamsInfoStub.returns([dynamicStreamInfo]);
                     eventBus.trigger(Events.TIME_SYNCHRONIZATION_COMPLETED);
+                });
+            });
+        });
+
+        // A period switch that does not keep the buffers detaches the MediaSource and attaches a new one. The earlier
+        // period's SourceBuffers belong to the detached MediaSource, so the next period must create its own: appended
+        // to the old ones, its segments never reach the element, which stays at readyState 0.
+        describe('period switch', function () {
+            const firstPeriod = { manifestInfo: { isDynamic: false }, start: 0, duration: 32, id: 'p0', index: 0 };
+            const secondPeriod = { manifestInfo: { isDynamic: false }, start: 32, duration: 32, id: 'p1', index: 1 };
+            const videoSink = { getType: () => 'video' };
+            let getStreamsInfoStub;
+            let getIsDynamicStub;
+            let element;
+
+            beforeEach(function () {
+                element = videoModelMock.element;
+                videoModelMock.element = null;
+                dashMetricsMock.addDVRInfo('video', Date.now(), null, { start: 0, end: 64 });
+                capabilitiesMock.isProtectionCompatible = () => true;
+                capabilitiesMock.supportsChangeType = () => true;
+                streamController.setConfig({
+                    adapter: adapterMock,
+                    manifestLoader: manifestLoaderMock,
+                    timelineConverter: timelineConverterMock,
+                    manifestModel: manifestModelMock,
+                    errHandler: errHandlerMock,
+                    dashMetrics: dashMetricsMock,
+                    protectionController: protectionControllerMock,
+                    videoModel: videoModelMock,
+                    playbackController: playbackControllerMock,
+                    baseURLController: baseUrlControllerMock,
+                    settings: settings,
+                    uriFragmentModel: uriFragmentModelMock,
+                    serviceDescriptionController: ServiceDescriptionController(context).getInstance(),
+                    capabilities: capabilitiesMock
+                });
+                streamController.initialize(false);
+                getStreamsInfoStub = sinon.stub(adapterMock, 'getStreamsInfo').returns([firstPeriod, secondPeriod]);
+                getIsDynamicStub = sinon.stub(adapterMock, 'getIsDynamic').returns(false);
+            });
+
+            afterEach(function () {
+                streamController.reset();
+                getStreamsInfoStub.restore();
+                getIsDynamicStub.restore();
+                videoModelMock.element = element;
+                playbackControllerMock.seeking = false;
+            });
+
+            // Plays the first period, ends it, and hands the second period's activation to `check`.
+            function switchPeriods(done, check) {
+                let isChecked = false;
+                const onInitialStreamSwitch = () => {
+                    eventBus.off(Events.INITIAL_STREAM_SWITCH, onInitialStreamSwitch);
+                    const [first, second] = streamController.getStreams();
+                    sinon.stub(first, 'activate').resolves();
+                    sinon.stub(first, 'startScheduleControllers');
+                    sinon.stub(first, 'deactivate');
+                    sinon.stub(first, 'getStreamProcessors').returns([{
+                        getBuffer: () => videoSink,
+                        getRepresentation: () => ({ mediaInfo: { type: 'video' } })
+                    }]);
+                    sinon.stub(second, 'activate').callsFake((mediaSource, previousSinks) => {
+                        if (!isChecked) {
+                            isChecked = true;
+                            try {
+                                check(previousSinks);
+                                done();
+                            } catch (e) {
+                                done(e);
+                            }
+                        }
+                        return Promise.resolve();
+                    });
+                    const onFirstPeriodStarted = () => {
+                        eventBus.off(Events.PERIOD_SWITCH_COMPLETED, onFirstPeriodStarted);
+                        eventBus.trigger(Events.PLAYBACK_ENDED, { isLast: false });
+                    };
+                    eventBus.on(Events.PERIOD_SWITCH_COMPLETED, onFirstPeriodStarted);
+                };
+                eventBus.on(Events.INITIAL_STREAM_SWITCH, onInitialStreamSwitch);
+                eventBus.trigger(Events.TIME_SYNCHRONIZATION_COMPLETED);
+            }
+
+            it('a switch that does not keep the buffers gives the next period new SourceBuffers', function (done) {
+                settings.update({ streaming: { buffer: { reuseExistingSourceBuffers: false } } });
+                switchPeriods(done, (previousSinks) => {
+                    expect(previousSinks.size).to.equal(0);
+                });
+            });
+
+            it('a switch that keeps the buffers gives the next period the earlier ones', function (done) {
+                settings.update({ streaming: { buffer: { reuseExistingSourceBuffers: true } } });
+                switchPeriods(done, (previousSinks) => {
+                    expect(previousSinks.get('video')).to.equal(videoSink);
                 });
             });
         });

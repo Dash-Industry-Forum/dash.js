@@ -1,4 +1,6 @@
 import ScheduleController from '../../../../src/streaming/controllers/ScheduleController.js';
+import DodgeScheduleControllerOverride from '../../../../src/dodge/overrides/DodgeScheduleControllerOverride.js';
+import FactoryMaker from '../../../../src/core/FactoryMaker.js';
 import Settings from '../../../../src/core/Settings.js';
 import EventBus from '../../../../src/core/EventBus.js';
 import Events from '../../../../src/core/events/Events.js';
@@ -16,8 +18,9 @@ import { expect } from 'chai';
 
 /**
  * Which of the two fragment-needed events ScheduleController fires is the
- * decision the Dodge guard in _getNextFragment changes. Drive it through
- * startScheduleTimer, the public entry point, and record the event.
+ * decision the override's _getInitRequestsLeft makes for a defended stream.
+ * Drive it through startScheduleTimer, the public entry point, with the
+ * override merged as MediaPlayer merges it, and record the event.
  */
 describe('Dodge init path selection', function () {
 
@@ -47,8 +50,14 @@ describe('Dodge init path selection', function () {
      *        init cycles are used up, > 0 one with cycles still to send.
      * @param {number} [restartTo] - What restartInitCycles() reports once the
      *        sequence has been rewound.
+     * @param {boolean} [merged=true] - Whether the override is merged in.
      */
-    function makeController(remainingInitCycles, restartTo = remainingInitCycles) {
+    function makeController(remainingInitCycles, restartTo = remainingInitCycles, merged = true) {
+        if (merged) {
+            FactoryMaker.extend('ScheduleController', DodgeScheduleControllerOverride, true, context);
+        } else {
+            delete context.ScheduleController;
+        }
         const restartInitCycles = sinon.stub().returns(restartTo);
         const dashHandler = {
             getRemainingInitCycles: sinon.stub().returns(remainingInitCycles),
@@ -81,7 +90,7 @@ describe('Dodge init path selection', function () {
             settings
         });
         controller.initialize(true);
-        return { controller, restartInitCycles };
+        return { controller, restartInitCycles, dashHandler };
     }
 
     // Run one scheduling pass and report which event it produced.
@@ -108,6 +117,7 @@ describe('Dodge init path selection', function () {
         }
         clock.restore();
         settings.reset();
+        delete context.ScheduleController;
     });
 
     describe('a defended representation that has used up its init cycles', function () {
@@ -189,6 +199,30 @@ describe('Dodge init path selection', function () {
 
             schedule(scheduleController);
 
+            expect(made.restartInitCycles.called).to.be.false; // jshint ignore:line
+        });
+    });
+
+    // Without the module, ScheduleController decides from whether an init segment is needed, as dash.js does, and
+    // asks the DashHandler nothing about init cycles: that is the override's.
+    describe('ScheduleController alone', function () {
+
+        it('takes the media path once the representation has been initialized, whatever the DashHandler reports', function () {
+            const made = makeController(2, 2, false);
+            scheduleController = made.controller;
+            scheduleController.setLastInitializedRepresentationId(REPRESENTATION.id);
+
+            expect(schedule(scheduleController)).to.eql(['media']);
+            expect(made.dashHandler.getRemainingInitCycles.called).to.be.false; // jshint ignore:line
+        });
+
+        it('takes the init path when an init segment is required, whatever the DashHandler reports', function () {
+            const made = makeController(0, 0, false);
+            scheduleController = made.controller;
+            scheduleController.setLastInitializedRepresentationId(REPRESENTATION.id);
+            scheduleController.setInitSegmentRequired(true);
+
+            expect(schedule(scheduleController)).to.eql(['init']);
             expect(made.restartInitCycles.called).to.be.false; // jshint ignore:line
         });
     });

@@ -277,6 +277,79 @@ describe('GapController', function () {
         });
     });
     
+    describe('Method _shouldIgnoreSeekingState, which the Dodge gap override replaces', function () {
+        let clock;
+
+        beforeEach(function () {
+            clock = sinon.useFakeTimers();
+            settings.update({
+                streaming: {
+                    gaps: {
+                        jumpGaps: true,
+                        jumpLargeGaps: false,
+                        smallGapLimit: 1.5,
+                        threshold: 0.3,
+                        seekOffset: 0,
+                        checkInterval: 250,
+                        enableStallFix: false,
+                        enableSeekFix: true
+                    }
+                }
+            });
+            streamControllerMock.getActiveStream = sinon.stub().returns({ getStreamId: () => 'p0', getStartTime: () => 0, getDuration: () => 100, getPreloaded: () => false });
+            streamControllerMock.getActiveStreamProcessors = sinon.stub().returns([{}]);
+            streamControllerMock.getIsStreamSwitchInProgress = sinon.stub().returns(false);
+            streamControllerMock.getHasMediaOrInitialisationError = sinon.stub().returns(false);
+            streamControllerMock.getStreamForTime = sinon.stub().returns(null);
+            // An element sought right before a hole of 0.1 s, still seeking.
+            playbackControllerMock.isSeeking = sinon.stub().returns(true);
+            playbackControllerMock.isPaused = sinon.stub().returns(false);
+            playbackControllerMock.getIsDynamic = sinon.stub().returns(false);
+            playbackControllerMock.getTimeToStreamEnd = sinon.stub().returns(90);
+            playbackControllerMock.getStreamEndTime = sinon.stub().returns(100);
+            playbackControllerMock.getTime = sinon.stub().returns(9.9);
+            playbackControllerMock.seek = sinon.spy();
+            const bounds = [[0, 10], [10.1, 20]];
+            videoModelMock.getBufferRange = sinon.stub().returns({
+                length: 2,
+                start: i => bounds[i][0],
+                end: i => bounds[i][1]
+            });
+            videoModelMock.getPlaybackRate = sinon.stub().returns(1);
+            gapController.initialize();
+            eventBus.trigger(Events.INITIAL_STREAM_SWITCH);
+        });
+
+        afterEach(function () {
+            clock.restore();
+        });
+
+        function tickWallclock(times) {
+            for (let i = 0; i < times; i++) {
+                eventBus.trigger(Events.WALLCLOCK_TIME_UPDATED, { isDynamic: false, time: new Date() });
+            }
+        }
+
+        it('dash.js looks at a seeking element only right before the end of its period', function () {
+            expect(gapController._shouldIgnoreSeekingState()).to.be.false;
+            playbackControllerMock.getTime = sinon.stub().returns(99.8);
+            expect(gapController._shouldIgnoreSeekingState()).to.be.true;
+        });
+
+        it('a seeking element right before a gap is left where it stands', function () {
+            tickWallclock(20);
+            clock.tick(1000);
+            expect(playbackControllerMock.seek.notCalled).to.be.true;
+        });
+
+        it('a seeking element right before a gap has the gap jumped when the hook answers yes', function () {
+            gapController._shouldIgnoreSeekingState = () => true;
+            tickWallclock(20);
+            clock.tick(1);
+            expect(playbackControllerMock.seek.calledOnceWith(10.1, true, true)).to.be.true;
+        });
+    });
+
     describe('Method _shouldJumpGap, which the Dodge gap override replaces', function () {
         let clock;
 
@@ -332,8 +405,9 @@ describe('GapController', function () {
         it('a hole ahead is asked about as a jump to the next range, and jumped when it answers yes', function () {
             const ask = sinon.spy(gapController, '_shouldJumpGap');
             clock.tick(251);
-            expect(ask.calledOnce).to.be.true;
-            expect(ask.firstCall.args[0]).to.deep.equal({ isToNextRange: true });
+            // At the check, and again when the jump's wait ends, each time with where the jump goes.
+            expect(ask.calledTwice).to.be.true;
+            expect(ask.alwaysCalledWith({ isToNextRange: true, toInSeconds: 10.1, fromInSeconds: 9.9 })).to.be.true;
             expect(playbackControllerMock.seek.calledOnceWith(10.1, true, true)).to.be.true;
             ask.restore();
         });
@@ -347,6 +421,17 @@ describe('GapController', function () {
             clock.tick(210);
             expect(playbackControllerMock.seek.calledOnce).to.be.true;
             expect(playbackControllerMock.seek.firstCall.args[0]).to.be.closeTo(10.105, 1e-9);
+        });
+
+        // Dodge can end playback while a jump waits; the jump is asked about again when the wait ends.
+        it('a jump whose wait ends after the hook has come to answer no is not made', function () {
+            const wait = sinon.stub(gapController, '_gapJumpWaitMs').returns(200);
+            clock.tick(251);
+            const ask = sinon.stub(gapController, '_shouldJumpGap').returns(false);
+            clock.tick(210);
+            expect(playbackControllerMock.seek.notCalled).to.be.true;
+            ask.restore();
+            wait.restore();
         });
 
         it('dash.js leaves a hole playback crossed between two checks', function () {
@@ -382,6 +467,29 @@ describe('GapController', function () {
             expect(playbackControllerMock.seek.firstCall.args[0]).to.be.closeTo(10.201, 1e-9);
         });
 
+        it('a hole playback crossed between two checks is asked about with where the seek goes', function () {
+            gapController._shouldSeekCrossedGap = () => true;
+            const ask = sinon.stub(gapController, '_shouldJumpGap').returns(false);
+            videoModelMock.getBufferRange = sinon.stub().returns({ length: 1, start: () => 0, end: () => 10 });
+            playbackControllerMock.getTime = sinon.stub().returns(9.99);
+            clock.tick(251);
+            const bounds = [[0, 10], [10.1, 20]];
+            videoModelMock.getBufferRange = sinon.stub().returns({
+                length: 2,
+                start: i => bounds[i][0],
+                end: i => bounds[i][1]
+            });
+            playbackControllerMock.getTime = sinon.stub().returns(10.2);
+            clock.tick(250);
+            const crossed = ask.getCalls().map((call) => call.args[0]).filter((jump) => jump.toInSeconds > 10.15);
+            expect(crossed.length).to.equal(1);
+            expect(crossed[0].isToNextRange).to.be.true;
+            expect(crossed[0].toInSeconds).to.be.closeTo(10.201, 1e-9);
+            expect(crossed[0].fromInSeconds).to.equal(10.2);
+            expect(playbackControllerMock.seek.notCalled).to.be.true;
+            ask.restore();
+        });
+
         it('a stall short of the stream end is asked about as no jump to the next range, and nothing happens when it answers no', function () {
             videoModelMock.getBufferRange = sinon.stub().returns({ length: 1, start: () => 0, end: () => 99.95 });
             playbackControllerMock.getTime = sinon.stub().returns(99.95);
@@ -392,7 +500,7 @@ describe('GapController', function () {
                 eventBus.trigger(Events.WALLCLOCK_TIME_UPDATED);
             }
             expect(ask.called).to.be.true;
-            expect(ask.alwaysCalledWith({ isToNextRange: false })).to.be.true;
+            expect(ask.alwaysCalledWithMatch({ isToNextRange: false })).to.be.true;
             expect(playbackControllerMock.seek.notCalled).to.be.true;
             ask.restore();
         });

@@ -110,6 +110,30 @@ describe('VideoModel', () => {
                 expect(() => videoElementMock.dispatchEvent(canplay)).not.to.throw();
                 expect(videoElementMock.playbackRate).to.equal(0);
             });
+
+            // The stall's end sets the rate back once the element can play, and setPlaybackRate itself waits for
+            // that again if the element has fallen back by then, as Firefox's has at the end of the media. That wait
+            // was left on the element; a page that plays its next video in it had the old player's handler fire there,
+            // and throw, since the old player had let the element go.
+            it('Dodge: a playback rate still waiting for the ready state does nothing once the element is detached', () => {
+                const canplay = () => {
+                    const event = document.createEvent('Event');
+                    event.initEvent('canplay', true, false);
+                    return event;
+                };
+                videoElementMock.playbackRate = 1;
+                videoElementMock.readyState = Constants.VIDEO_ELEMENT_READY_STATES.HAVE_FUTURE_DATA;
+                videoModel.setStallState('video', true);
+                videoElementMock.readyState = Constants.VIDEO_ELEMENT_READY_STATES.HAVE_CURRENT_DATA;
+                videoModel.setStallState('video', false);
+                videoElementMock.dispatchEvent(canplay());
+
+                videoModel.setElement(null);
+                videoElementMock.readyState = Constants.VIDEO_ELEMENT_READY_STATES.HAVE_FUTURE_DATA;
+
+                expect(() => videoElementMock.dispatchEvent(canplay())).not.to.throw();
+                expect(videoElementMock.playbackRate).to.equal(0);
+            });
         });
     });
 });

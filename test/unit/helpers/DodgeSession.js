@@ -45,7 +45,11 @@
  * clock, waits out a hole, and stands still while the decoder restarts after
  * the seek across it, as Chrome's does. The glue StreamProcessor provides
  * between them is reproduced in `addTrack`'s handlers below, from
- * StreamProcessor's own.
+ * StreamProcessor's own with the stream processor override's hooks, and
+ * Stream's end of the stream: the media source ends once every media type's
+ * stream processor reports its buffering completed, and the element's `ended`
+ * follows where the playhead gets to the end of what is buffered, or at once where
+ * an internal seek puts it at the end of the media.
  *
  * Time is sinon's fake clock, shared by every session a test creates, so two
  * members played side-by-side can be compared request for request, to the
@@ -53,9 +57,13 @@
  * or its timing shows up as a difference.
  *
  * Video is played from one representation unless the plan overrides quality,
- * audio beside it where a member has audio. Seeks, ABR switches (ABR is
- * consulted but never switches), pruning, text, and progressive plans
- * are not simulated.
+ * audio beside it where a member has audio. A source of several periods loads
+ * each period once the one before has finished buffering, into the same
+ * SourceBuffers, and goes on to it as StreamController does: where its
+ * check every 200 ms finds the real playhead past the period's end, unless
+ * DodgeHandler holds the end, or at DodgeHandler's PLAYBACK_ENDED. Seeks, ABR
+ * switches (ABR is consulted but never switches), pruning, text, and
+ * progressive plans are not simulated.
  */
 
 import BufferController from '../../../src/streaming/controllers/BufferController.js';
@@ -63,6 +71,7 @@ import ScheduleController from '../../../src/streaming/controllers/ScheduleContr
 import FragmentController from '../../../src/streaming/controllers/FragmentController.js';
 import DodgeBufferControllerOverride from '../../../src/dodge/overrides/DodgeBufferControllerOverride.js';
 import DodgeScheduleControllerOverride from '../../../src/dodge/overrides/DodgeScheduleControllerOverride.js';
+import DodgeStreamProcessorOverride from '../../../src/dodge/overrides/DodgeStreamProcessorOverride.js';
 import DodgeDashHandlerOverride from '../../../src/dodge/overrides/DodgeDashHandlerOverride.js';
 import DodgeXHRLoaderOverride from '../../../src/dodge/overrides/DodgeXHRLoaderOverride.js';
 import { DodgeHandler } from '../../../src/dodge/index.js';
@@ -88,8 +97,6 @@ Events.extend(MediaPlayerEvents);
 
 // The media timescale of every simulated track.
 export const TIMESCALE = 15360;
-
-const STREAM_ID = 'stream_0';
 
 // ****************************************************************************
 // MEDIA AND DEFENDED STREAMS
@@ -186,6 +193,31 @@ export function buildSetManifests(members, { shape = 'whole' } = {}) {
     if (members.some((m) => m.audio)) {
         _addStream(members.map((m) => ({ name: m.name, media: m.audio })), 'audio', streams, shape);
     }
+    return members.map((m, i) => ({
+        start: { mpd: '<MPD/>', base_uri: 'https://origin.test/' + m.name + '/' },
+        streams: streams[i]
+    }));
+}
+
+/**
+ * Extended manifests for members of a set whose source has more than one
+ * period: each period's streams built as buildSetManifests builds them, every
+ * entry naming its period (`period`), as for an MPD of several periods.
+ *
+ * @param {Array<Object>} members - `{ name, periods }`, each period `{ media, audio }`.
+ * @param {Object} [options] - As buildSetManifests's.
+ * @returns {Array<Object>} One extended manifest per member, in order.
+ */
+export function buildPeriodSetManifests(members, options = {}) {
+    const streams = members.map(() => []);
+    members[0].periods.forEach((_, p) => {
+        const manifests = buildSetManifests(members.map((m) => ({
+            name: m.name, media: m.periods[p].media, audio: m.periods[p].audio
+        })), options);
+        manifests.forEach((manifest, i) => manifest.streams.forEach((stream) => {
+            streams[i].push(Object.assign({}, stream, { period: p }));
+        }));
+    });
     return members.map((m, i) => ({
         start: { mpd: '<MPD/>', base_uri: 'https://origin.test/' + m.name + '/' },
         streams: streams[i]
@@ -297,7 +329,9 @@ function _addStream(tracks, label, streams, shape) {
  * A SourceBuffer that keeps buffered ranges from what is appended to it:
  * a media segment covers its frames' presentation times, read from its own
  * boxes, plus timestampOffset. It finishes each append after `appendLatencyMs(bytes)`
- * milliseconds of the fake clock, by default at once.
+ * milliseconds of the fake clock, and each removal after `removeLatencyMs`, by default at once. Given the
+ * session's `quotaSeconds`, it refuses a media segment that would take what it holds past that many seconds, as a
+ * browser's throws QuotaExceededError when it is full.
  */
 class SimulatedSourceBuffer {
     constructor(session) {
@@ -347,6 +381,11 @@ class SimulatedSourceBuffer {
             const ends = read.pts.map((t, i) => (t + read.durations[i]) / this._timescale);
             const start = Math.min(...starts) + this.timestampOffset;
             const end = Math.max(...ends) + this.timestampOffset;
+            const held = this._ranges.reduce((sum, [a, b]) => sum + (b - a), 0);
+            if (this._session.quotaSeconds !== undefined && held + (end - start) > this._session.quotaSeconds) {
+                this.operations.push({ at: Date.now(), op: 'quota', start, end });
+                throw new DOMException('The SourceBuffer is full', 'QuotaExceededError');
+            }
             this._add(Math.max(start, this.appendWindowStart), Math.min(end, this.appendWindowEnd));
             this.operations.push({ at: Date.now(), op: 'media', bytes: bytes.length, start, end });
         }
@@ -365,7 +404,7 @@ class SimulatedSourceBuffer {
             return kept;
         });
         this.operations.push({ at: Date.now(), op: 'remove', start, end });
-        this._finish(0);
+        this._finish(this._session.removeLatencyMs);
     }
 
     changeType(type) {
@@ -413,8 +452,26 @@ class SimulatedMediaSource {
     constructor(session, duration) {
         this._session = session;
         this.readyState = 'open';
-        this.duration = duration;
+        this._duration = duration;
         this.sourceBuffers = [];
+    }
+
+    get duration() {
+        return this._duration;
+    }
+
+    // MediaSource's duration setter refuses where the media source is not open or a SourceBuffer updates, and below
+    // the largest end of what is buffered.
+    set duration(value) {
+        if (this.readyState !== 'open' || this.sourceBuffers.some((b) => b.updating) || value < this._bufferedEnd()) {
+            throw new DOMException('the duration cannot be set now', 'InvalidStateError');
+        }
+        this._duration = value;
+    }
+
+    _bufferedEnd() {
+        return Math.max(0, ...this.sourceBuffers.map((b) => (b._ranges.length ?
+            b._ranges[b._ranges.length - 1][1] : 0)));
     }
 
     addSourceBuffer() {
@@ -425,6 +482,12 @@ class SimulatedMediaSource {
 
     removeSourceBuffer(buffer) {
         this.sourceBuffers = this.sourceBuffers.filter((b) => b !== buffer);
+    }
+
+    // MediaSource.endOfStream(): the duration becomes the largest end of what is buffered.
+    endOfStream() {
+        this.readyState = 'ended';
+        this._duration = this._bufferedEnd();
     }
 }
 
@@ -458,6 +521,15 @@ class SimulatedPlayhead {
     getTime() {
         this._advance(Date.now());
         return this.position;
+    }
+
+    // A seek: the playhead goes to the target at once.
+    seekTo(nowMs, position) {
+        this._advance(nowMs);
+        this.position = position;
+        this._wallMs = nowMs;
+        this._standUntilMs = -Infinity;
+        this._pendingJump = null;
     }
 
     _advance(nowMs) {
@@ -512,19 +584,32 @@ class SimulatedPlayhead {
  * @param {string} spec.name - The member, which names its URLs.
  * @param {Object} spec.media - Its video, from buildMedia.
  * @param {Object} [spec.audio] - Its audio, from buildMedia, played beside the video when given.
- * @param {Object} spec.manifest - Its extended manifest: streams `video` and, with audio, `audio`.
+ * @param {Array<Object>} [spec.periods] - In place of `media` and `audio`, a source of several periods: per period
+ *        `{ media, audio, duration }`, each period's media starting at 0, the period starting where the one before
+ *        ends, and lasting `duration` seconds where the MPD declares more than the period's media.
+ * @param {Object} spec.manifest - Its extended manifest: streams `video` and, with audio, `audio`, per period with
+ *        `periods` (buildPeriodSetManifests).
  * @param {number} spec.segmentDuration - The nominal segment duration the MPD declares, in seconds.
  * @param {Object} [spec.settings] - Merged into the player's settings.
  * @param {number} [spec.bufferTarget=8] - The scheduler's buffer target, in seconds.
  * @param {number} [spec.latencyMs=20] - Time to the first response byte.
  * @param {number|function(number): number} [spec.bitsPerSecond=100e6] - The rate a response arrives at, or a function
  *        of the time its request goes out (`Date.now()`) giving it.
+ * @param {function(number): boolean} [spec.isDown] - Whether the network is down when a request goes out: it fails
+ *        after the latency, as HTTPLoader reports a request whose retries ran out.
  * @param {function(number): number} [spec.appendLatencyMs] - SourceBuffer time per append, from its bytes.
  * @param {number} [spec.seekCostMs=140] - How long the playhead stands after a seek across a hole.
  * @param {number} [spec.timeUpdateMs=250] - Interval of the element's timeupdate.
  * @param {number} [spec.timeUpdatePhaseMs=250] - When the first timeupdate fires after playback starts.
  * @param {Array<Object>} [spec.alternates] - Further video representations a quality override may name:
  *        `{ id, bandwidth, media }`.
+ * @param {number} [spec.playAfterMs] - The page asks the element to play no sooner than this long after the session
+ *        starts, as a page that does not autoplay.
+ * @param {boolean} [spec.endsAtDuration] - The element ends where its playhead gets to the media source's duration,
+ *        the media source open or not, as WebKit's does (HTMLMediaElement's ended playback; Safari's media backend
+ *        pauses there), where Chrome's and Firefox's wait for the end of the stream.
+ * @param {Object} [spec.managedMediaSource] - A ManagedMediaSource's streaming signal, as WebKit's: `{ lowSeconds,
+ *        highSeconds }` (WebKit's settings default to 10 and 30).
  */
 export function createSession(spec) {
     const context = createDodgeContext();
@@ -544,8 +629,33 @@ export function createSession(spec) {
     }
 
     const segmentDuration = spec.segmentDuration;
-    const duration = Math.max(spec.media.segments.length, spec.audio ? spec.audio.segments.length : 0) *
-        segmentDuration;
+    // Each period's media, its place in the presentation, and its stream: StreamController's Stream, as far as the
+    // simulation needs one.
+    const isMultiPeriod = !!spec.periods;
+    let presentationEnd = 0;
+    const periods = (spec.periods || [{ media: spec.media, audio: spec.audio, alternates: spec.alternates }])
+        .map((periodSpec, p, all) => {
+            const periodDuration = periodSpec.duration !== undefined ? periodSpec.duration :
+                Math.max(periodSpec.media.segments.length, periodSpec.audio ? periodSpec.audio.segments.length : 0) *
+                segmentDuration;
+            const state = {
+                index: p, id: 'stream_' + p, spec: periodSpec, start: presentationEnd, duration: periodDuration,
+                isLast: p === all.length - 1, tracks: {}, trackList: [], streamProcessors: [],
+                // Loading has begun (_startPeriod); every media type's buffering has completed; the period has ended.
+                isStarted: false, isFinished: false, isEndSignaled: false
+            };
+            presentationEnd += periodDuration;
+            return state;
+        });
+    const duration = presentationEnd;
+    periods.forEach((state) => {
+        state.streamInfo = {
+            id: state.id, index: state.index, start: state.start, duration: state.duration, isLast: state.isLast,
+            manifestInfo: { isDynamic: false, duration }
+        };
+        state.period = { index: state.index, start: state.start, duration: state.duration };
+    });
+    let activePeriod = periods[0];
     const session = {
         name: spec.name,
         settings,
@@ -553,37 +663,61 @@ export function createSession(spec) {
         context,
         seekCostMs: spec.seekCostMs !== undefined ? spec.seekCostMs : 140,
         appendLatencyMs: spec.appendLatencyMs || (() => 0),
+        removeLatencyMs: spec.removeLatencyMs || 0,
         // What a passive observer of this member sees, and what the player decided, per media type
         // where it matters.
         wire: [],
         levels: [],
         abrChecks: [],
         bufferStates: [],
-        tracks: {}
+        tracks: {},
+        // When the media source was ended, and when the element's `ended` came (Date.now()), or null.
+        endOfStreamAt: null,
+        endedAt: null,
+        // The seeks made through the playback controller: { at, from, to, internal }.
+        internalSeeks: [],
+        // Each end of a period before the last: { at, from, to, playhead }, the real playhead then.
+        periodSwitches: [],
+        // How many seconds of media the SourceBuffer holds at most, or undefined for no limit.
+        quotaSeconds: spec.quotaSeconds
     };
 
-    const streamInfo = { id: STREAM_ID, index: 0, start: 0, duration, manifestInfo: { isDynamic: false, duration } };
-    const period = { index: 0, start: 0, duration };
     const playhead = new SimulatedPlayhead(session);
     const mediaSource = new SimulatedMediaSource(session, duration);
     const origin = new Map();
 
-    function url(repId, segment) {
-        return 'https://origin.test/' + spec.name + '/' + repId + '/' + segment + '.m4s';
+    function url(repId, segment, periodIndex = 0) {
+        return 'https://origin.test/' + spec.name + '/' + (periodIndex ? 'p' + periodIndex + '/' : '') + repId + '/' +
+            segment + '.m4s';
     }
 
     const playbackController = {
         getTime: () => playhead.getTime(),
         isPaused: () => !playhead.isStarted,
         isSeeking: () => false,
-        getStreamController: () => ({ getInitialPlayback: () => true, getAutoPlay: () => true }),
+        getStreamController: () => ({
+            getInitialPlayback: () => true,
+            getAutoPlay: () => true,
+            getActiveStreamInfo: () => activePeriod.streamInfo
+        }),
         getLowLatencyModeEnabled: () => false,
         getIsDynamic: () => false,
-        getTimeToStreamEnd: () => duration - playhead.getTime(),
-        getStreamEndTime: () => duration,
+        getTimeToStreamEnd: () => activePeriod.start + activePeriod.duration - playhead.getTime(),
+        getStreamEndTime: () => activePeriod.start + activePeriod.duration,
         getTimeSinceStreamEnd: () => 0,
         getIsManifestUpdateInProgress: () => false,
-        seek: () => {}
+        // Only an internal seek reaches here (the end of the plan, END-12), which dash.js does not take for a seek of
+        // the viewer's; the element ends at once where it lands at the end of the media.
+        seek: (time, stickToBuffered, internal) => {
+            const from = playhead.getTime();
+            playhead.seekTo(Date.now(), time);
+            session.internalSeeks.push({ at: Date.now(), from, to: time, internal: !!internal,
+                readyState: mediaSource.readyState });
+            if (session.endOfStreamAt !== null && session.endedAt === null) {
+                clearTimeout(endedTimer);
+                _awaitEnded();
+            }
+        }
     };
     const mediaPlayerModel = {
         // MediaPlayerModel's, without low-latency mode.
@@ -592,10 +726,17 @@ export function createSession(spec) {
     };
 
     // DodgeHandler reaches the controllers through the stream controller, as in the player.
-    const streamProcessors = [];
     const streamController = {
-        getActiveStreamProcessors: () => streamProcessors,
-        getActiveStream: () => ({ getHasFinishedBuffering: () => false })
+        getActiveStreamProcessors: () => activePeriod.streamProcessors,
+        getActiveStream: () => ({
+            getStreamInfo: () => activePeriod.streamInfo,
+            getHasFinishedBuffering: () => (activePeriod.isLast ? session.endOfStreamAt !== null : activePeriod.isFinished)
+        }),
+        getStreamById: (id) => {
+            const state = periods.find((s) => s.id === id);
+            return state ? { getStreamProcessors: () => state.streamProcessors } : null;
+        },
+        getIsStreamSwitchInProgress: () => false
     };
     const handler = DodgeHandler(context).create({
         eventBus,
@@ -605,7 +746,14 @@ export function createSession(spec) {
         mediaPlayer: {
             getDebug: () => Debug(context).getInstance(),
             extend: () => {},
-            updateSettings: (s) => settings.update(s)
+            updateSettings: (s) => settings.update(s),
+            // The element's buffered ranges are what every media type has buffered.
+            getVideoElement: () => {
+                const playable = session.playableRanges();
+                return {
+                    buffered: { length: playable.length, start: (i) => playable[i][0], end: (i) => playable[i][1] }
+                };
+            }
         }
     });
     context._dodgeHandler = handler;
@@ -613,9 +761,12 @@ export function createSession(spec) {
     FactoryMaker.extend('BufferController', DodgeBufferControllerOverride, true, context);
     FactoryMaker.extend('ScheduleController', DodgeScheduleControllerOverride, true, context);
 
+    // DashMetrics keeps one level per media type, the one a stream reported last (StreamController records every
+    // BUFFER_LEVEL_UPDATED), which a period that loads while the one before it plays reports too.
+    const lastLevels = {};
     const dashMetrics = {
-        getCurrentBufferLevel: (type) =>
-            (session.tracks[type] ? session.tracks[type].bufferController.getBufferLevel() : 0),
+        getCurrentBufferLevel: (type) => (lastLevels[type] !== undefined ? lastLevels[type] :
+            (activePeriod.tracks[type] ? activePeriod.tracks[type].bufferController.getBufferLevel() : 0)),
         getCurrentSchedulingInfo: () => null,
         updatePlayListTraceMetrics: () => {}
     };
@@ -640,8 +791,9 @@ export function createSession(spec) {
     function _deliver(commonMediaRequest) {
         const request = commonMediaRequest.customData.request;
         const resource = origin.get(request.url);
+        const isDown = typeof spec.isDown === 'function' && spec.isDown(Date.now());
         let body;
-        if (!resource) {
+        if (!resource || isDown) {
             body = null;
         } else if (request.range) {
             const [first, last] = String(request.range).split('-').map((t) => parseInt(t, 10));
@@ -656,6 +808,7 @@ export function createSession(spec) {
         });
         const record = {
             at: Date.now(),
+            streamId: request.representation.mediaInfo.streamInfo.id,
             mediaType: request.mediaType,
             kind: request.type === HTTPRequest.INIT_SEGMENT_TYPE ? 'init' : 'media',
             wireSize,
@@ -665,7 +818,8 @@ export function createSession(spec) {
             index: request.index,
             representation: request.representation.id,
             trail: !!request.trail,
-            cyclePosition: request.cyclePosition
+            cyclePosition: request.cyclePosition,
+            failed: !body
         };
         session.wire.push(record);
         const bitsPerSecond = typeof spec.bitsPerSecond === 'function' ? spec.bitsPerSecond(record.at) :
@@ -676,7 +830,7 @@ export function createSession(spec) {
             eventBus.trigger(Events.FRAGMENT_LOADING_COMPLETED,
                 { request, response: body ? body.buffer : null, error: body ? undefined : { message: '404' },
                     sender: fragmentModelSender },
-                { streamId: STREAM_ID, mediaType: request.mediaType });
+                { streamId: record.streamId, mediaType: request.mediaType });
         }, (spec.latencyMs !== undefined ? spec.latencyMs : 20) + transferMs);
     }
     const fragmentModelSender = {};
@@ -685,7 +839,8 @@ export function createSession(spec) {
     // One media type: classes, and what StreamProcessor does between them
     // ------------------------------------------------------------------------
 
-    function addTrack(type, media, alternates, codecs, bandwidth) {
+    function addTrack(state, type, media, alternates, codecs, bandwidth) {
+        const streamInfo = state.streamInfo;
         const mediaInfo = {
             id: type, index: 0, type, streamInfo, codec: type + '/mp4;codecs="' + codecs + '"',
             mimeType: type + '/mp4', isText: false, isFragmented: true
@@ -694,8 +849,14 @@ export function createSession(spec) {
             return {
                 id, index, bandwidth: repBandwidth, mediaInfo, mimeType: type + '/mp4', codecs,
                 segmentInfoType: 'SegmentTemplate', segmentDuration, timescale: TIMESCALE, range: null, path: '',
-                initialization: url(id, 'init'), availabilityTimeComplete: true,
-                adaptation: { index: 0, period }
+                // As dash.js's RepresentationController sets it: the audio scheduler's buffer target is at least
+                // one segment (ScheduleController._getBufferTargetForAudio).
+                fragmentDuration: segmentDuration,
+                initialization: url(id, 'init', state.index), availabilityTimeComplete: true,
+                adaptation: { index: 0, period: state.period },
+                // Where the period's media goes in the SourceBuffer (BufferController.updateBufferTimestampOffset):
+                // each period's media starts at 0.
+                mseTimeOffset: isMultiPeriod ? state.start : undefined
             };
         }
         const rep = representation(type, 0, bandwidth);
@@ -704,7 +865,7 @@ export function createSession(spec) {
         const representations = [rep].concat(alternateReps);
         function publish(r, m) {
             origin.set(r.initialization, m.init);
-            m.segments.forEach((bytes, i) => origin.set(url(r.id, i), bytes));
+            m.segments.forEach((bytes, i) => origin.set(url(r.id, i, state.index), bytes));
         }
         publish(rep, media);
         alternateReps.forEach((a) => publish(a, a._media));
@@ -716,13 +877,15 @@ export function createSession(spec) {
                     return null;
                 }
                 return {
-                    index, media: url(r.id, index), mediaUrl: url(r.id, index),
-                    presentationStartTime: index * segmentDuration, duration: segmentDuration, representation: r,
+                    index, media: url(r.id, index, state.index), mediaUrl: url(r.id, index, state.index),
+                    presentationStartTime: state.start + index * segmentDuration, duration: segmentDuration,
+                    representation: r,
                     replacementNumber: index, replacementTime: 0, mediaRange: null, availabilityStartTime: 0,
                     availabilityEndTime: Infinity, wallStartTime: 0, mediaStartTime: index * segmentDuration
                 };
             },
-            getSegmentByTime: (r, time) => segmentsController.getSegmentByIndex(r, Math.floor(time / segmentDuration))
+            getSegmentByTime: (r, time) => segmentsController.getSegmentByIndex(r,
+                Math.floor((time - state.start) / segmentDuration))
         };
         const dashHandler = DodgeDashHandlerOverride.call({
             context,
@@ -731,7 +894,7 @@ export function createSession(spec) {
                 reset: () => {},
                 getStreamInfo: () => streamInfo,
                 getType: () => type,
-                getStreamId: () => STREAM_ID
+                getStreamId: () => state.id
             },
             factory: {}
         }, {
@@ -770,13 +933,15 @@ export function createSession(spec) {
             playbackController,
             dashMetrics,
             errHandler: new ErrorHandlerMock(),
-            streamController: { getActiveStreamInfo: () => streamInfo },
             mediaController: new MediaControllerMock(),
             adapter: new AdapterMock(),
             textController: new TextControllerMock(),
             abrController,
             representationController,
             mediaPlayerModel,
+            // What getClearRanges asks for the request at the playhead, to keep its segment whole: none here, so the
+            // background pruning keeps bufferToKeep behind the playhead.
+            fragmentModel: { getRequests: () => [] },
             settings
         });
         const scheduleController = ScheduleController(context).create({
@@ -803,9 +968,10 @@ export function createSession(spec) {
 
         let bufferingTime = 0;
         // EventBus filters by the scope's stream and type, as it does for StreamProcessor.
-        const scope = { getStreamId: () => STREAM_ID, getType: () => type };
+        const scope = { getStreamId: () => state.id, getType: () => type };
         const glue = {
-            // StreamProcessor._onInitFragmentNeeded
+            // StreamProcessor._onInitFragmentNeeded, with the override's _appendInitSegmentFromCache and
+            // _beforeSegmentRequest
             initNeeded(e) {
                 if (!e.sender) {
                     return;
@@ -825,8 +991,16 @@ export function createSession(spec) {
                     scheduleController.startScheduleTimer(0);
                 }
             },
-            // StreamProcessor._onMediaFragmentNeeded and _noMediaRequestGenerated
+            // StreamProcessor._onMediaFragmentNeeded and _noMediaRequestGenerated, with the override's
+            // _beforeSegmentRequest and _shouldWaitForPruning: no request while the buffer is being pruned
+            // (StreamProcessor._noValidRequest).
             mediaNeeded() {
+                const shouldWaitForPruning = streamProcessorOverride._shouldWaitForPruning ||
+                    (() => bufferController.getIsPruningInProgress());
+                if (shouldWaitForPruning()) {
+                    scheduleController.startScheduleTimer(mediaPlayerModel.getScheduleTimeout());
+                    return;
+                }
                 dashHandler.updateDefendedStreamInfo(rep);
                 const request = dashHandler.getNextSegmentRequest(mediaInfo, rep);
                 if (request) {
@@ -843,7 +1017,8 @@ export function createSession(spec) {
                 }
                 scheduleController.startScheduleTimer(mediaPlayerModel.getScheduleTimeout());
             },
-            // StreamProcessor._onBytesAppended: a defended stream's timer is re-armed at each response, not here.
+            // StreamProcessor._onBytesAppended: a defended stream's timer is re-armed at each response, not here
+            // (the override's _isScheduledByResponses).
             bytesAppended(e) {
                 if (e.segmentType === HTTPRequest.INIT_SEGMENT_TYPE) {
                     scheduleController.setLastInitializedRepresentationId(e.representationId);
@@ -854,6 +1029,7 @@ export function createSession(spec) {
                 _maybeStartPlayback();
             },
             levelUpdated(e) {
+                lastLevels[type] = e.bufferLevel;
                 session.levels.push({ at: Date.now(), type, level: e.bufferLevel });
                 _maybeRequestPlay();
             },
@@ -870,9 +1046,16 @@ export function createSession(spec) {
         const track = {
             type, mediaInfo, rep, dashHandler, bufferController, scheduleController, fragmentController,
             sourceBuffer: null,
-            stop() {
+            isStopped: false,
+            // With `keepBuffers`, Stream.deactivate(true) at the end of a period: the next period takes the
+            // SourceBuffer on.
+            stop(keepBuffers = false) {
+                if (track.isStopped) {
+                    return;
+                }
+                track.isStopped = true;
                 scheduleController.reset();
-                bufferController.reset();
+                bufferController.reset(false, keepBuffers);
                 fragmentController.reset();
                 eventBus.off(Events.INIT_FRAGMENT_NEEDED, glue.initNeeded, scope);
                 eventBus.off(Events.MEDIA_FRAGMENT_NEEDED, glue.mediaNeeded, scope);
@@ -881,21 +1064,37 @@ export function createSession(spec) {
                 eventBus.off(Events.BUFFER_LEVEL_STATE_CHANGED, glue.stateChanged, scope);
             }
         };
-        streamProcessors.push({
+        // StreamProcessor.isBufferingCompleted, which Stream asks before it ends the media source, merged with the
+        // override's as FactoryMaker merges them: the override's where it has one.
+        const streamProcessor = {
+            isBufferingCompleted: () => bufferController.getIsBufferingCompleted(),
+            getBufferController: () => bufferController,
+            getDashHandler: () => dashHandler,
+            getType: () => type
+        };
+        const streamProcessorOverride = DodgeStreamProcessorOverride.call({ context, parent: streamProcessor });
+        const isBufferingCompleted = streamProcessorOverride.isBufferingCompleted || streamProcessor.isBufferingCompleted;
+        state.streamProcessors.push({
             getType: () => type,
             getScheduleController: () => scheduleController,
             getBufferController: () => bufferController,
-            getDashHandler: () => dashHandler
+            getDashHandler: () => dashHandler,
+            isBufferingCompleted
         });
-        session.tracks[type] = track;
+        state.tracks[type] = track;
+        state.trackList.push(track);
         return track;
     }
 
-    addTrack('video', spec.media, spec.alternates, 'avc1.64001f', 4000000);
-    if (spec.audio) {
-        addTrack('audio', spec.audio, null, 'mp4a.40.2', 128000);
-    }
-    const tracks = Object.values(session.tracks);
+    periods.forEach((state) => {
+        addTrack(state, 'video', state.spec.media, state.spec.alternates, 'avc1.64001f', 4000000);
+        if (state.spec.audio) {
+            addTrack(state, 'audio', state.spec.audio, null, 'mp4a.40.2', 128000);
+        }
+    });
+    session.tracks = periods[0].tracks;
+    // The first period's: a later period's take its SourceBuffers on.
+    const tracks = periods[0].trackList;
 
     // ------------------------------------------------------------------------
     // Playback
@@ -923,14 +1122,138 @@ export function createSession(spec) {
         return ranges || [];
     };
 
+    // Stream._onBufferingCompleted, at each BUFFERING_COMPLETED of a media type: once every media type reports its
+    // buffering completed, Stream fires STREAM_BUFFERING_COMPLETED, which DodgeHandler hears first, and
+    // StreamController ends the media source where it is open. The element then ends where the playhead
+    // gets to the end of what is buffered.
+    // A period before the last instead has the next period load, into the same SourceBuffers, as
+    // StreamController._checkIfPrebufferingCanStart has it.
+    let endedTimer = null;
+    function _onBufferingCompleted(state) {
+        if (!state.streamProcessors.every((sp) => sp.isBufferingCompleted())) {
+            return;
+        }
+        if (!state.isLast) {
+            if (!state.isFinished) {
+                state.isFinished = true;
+                _startPeriod(periods[state.index + 1], state);
+            }
+            return;
+        }
+        eventBus.trigger(Events.STREAM_BUFFERING_COMPLETED, { streamInfo: state.streamInfo },
+            { streamInfo: state.streamInfo });
+        // MediaSourceController.signalEndOfStream: an open media source whose SourceBuffers are idle and hold media.
+        if (mediaSource.readyState !== 'open' ||
+                !mediaSource.sourceBuffers.every((b) => !b.updating && b._ranges.length > 0)) {
+            return;
+        }
+        session.endOfStreamAt = Date.now();
+        mediaSource.endOfStream();
+        _awaitEnded();
+    }
+    function _awaitEnded() {
+        if (session.endedAt !== null) {
+            return;
+        }
+        const ranges = session.playableRanges();
+        const endInSeconds = ranges.length ? ranges[ranges.length - 1][1] : 0;
+        const leftInSeconds = playhead.isStarted ? endInSeconds - playhead.getTime() : NaN;
+        if (leftInSeconds <= 1e-6) {
+            session.endedAt = Date.now();
+            endedTimer = null;
+            return;
+        }
+        // Looked at again once the playhead could be there; a hole on the way makes it wait longer.
+        endedTimer = setTimeout(_awaitEnded, isNaN(leftInSeconds) ? 250 : Math.max(1, Math.ceil(leftInSeconds * 1000)));
+    }
+    // WebKit's element (spec.endsAtDuration) ends where its playhead gets to the media source's duration, whatever
+    // the media source's state; looked at again once the playhead could be there, as `_awaitEnded` looks.
+    let durationTimer = null;
+    function _watchDuration() {
+        durationTimer = null;
+        if (session.endedAt !== null) {
+            return;
+        }
+        const leftInSeconds = mediaSource.duration - playhead.getTime();
+        if (leftInSeconds <= 1e-6) {
+            session.endedAt = Date.now();
+            return;
+        }
+        durationTimer = setTimeout(_watchDuration, Math.max(1, Math.min(250, Math.ceil(leftInSeconds * 1000))));
+    }
+    periods.forEach((state) => {
+        state.scope = { getStreamId: () => state.id };
+        state.onBufferingCompleted = () => _onBufferingCompleted(state);
+        eventBus.on(Events.BUFFERING_COMPLETED, state.onBufferingCompleted, state.scope);
+    });
+
+    // StreamController's check every 200 ms (_startPlaybackEndedTimerInterval, _isPlaybackEndReached), for a period
+    // before the last: it ends where the real playhead is at or past the period's end, unless DodgeHandler holds
+    // the end. The last period's end is the element's (`_awaitEnded`).
+    let periodCheckTimer = null;
+    function _checkPeriodEnd() {
+        periodCheckTimer = setTimeout(_checkPeriodEnd, 200);
+        if (handler.holdsPlaybackEnd() || activePeriod.isLast || !playhead.isStarted) {
+            return;
+        }
+        if (playhead.getTime() >= activePeriod.start + activePeriod.duration - 1e-9) {
+            eventBus.trigger(MediaPlayerEvents.PLAYBACK_ENDED, { isLast: false });
+        }
+    }
+
+    // StreamController._onPlaybackEnded and _switchStream, buffers kept: the next period becomes the active one,
+    // and the one before it stops, leaving what it buffered to play out.
+    const switchScope = {};
+    function _onPlaybackEnded(e) {
+        if (!e || e.isLast !== false || activePeriod.isLast || activePeriod.isEndSignaled) {
+            return;
+        }
+        const from = activePeriod;
+        const to = periods[from.index + 1];
+        from.isEndSignaled = true;
+        session.periodSwitches.push({ at: Date.now(), from: from.id, to: to.id, playhead: playhead.getTime() });
+        if (!to.isStarted) {
+            _startPeriod(to, from);
+        }
+        from.trackList.forEach((t) => t.stop(true));
+        activePeriod = to;
+        eventBus.trigger(MediaPlayerEvents.PERIOD_SWITCH_COMPLETED, { toStreamInfo: to.streamInfo });
+    }
+
+    // Stream.activate, or startPreloading for a period after the first, with the period before's SourceBuffers.
+    function _startPeriod(state, previous) {
+        const previousSinks = new Map();
+        if (previous) {
+            previous.trackList.forEach((t) => previousSinks.set(t.type, t.bufferController.getBuffer()));
+        }
+        state.isStarted = true;
+        return Promise.all(state.trackList.map((t) => {
+            t.bufferController.initialize(mediaSource);
+            t.scheduleController.initialize(state.trackList.length > 1);
+            return t.bufferController.createBufferSink(t.mediaInfo, previousSinks).then((sink) => {
+                t.sourceBuffer = sink.getBuffer();
+                t.dashHandler.updateDefendedStreamInfo(t.rep);
+            });
+        })).then(() => {
+            state.trackList.forEach((t) => t.scheduleController.startScheduleTimer(0));
+        });
+    }
+
     let timeUpdateTimer = null;
+    let wallclockTimer = null;
     let isPlayRequested = false;
     let isPlayStarted = false;
     // StreamController._onBufferLevelUpdated: dash.js asks the element to play at a level report once every media
     // type's level has reached the start level (`streaming.buffer.initialBufferLevel`), at the first one when none
     // is set, and the element's `play` (PLAYBACK_STARTED) follows as a task.
+    let startedAt = NaN;
     function _maybeRequestPlay() {
         if (isPlayRequested) {
+            return;
+        }
+        const playAt = startedAt + (spec.playAfterMs || 0);
+        if (Date.now() < playAt) {
+            setTimeout(_maybeRequestPlay, playAt - Date.now());
             return;
         }
         const startLevel = settings.get().streaming.buffer.initialBufferLevel;
@@ -947,6 +1270,31 @@ export function createSession(spec) {
     }
 
     // The element plays (PLAYBACK_PLAYING) once it has been asked to and every media type has its first segment in.
+    // A ManagedMediaSource, as WebKit's (ManagedMediaSource::monitorSourceBuffers): after each append and whenever
+    // the element reports its time, it asks for no more data (endstreaming) once the next `highSeconds` from the
+    // playhead are buffered, and for more (startstreaming) once the next `lowSeconds` are not, from the ranges
+    // every media type has buffered. dash.js's ScheduleController hears both from MediaSourceController.
+    let isStreaming = true;
+    const streamingScope = {};
+    function _monitorStreaming() {
+        const thresholds = spec.managedMediaSource;
+        const time = playhead.isStarted ? playhead.getTime() : 0;
+        const isBuffered = (end) => session.playableRanges().some(([start, rangeEnd]) =>
+            start <= time + 1e-9 && rangeEnd >= end - 1e-9);
+        if (!isStreaming) {
+            if (!isBuffered(time + thresholds.lowSeconds)) {
+                isStreaming = true;
+                session.streamingSignals.push({ at: Date.now(), streaming: true });
+                eventBus.trigger(MediaPlayerEvents.MANAGED_MEDIA_SOURCE_START_STREAMING);
+            }
+        } else if (isBuffered(time + thresholds.highSeconds)) {
+            isStreaming = false;
+            session.streamingSignals.push({ at: Date.now(), streaming: false });
+            eventBus.trigger(MediaPlayerEvents.MANAGED_MEDIA_SOURCE_END_STREAMING);
+        }
+    }
+    session.streamingSignals = [];
+
     function _maybeStartPlayback() {
         if (!isPlayStarted || playhead.isStarted ||
                 !tracks.every((t) => t.sourceBuffer && t.sourceBuffer._ranges.length > 0)) {
@@ -957,9 +1305,23 @@ export function createSession(spec) {
         const every = spec.timeUpdateMs || 250;
         const tick = () => {
             eventBus.trigger(MediaPlayerEvents.PLAYBACK_TIME_UPDATED, { time: playhead.getTime() });
+            if (spec.managedMediaSource) {
+                _monitorStreaming();
+            }
             timeUpdateTimer = setTimeout(tick, every);
         };
         timeUpdateTimer = setTimeout(tick, spec.timeUpdatePhaseMs || every);
+        if (spec.endsAtDuration) {
+            _watchDuration();
+        }
+        // PlaybackController's wallclock, from which BufferController prunes the media behind the playhead every
+        // bufferPruningInterval (BufferController._onWallclockTimeUpdated).
+        const wallclockEvery = settings.get().streaming.wallclockTimeUpdateInterval;
+        const wallclockTick = () => {
+            eventBus.trigger(Events.WALLCLOCK_TIME_UPDATED, { isDynamic: false, time: new Date() });
+            wallclockTimer = setTimeout(wallclockTick, wallclockEvery);
+        };
+        wallclockTimer = setTimeout(wallclockTick, wallclockEvery);
     }
 
     /**
@@ -967,26 +1329,34 @@ export function createSession(spec) {
      * SourceBuffers exist.
      */
     session.start = function () {
+        startedAt = Date.now();
         handler.registerEvents();
+        if (spec.managedMediaSource) {
+            eventBus.on(Events.BYTES_APPENDED_END_FRAGMENT, _monitorStreaming, streamingScope);
+        }
         const loaded = handler.tryProcessExtendedManifest(JSON.stringify(spec.manifest), url('mpd', 'manifest'));
         if (!loaded) {
             throw new Error('the extended manifest was refused');
         }
-        return Promise.all(tracks.map((t) => {
-            t.bufferController.initialize(mediaSource);
-            t.scheduleController.initialize(tracks.length > 1);
-            return t.bufferController.createBufferSink(t.mediaInfo).then((sink) => {
-                t.sourceBuffer = sink.getBuffer();
-                t.dashHandler.updateDefendedStreamInfo(t.rep);
-            });
-        })).then(() => {
-            tracks.forEach((t) => t.scheduleController.startScheduleTimer(0));
-        });
+        if (isMultiPeriod) {
+            eventBus.on(MediaPlayerEvents.PLAYBACK_ENDED, _onPlaybackEnded, switchScope);
+            _checkPeriodEnd();
+        }
+        return _startPeriod(periods[0], null);
     };
 
     session.stop = function () {
         clearTimeout(timeUpdateTimer);
-        tracks.forEach((t) => t.stop());
+        clearTimeout(wallclockTimer);
+        clearTimeout(endedTimer);
+        clearTimeout(durationTimer);
+        clearTimeout(periodCheckTimer);
+        eventBus.off(MediaPlayerEvents.PLAYBACK_ENDED, _onPlaybackEnded, switchScope);
+        eventBus.off(Events.BYTES_APPENDED_END_FRAGMENT, _monitorStreaming, streamingScope);
+        periods.forEach((state) => {
+            eventBus.off(Events.BUFFERING_COMPLETED, state.onBufferingCompleted, state.scope);
+            state.trackList.forEach((t) => t.stop());
+        });
         handler.reset();
     };
 

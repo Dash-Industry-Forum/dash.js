@@ -621,6 +621,61 @@ describe('Loader overrides pad only the requests the DodgeHandler selects', func
     });
 });
 
+// STALL-3: a cycle's request takes as long as its bytes take at the rate the network gives. dash.js's
+// fragmentRequestTimeout runs over the whole transfer, meant for one segment at the representation ABR chose, and cut
+// off a large cycle at a low rate on every attempt, while the plan cannot go on without it. For a request built from a
+// cycle, the XHR loader override makes it the time nothing arrives: XMLHttpRequest measures its timeout from the start
+// of the request and takes a new one while the request runs, so each progress event moves it on. A connection that
+// dies silently still times out, and the request fails as a timeout does, to be requested again.
+describe('DodgeXHRLoaderOverride: a cycle\'s request times out when nothing arrives', function () {
+    let context, clock;
+
+    beforeEach(function () {
+        context = createDodgeContext();
+        Debug(context).getInstance();
+        Settings(context).getInstance().update({ dodge: { paddingLengthBase: 0 } });
+        clock = sinon.useFakeTimers({ now: 1700000000000, toFake: ['Date'] });
+    });
+
+    afterEach(function () {
+        clock.restore();
+        releaseDodgeContexts();
+    });
+
+    function load(isCycleRequest, onprogress) {
+        context._dodgeHandler = { shouldPadRequest: () => false, isCycleRequest: () => isCycleRequest };
+        const override = DodgeXHRLoaderOverride.call({ context, parent: { load: sinon.stub() }, factory: {} });
+        const req = { url: 'https://example.com/seg.m4s', headers: {}, timeout: 20000,
+            customData: { request: { type: 'MediaSegment', full: true }, onprogress } };
+        override.load(req, {});
+        return req;
+    }
+
+    it('a cycle\'s request keeps the timeout until its first bytes come', function () {
+        const req = load(true, sinon.stub());
+        expect(req.timeout).to.equal(20000);
+    });
+
+    it('each progress event moves the timeout on to that long after it', function () {
+        const onprogress = sinon.stub();
+        const req = load(true, onprogress);
+        const xhr = { timeout: 20000 };
+        clock.tick(15000);
+        req.customData.onprogress.call(xhr, { target: xhr, loaded: 1000 });
+        expect(xhr.timeout).to.equal(35000);
+        clock.tick(19000);
+        req.customData.onprogress.call(xhr, { target: xhr, loaded: 2000 });
+        expect(xhr.timeout).to.equal(54000);
+        expect(onprogress.calledTwice).to.be.true; // jshint ignore:line
+    });
+
+    it('a request not built from a cycle keeps dash.js\'s timeout over the whole transfer', function () {
+        const onprogress = sinon.stub();
+        const req = load(false, onprogress);
+        expect(req.customData.onprogress).to.equal(onprogress);
+    });
+});
+
 describe('DodgeXHRLoaderOverride', function () {
     let context, settings;
 

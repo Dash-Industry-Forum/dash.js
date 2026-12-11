@@ -1,5 +1,10 @@
-import { buildMedia, buildSetManifests, createSession, frames, TIMESCALE } from '../../helpers/DodgeSession.js';
+import {
+    buildMedia, buildPeriodSetManifests, buildSetManifests, createSession, frames, TIMESCALE
+} from '../../helpers/DodgeSession.js';
 import { releaseDodgeContexts } from '../../helpers/DodgeContexts.js';
+import DodgeBolaRuleOverride from '../../../../src/dodge/overrides/DodgeBolaRuleOverride.js';
+import EventBus from '../../../../src/core/EventBus.js';
+import Events from '../../../../src/core/events/Events.js';
 
 import sinon from 'sinon';
 import { expect } from 'chai';
@@ -64,7 +69,7 @@ describe('Dodge anonymity set', function () {
         });
     }
 
-    async function play(members, ms = PLAY_MS, shape = 'whole') {
+    async function play(members, ms = PLAY_MS, shape = 'whole', onCreated = () => {}) {
         const manifests = buildSetManifests(members, { shape });
         sessions = members.map((m, i) => createSession(Object.assign({
             name: m.name,
@@ -74,6 +79,7 @@ describe('Dodge anonymity set', function () {
             segmentDuration: SEGMENT,
             alternates: m.alternates
         }, m.session || {})));
+        onCreated(sessions);
         for (const s of sessions) {
             await s.start();
         }
@@ -119,6 +125,24 @@ describe('Dodge anonymity set', function () {
     function expectSameAbrInputs(a, b) {
         expect(abrInputs(a).length, 'ABR never consulted').to.be.above(4);
         expect(abrInputs(b), JSON.stringify([abrInputs(a), abrInputs(b)])).to.deep.equal(abrInputs(a));
+    }
+
+    // What BolaRule's handler for a loaded segment receives in a member, with the module's override in front of it
+    // as dash.js registers it (SW-10): the buffer directives DodgeHandler reports and dash.js's MEDIA_FRAGMENT_LOADED,
+    // which BolaRule hands to the same handler, wherever the override lets it through.
+    function hearBola(session) {
+        const heard = [];
+        const parent = {
+            _onMediaFragmentLoaded: (e) => heard.push({
+                type: e.chunk.representation.mediaInfo ? e.chunk.representation.mediaInfo.type : e.chunk.mediaType,
+                start: e.chunk.start, duration: e.chunk.duration, representation: e.chunk.representation.id
+            }),
+            reset: () => {}
+        };
+        const override = DodgeBolaRuleOverride.call({ context: session.context, parent });
+        EventBus(session.context).getInstance().on(Events.MEDIA_FRAGMENT_LOADED,
+            (e) => override._onMediaFragmentLoaded(e), {});
+        return heard;
     }
 
     function appendedSegments(session) {
@@ -249,6 +273,21 @@ describe('Dodge anonymity set', function () {
             expectSameAbrInputs(a, b);
         });
 
+        // PACE-15. A ManagedMediaSource's streaming signal reads the real buffered ranges: the member without holes is
+        // asked for no more data once the next 7 s are buffered, and for more only once fewer than 3 s are, where the
+        // holes of the other's break its ranges.
+        it('holes, under a ManagedMediaSource that asks for no more data once the next seconds are buffered', async function () {
+            const signal = { managedMediaSource: { lowSeconds: 3, highSeconds: 7 } };
+            const [a, b] = await play([
+                { name: 'a', media: title(A_SIZES), session: signal },
+                { name: 'b', media: title(B_SIZES, { reordered: [2, 5] }), session: signal }
+            ]);
+
+            expect(a.streamingSignals.length, 'never asked for no more data').to.be.above(0);
+            expectSameTraffic(a, b);
+            expectSameAbrInputs(a, b);
+        });
+
         it('an element that reports its time at other moments', async function () {
             const [a, b] = await play([
                 { name: 'a', media: title(A_SIZES), session: { timeUpdatePhaseMs: 250 } },
@@ -288,6 +327,18 @@ describe('Dodge anonymity set', function () {
 
             expectSameAbrInputs(a, b);
         });
+
+        // dash.js's release of the cycle group from the other representation would set BOLA's representation to it.
+        it('let BOLA hear the same buffer directives, each with the representation the stream plays', async function () {
+            let heard;
+            await play(members(), PLAY_MS, 'whole', (created) => {
+                heard = created.map(hearBola);
+            });
+
+            expect(heard[0].length, 'BOLA heard nothing').to.be.above(8);
+            expect(heard[0].every((h) => h.representation === 'video')).to.equal(true);
+            expect(heard[1]).to.deep.equal(heard[0]);
+        });
     });
 
     describe('two members, one taking its padding cycles from another representation', function () {
@@ -305,6 +356,50 @@ describe('Dodge anonymity set', function () {
             expect(a.wire.filter((r) => r.padding && r.representation === 'video_low').length).to.be.above(5);
             expectSameTraffic(a, b);
             expectSameAbrInputs(a, b);
+        });
+    });
+
+    // dash.js prunes the media behind the playhead every bufferPruningInterval, at moments of each member's own:
+    // its playhead, and what it keeps behind it (bufferToKeep, a setting of the page). A pruning must move nothing a
+    // defended stream sends (PACE-14).
+    describe('two members, one keeping less of its media behind the playhead', function () {
+
+        it('send the same traffic while the one prunes and the other does not', async function () {
+            const [a, b] = await play([
+                { name: 'a', media: title(A_SIZES) },
+                // A pruning every second that takes 200 ms, as a removal can on a busy device: the ticks of the scheduler
+                // that come during one are many.
+                {
+                    name: 'b', media: title(B_SIZES), session: {
+                        removeLatencyMs: 200,
+                        settings: { streaming: { buffer: { bufferToKeep: 2, bufferPruningInterval: 1 } } }
+                    }
+                }
+            ]);
+
+            expect(b.sourceBuffer.operations.filter((o) => o.op === 'remove').length, 'b never pruned').to.be.above(0);
+            expect(a.sourceBuffer.operations.filter((o) => o.op === 'remove').length).to.equal(0);
+            expectSameTraffic(a, b);
+        });
+    });
+
+    // dash.js answers a SourceBuffer that has no room by lowering its buffer targets for good, at a moment set by the
+    // member's own bytes; a defended stream appends the segment again once the media behind the playhead is cleared,
+    // its targets and its plan's timing kept (REL-11). Clearing the media behind the playhead leaves float error of
+    // a few ulp in the level of the member that cleared it, which only a tie of the level and the target, as a fake
+    // clock's round numbers make, could turn into another request time; the target here is one the levels never meet.
+    describe('two members, one whose SourceBuffer runs out of room', function () {
+
+        it('send the same traffic, and the one short of room appends every segment', async function () {
+            const [a, b] = await play([
+                { name: 'a', media: title(A_SIZES), session: { bufferTarget: 7.93 } },
+                { name: 'b', media: title(B_SIZES), session: { bufferTarget: 7.93, quotaSeconds: 10 } }
+            ]);
+
+            expect(b.sourceBuffer.operations.filter((o) => o.op === 'quota').length, 'the SourceBuffer never filled')
+                .to.be.above(0);
+            expectSameTraffic(a, b);
+            expect(appendedSegments(b).length).to.equal(12);
         });
     });
 
@@ -352,6 +447,52 @@ describe('Dodge anonymity set', function () {
             expectSameAbrInputs(a, b);
         });
 
+        // The seek across the hole stands the real playhead still (PLAY-1), which the playhead clock does not, so
+        // at the end of the plan, b's real playhead is still short of the end of its media: left to end there, b would
+        // end after a. An internal seek puts b's element at the end of its media where the clock gets to the end of
+        // the plan (END-12).
+        it('both end playback where the plan ends, one\'s playhead behind the clock by a seek across a hole in its audio', async function () {
+            const [a, b] = await play([
+                { name: 'a', media: title(A_SIZES), audio: title(A_AUDIO) },
+                { name: 'b', media: title(B_SIZES), audio: title(B_AUDIO, { seconds: { 4: 1.92 }, starts: { 5: 10 } }) }
+            ], 40000);
+
+            expect(b.playhead.seeks.length).to.equal(1);
+            expect(a.endedAt, 'a never ended').to.not.equal(null);
+            expect(b.endedAt - T0).to.equal(a.endedAt - T0);
+            // a's real playhead is at the end of its media already but for the rounding of its steps: put a
+            // millisecond past it too.
+            expect(a.internalSeeks.every((k) => k.to - k.from < 0.002), JSON.stringify(a.internalSeeks))
+                .to.be.true; // jshint ignore:line
+            expect(b.internalSeeks.length).to.equal(1);
+            expect(b.internalSeeks[0].from).to.be.closeTo(24 - 0.14, 0.01);
+            expect(b.internalSeeks[0].internal).to.be.true; // jshint ignore:line
+            // Put at the end before the media source ends, which ends it in the same task.
+            expect(b.internalSeeks[0].readyState).to.equal('open');
+            expect(b.endOfStreamAt - T0).to.equal(b.endedAt - T0);
+            expectSameTraffic(a, b);
+        });
+
+        // A page that starts playback late finds the whole plan buffered. The media source's end waits for the end of
+        // the plan all the same, so that b's element is put at the end of its media while it is open (END-12).
+        it('both end playback where the plan ends with the whole plan buffered before playback starts', async function () {
+            const late = { bufferTarget: 30, playAfterMs: 10000 };
+            const [a, b] = await play([
+                { name: 'a', media: title(A_SIZES), audio: title(A_AUDIO), session: late },
+                { name: 'b', media: title(B_SIZES), audio: title(B_AUDIO, { seconds: { 4: 1.92 }, starts: { 5: 10 } }),
+                    session: late }
+            ], 50000);
+
+            expect(a.wire[a.wire.length - 1].at - T0, 'the plan not buffered before playback').to.be.below(10000);
+            expect(a.endedAt, 'a never ended').to.not.equal(null);
+            expect(b.endOfStreamAt - T0).to.equal(a.endOfStreamAt - T0);
+            expect(b.internalSeeks.length).to.equal(1);
+            expect(b.internalSeeks[0].readyState).to.equal('open');
+            expect(a.endedAt - T0).to.equal(a.endOfStreamAt - T0);
+            expect(b.endedAt - T0).to.equal(a.endedAt - T0);
+            expectSameTraffic(a, b);
+        });
+
         it('audio segments that run longer or shorter than the MPD says', async function () {
             const [a, b] = await play([
                 { name: 'a', media: title(A_SIZES), audio: title(A_AUDIO) },
@@ -380,7 +521,15 @@ describe('Dodge anonymity set', function () {
             expectSameTraffic(a, b);
         });
         
-        it.skip('the shorter trails in both media types through a wait of the longer\'s for video', async function () {
+        // The network slows while the shorter member stands at the end of its content, below the video's rate and
+        // above the audio's. The longer member's playhead runs out of video and waits, its levels standing where they
+        // were. The shorter member's trailing credit stands for the media the longer member has (END-8): its playhead
+        // clock plays through that credit as the longer member's plays through its media, and waits where the
+        // longer member's does, so the shorter member's audio padding goes out as the longer member's audio does.
+        // Seen in Chrome on corpus titles with a 60 s drop to 600 kbit/s in the trailing padding, when the credit was
+        // drained by the time the playhead stood still: the two shortest members of a set of ten sent 81 to 90 audio
+        // requests in that minute while the others sent none.
+        it('the shorter trails in both media types through a wait of the longer\'s for video', async function () {
             // The longer member plays 60 s, the shorter 16; the network slows from 20 s to 40 s, well into the
             // shorter's trailing padding.
             const longer = A_SIZES.concat(A_SIZES, A_SIZES.slice(0, 6));
@@ -402,6 +551,108 @@ describe('Dodge anonymity set', function () {
             expect(waitedMs, 'the longer member never waited for media').to.be.above(1000);
             expect(b.wire.filter((r) => r.trail && r.mediaType === 'audio' && r.at >= slowFrom).length).to.be.above(0);
             expectSameTraffic(a, b);
+        });
+
+        // The same wait, from just after the shorter member's last content request: its audio padding comes in
+        // before its first video padding, so its two media types reach the clock with credit and without.
+        it('the shorter trails in both media types through a wait that begins before its first video padding is in', async function () {
+            const longer = A_SIZES.concat(A_SIZES, A_SIZES.slice(0, 6));
+            const longerAudio = longer.map((z, i) => (i % 3 ? 1200 : 1600));
+            const slowFrom = T0 + 9000;
+            const slowTo = T0 + 40000;
+            const slow = { bitsPerSecond: (at) => (at >= slowFrom && at < slowTo ? 10000 : 100e6) };
+            const [a, b] = await play([
+                { name: 'a', media: title(longer), audio: title(longerAudio), session: slow },
+                { name: 'b', media: title(B_SIZES.slice(0, 8)), audio: title(B_AUDIO.slice(0, 8)), session: slow }
+            ], 150000);
+
+            expect(b.wire.filter((r) => r.trail && r.mediaType === 'audio' && r.at >= slowFrom).length).to.be.above(0);
+            expectSameTraffic(a, b);
+        });
+
+        // A wait for video inside both members' content, while the shorter member's audio already trails: its audio
+        // content is all in and its last video segment is still on the slow network. Both playheads wait for video
+        // there, the longer member's audio level standing above the audio scheduler's target (one audio segment,
+        // fragmentDuration, as the video level is near zero). The shorter member's audio level is the same only if
+        // its audio keeps the duration variance its segments banked (PACE-6): these segments are a little shorter
+        // than the MPD says, as Chrome measures the corpus's appends, and the level stands within that variance of
+        // the target.
+        function waitInContent(slowFromMs) {
+            const shortSeconds = (n) => {
+                const seconds = {};
+                for (let i = 0; i < n; i++) {
+                    seconds[i] = 1.98;
+                }
+                return { seconds };
+            };
+            const longer = A_SIZES.concat(A_SIZES, A_SIZES.slice(0, 6));
+            const longerAudio = longer.map((z, i) => (i % 3 ? 1200 : 1600));
+            const slow = { bitsPerSecond: (at) => (at >= T0 + slowFromMs && at < T0 + 60000 ? 10000 : 100e6) };
+            return play([
+                { name: 'a', media: title(longer, shortSeconds(30)), audio: title(longerAudio, shortSeconds(30)),
+                    session: slow },
+                { name: 'b', media: title(B_SIZES.slice(0, 8), shortSeconds(8)),
+                    audio: title(B_AUDIO.slice(0, 8), shortSeconds(8)), session: slow }
+            ], 150000);
+        }
+
+        [4000, 8000].forEach((slowFromMs) => {
+            it(`the shorter's audio trails through a wait of both for video inside their content, from ${slowFromMs / 1000} s`, async function () {
+                const [a, b] = await waitInContent(slowFromMs);
+
+                // The shorter member's audio trails from its last content request (END-1).
+                const lastAudioContent = b.wire.filter((r) => !r.trail && r.mediaType === 'audio').pop();
+                const lastVideoContent = b.wire.filter((r) => !r.trail && r.mediaType === 'video').pop();
+                expect(lastAudioContent.at, 'the shorter member\'s audio did not trail before its video content was in')
+                    .to.be.below(lastVideoContent.done);
+                expect(a.playhead.starvedMs, 'the longer member never waited for media').to.be.above(1000);
+                expectSameTraffic(a, b);
+            });
+        });
+
+        // The same wait for video, for a shorter member whose audio content ends apart from its video: one media type
+        // trails while the other's content is still to play, and the clock waits at whichever end comes first, as a
+        // longer member's waits with both media types in content.
+        function playEndsApart(audioSegments, audioSeconds) {
+            const longer = A_SIZES.concat(A_SIZES, A_SIZES.slice(0, 6));
+            const longerAudio = longer.map((z, i) => (i % 3 ? 1200 : 1600));
+            const shorterAudio = B_SIZES.concat(B_SIZES).map((z, i) => (i % 3 ? 1600 : 1200)).slice(0, audioSegments);
+            const slow = { bitsPerSecond: (at) => (at >= T0 + 9000 && at < T0 + 40000 ? 10000 : 100e6) };
+            return play([
+                { name: 'a', media: title(longer), audio: title(longerAudio), session: slow },
+                { name: 'b', media: title(B_SIZES.slice(0, 8)), audio: title(shorterAudio, { seconds: audioSeconds }),
+                    session: slow }
+            ], 150000);
+        }
+
+        it('the shorter trails through a wait for video, its audio content ending half a second before its video', async function () {
+            const [a, b] = await playEndsApart(8, { 7: 1.5 });
+            expectSameTraffic(a, b);
+        });
+
+        it('the shorter trails through a wait for video, its audio content a segment longer than its video', async function () {
+            const [a, b] = await playEndsApart(9, {});
+            expectSameTraffic(a, b);
+        });
+    });
+
+    // STALL-3: a request that fails after dash.js's retries is requested again after the retry interval, built
+    // from the plan at the same place, until one is answered; the plan then goes on from where it stood. Members
+    // under the same outage send the same requests through it.
+    describe('two members through an outage', function () {
+
+        it('send the same requests through it, and every cycle is answered once it is over', async function () {
+            const isDown = (at) => at >= T0 + 6000 && at < T0 + 10000;
+            const members = [
+                { name: 'a', media: title(A_SIZES), session: { isDown } },
+                { name: 'b', media: title(B_SIZES), session: { isDown } }
+            ];
+            const [a, b] = await play(members, 60000);
+
+            expect(a.wire.filter((r) => r.failed).length, 'no request failed').to.be.above(2);
+            expectSameTraffic(a, b);
+            const plan = buildSetManifests(members)[0].streams[0];
+            expect(a.wire.filter((r) => !r.failed).length).to.equal(plan.init.length + plan.data.length);
         });
     });
 
@@ -452,6 +703,106 @@ describe('Dodge anonymity set', function () {
             const [a, b] = await play(members());
 
             expectSameAbrInputs(a, b);
+        });
+
+        // The shorter member's trailing padding releases no segment, so heard from its releases, BOLA would stop
+        // hearing it where it goes on hearing the longer member (SW-10).
+        it('BOLA hears the same buffer directives, at the same positions, while the shorter trails', async function () {
+            let heard;
+            await play(members(), PLAY_MS, 'whole', (created) => {
+                heard = created.map(hearBola);
+            });
+
+            expect(heard[0].length, 'BOLA heard nothing').to.be.above(8);
+            expect(heard[0][heard[0].length - 1].start, 'the longer member never got past the shorter\'s end')
+                .to.be.at.least(8 * SEGMENT);
+            expect(heard[1]).to.deep.equal(heard[0]);
+        });
+
+        // A page acts on the element's `ended`, to play the next video, say. The shorter member's last trailing padding
+        // is in a buffer target before the longer member's playhead gets to the end of its media, and the longer
+        // member's last segment runs short of the MPD's segment duration: ended where each member's own media and plan
+        // were done, a page acting on it acted at a time that showed where the member's content ends. Both end where the
+        // playhead clock gets to the end of the plan (END-12).
+        it('both end playback where the plan ends', async function () {
+            const [a, b] = await play([
+                { name: 'a', media: title(A_SIZES, { seconds: { 11: 1.2 } }) },
+                { name: 'b', media: title(B_SIZES.slice(0, 8)) }
+            ], 40000);
+
+            expect(a.endedAt, 'a never ended').to.not.equal(null);
+            expect(b.endedAt, 'b never ended').to.not.equal(null);
+            expect(b.endedAt - T0).to.equal(a.endedAt - T0);
+            expectSameTraffic(a, b);
+        });
+
+        it('both end playback where the plan ends, with audio as well', async function () {
+            const [a, b] = await play([
+                { name: 'a', media: title(A_SIZES, { seconds: { 11: 1.2 } }),
+                    audio: title(A_SIZES.map((z, i) => (i % 3 ? 1200 : 1600)), { seconds: { 11: 1.2 } }) },
+                { name: 'b', media: title(B_SIZES.slice(0, 8)),
+                    audio: title(B_SIZES.slice(0, 8).map((z, i) => (i % 3 ? 1600 : 1200))) }
+            ], 40000);
+
+            expect(a.endedAt, 'a never ended').to.not.equal(null);
+            expect(b.endedAt, 'b never ended').to.not.equal(null);
+            expect(b.endedAt - T0).to.equal(a.endedAt - T0);
+            expectSameTraffic(a, b);
+        });
+
+        // The longer member's real playhead runs behind the playhead clock by what its seeks across holes cost it
+        // (PLAY-1), so it gets to the end of its media after the clock gets to the end of the plan: left to end there,
+        // it would end after the shorter. An internal seek puts its element at the end of its media where the clock
+        // gets there, the rest of it unshown (END-12).
+        it('both end playback where the plan ends, the longer\'s playhead behind the clock by its seeks across holes', async function () {
+            const [a, b] = await play([
+                { name: 'a', media: title(A_SIZES, { reordered: [2, 5] }) },
+                { name: 'b', media: title(B_SIZES.slice(0, 8)) }
+            ], 40000);
+
+            expect(a.playhead.seeks.length).to.equal(2);
+            expect(a.endedAt, 'a never ended').to.not.equal(null);
+            expect(b.endedAt - T0).to.equal(a.endedAt - T0);
+            expect(a.internalSeeks.length).to.equal(1);
+            expect(a.internalSeeks[0].from).to.be.closeTo(24 - 2 * 0.14, 0.01);
+            // b's real playhead is at the end of its media already but for the rounding of its steps: put a
+            // millisecond past it too.
+            expect(b.internalSeeks.every((k) => k.to - k.from < 0.002), JSON.stringify(b.internalSeeks))
+                .to.be.true; // jshint ignore:line
+            expectSameTraffic(a, b);
+        });
+
+        // WebKit's element ends where its playhead gets to the media source's duration, the media source open or not.
+        // dash.js sets the duration the MPD gives, each member's own length, where the shorter member's media ends:
+        // its element ended there, a third of the plan early, with its trailing padding still to go out (END-14).
+        it('both end playback where the plan ends, in an element that ends where its playhead gets to the duration', async function () {
+            const webKit = { endsAtDuration: true };
+            const [a, b] = await play([
+                { name: 'a', media: title(A_SIZES), session: webKit },
+                { name: 'b', media: title(B_SIZES.slice(0, 8)), session: webKit }
+            ], 40000);
+
+            expect(a.endedAt, 'a never ended').to.not.equal(null);
+            expect(b.endedAt, 'b never ended').to.not.equal(null);
+            expect(b.endedAt - T0).to.equal(a.endedAt - T0);
+            expect(b.endedAt).to.equal(b.endOfStreamAt);
+            expectSameTraffic(a, b);
+        });
+
+        it('both end playback where the plan ends, in an element that ends where its playhead gets to the duration, with audio as well', async function () {
+            const webKit = { endsAtDuration: true };
+            const [a, b] = await play([
+                { name: 'a', media: title(A_SIZES), audio: title(A_SIZES.map((z, i) => (i % 3 ? 1200 : 1600))),
+                    session: webKit },
+                { name: 'b', media: title(B_SIZES.slice(0, 8)),
+                    audio: title(B_SIZES.slice(0, 8).map((z, i) => (i % 3 ? 1600 : 1200))), session: webKit }
+            ], 40000);
+
+            expect(a.endedAt, 'a never ended').to.not.equal(null);
+            expect(b.endedAt, 'b never ended').to.not.equal(null);
+            expect(b.endedAt - T0).to.equal(a.endedAt - T0);
+            expect(b.endedAt).to.equal(b.endOfStreamAt);
+            expectSameTraffic(a, b);
         });
     });
 
@@ -570,6 +921,157 @@ describe('Dodge anonymity set', function () {
             ]);
 
             expectSameTraffic(a, b);
+        });
+    });
+
+    // SET-7. dash.js goes on to the next period where its check every 200 ms finds the real playhead past the
+    // period's end, which a member's seeks across holes put behind the playhead clock; the period ends where the
+    // clock gets to its end instead (END-13), and the next period, loaded into the same SourceBuffers once the first
+    // finished buffering, sends the same traffic in every member.
+    describe('two members of a source of two periods', function () {
+
+        // Periods of eight segments, 16 s: a test plays both through in about 40 s of the fake clock, which keeps
+        // each well within the 30 s a browser may go without reporting to karma.
+        const A_VIDEO = A_SIZES.slice(0, 8);
+        const B_VIDEO = B_SIZES.slice(0, 8);
+        const A_AUDIO = A_VIDEO.map((z, i) => (i % 3 ? 1200 : 1600));
+        const B_AUDIO = B_VIDEO.map((z, i) => (i % 3 ? 1600 : 1200));
+
+        async function playPeriods(members, ms) {
+            const manifests = buildPeriodSetManifests(members);
+            sessions = members.map((m, i) => createSession(Object.assign({
+                name: m.name,
+                periods: m.periods,
+                manifest: manifests[i],
+                segmentDuration: SEGMENT
+            }, m.session || {})));
+            for (const s of sessions) {
+                await s.start();
+            }
+            await clock.tickAsync(ms);
+            return sessions;
+        }
+
+        it('send the same traffic through both periods', async function () {
+            const [a, b] = await playPeriods([
+                { name: 'a', periods: [{ media: title(A_VIDEO), audio: title(A_AUDIO) },
+                    { media: title(B_VIDEO), audio: title(B_AUDIO) }] },
+                { name: 'b', periods: [{ media: title(B_VIDEO), audio: title(B_AUDIO) },
+                    { media: title(A_VIDEO), audio: title(A_AUDIO) }] }
+            ], 45000);
+
+            expect(a.wire.filter((r) => r.streamId === 'stream_1').length).to.be.above(8);
+            expect(a.periodSwitches.map((p) => p.to)).to.deep.equal(['stream_1']);
+            expectSameTraffic(a, b);
+            expect(b.periodSwitches[0].at - T0).to.equal(a.periodSwitches[0].at - T0);
+            expect(a.endedAt, 'a never ended').to.not.equal(null);
+            expect(b.endedAt - T0).to.equal(a.endedAt - T0);
+        });
+
+        it('go on to the second period at the same moment, one\'s playhead behind the clock by a seek across a hole in its audio', async function () {
+            const [a, b] = await playPeriods([
+                { name: 'a', periods: [{ media: title(A_VIDEO), audio: title(A_AUDIO) },
+                    { media: title(B_VIDEO), audio: title(B_AUDIO) }] },
+                { name: 'b', periods: [{ media: title(B_VIDEO),
+                    audio: title(B_AUDIO, { seconds: { 4: 1.92 }, starts: { 5: 10 } }) },
+                { media: title(A_VIDEO), audio: title(A_AUDIO) }] }
+            ], 45000);
+
+            expect(b.playhead.seeks.length).to.equal(1);
+            expect(a.periodSwitches.length).to.equal(1);
+            expect(b.periodSwitches.length).to.equal(1);
+            expect(b.periodSwitches[0].at - T0).to.equal(a.periodSwitches[0].at - T0);
+            // At the period's end by the clock, a's real playhead is there too, and b's still short of it by what its
+            // seek cost.
+            expect(a.periodSwitches[0].playhead).to.be.closeTo(16, 0.01);
+            expect(b.periodSwitches[0].playhead).to.be.closeTo(16 - 0.14, 0.01);
+            expectSameTraffic(a, b);
+            expect(b.endedAt - T0).to.equal(a.endedAt - T0);
+        });
+
+        // The first period has finished buffering where its last segment's append ends, and the second loads from
+        // then: a member whose last segment is larger takes longer to append it. The second period's first requests
+        // go out the wait after the first period's last response, as any request after a response does.
+        // A second period short enough to be buffered whole while the first plays. The media source's end waits for the
+        // end of the plan all the same, so that b's element is put at the end of its media while it is open (END-12).
+        it('end playback where the plan ends with a second period buffered whole while the first plays', async function () {
+            const [a, b] = await playPeriods([
+                { name: 'a', periods: [{ media: title(A_VIDEO), audio: title(A_AUDIO) },
+                    { media: title(B_VIDEO.slice(0, 2)), audio: title(B_AUDIO.slice(0, 2)) }] },
+                { name: 'b', periods: [{ media: title(B_VIDEO), audio: title(B_AUDIO) },
+                    { media: title(A_VIDEO.slice(0, 2)),
+                        audio: title(A_AUDIO.slice(0, 2), { seconds: { 0: 1.92 }, starts: { 1: 2 } }) }] }
+            ], 30000);
+
+            const lastRequestAt = Math.max(...a.wire.filter((r) => r.streamId === 'stream_1').map((r) => r.at));
+            expect(lastRequestAt, 'the second period not buffered while the first plays')
+                .to.be.below(a.periodSwitches[0].at);
+            expect(a.endedAt, 'a never ended').to.not.equal(null);
+            expect(b.endedAt - T0).to.equal(a.endedAt - T0);
+            expect(a.endOfStreamAt - T0).to.equal(a.endedAt - T0);
+            expect(b.endOfStreamAt - T0).to.equal(b.endedAt - T0);
+            const atEnd = b.internalSeeks.filter((k) => k.at === b.endedAt);
+            expect(atEnd.length).to.equal(1);
+            expect(atEnd[0].readyState).to.equal('open');
+            expectSameTraffic(a, b);
+        });
+
+        it('load the second period at the same moment where the first period\'s last appends take different times', async function () {
+            const appendLatencyMs = (bytes) => bytes / 500;
+            const [a, b] = await playPeriods([
+                { name: 'a', periods: [{ media: title(A_VIDEO), audio: title(A_AUDIO) },
+                    { media: title(B_VIDEO), audio: title(B_AUDIO) }], session: { appendLatencyMs } },
+                { name: 'b', periods: [{ media: title(B_VIDEO), audio: title(B_AUDIO) },
+                    { media: title(A_VIDEO), audio: title(A_AUDIO) }], session: { appendLatencyMs } }
+            ], 45000);
+
+            expect(a.wire.filter((r) => r.streamId === 'stream_1').length).to.be.above(8);
+            expectSameTraffic(a, b);
+        });
+
+        // A wait of 5 ms and a millisecond per 1,000 bytes appended: b's last segment of the first period (9,000 bytes)
+        // takes longer to append than the wait, a's (3,000) does not, so b's second period comes into being after the
+        // moment its first tick is due. It ticks a margin past that moment in both (END-13).
+        it('load the second period at the same moment where one\'s last append of the first outlasts the wait', async function () {
+            const session = { appendLatencyMs: (bytes) => bytes / 1000, settings: { dodge: { scheduleWaitBase: 5 } } };
+            const [a, b] = await playPeriods([
+                { name: 'a', periods: [{ media: title(A_VIDEO), audio: title(A_AUDIO) },
+                    { media: title(B_VIDEO), audio: title(B_AUDIO) }], session },
+                { name: 'b', periods: [{ media: title(B_VIDEO), audio: title(B_AUDIO) },
+                    { media: title(A_VIDEO), audio: title(A_AUDIO) }], session }
+            ], 45000);
+
+            expect(A_VIDEO[7]).to.equal(SMALL);
+            expect(B_VIDEO[7]).to.equal(BIG);
+            expect(a.wire.filter((r) => r.streamId === 'stream_1').length).to.be.above(8);
+            expectSameTraffic(a, b);
+        });
+
+        // A member whose first period's media is shorter is declared at the set's length (the MPD the extended
+        // manifest carries says so), and sends trailing padding to the end of it; its element stands at the end of its
+        // media while the playhead clock plays through the padding, and is put at the second period's start where the
+        // period ends.
+        it('go on to the second period at the same moment where one\'s first period is shorter, declared at the set\'s length', async function () {
+            const [a, b] = await playPeriods([
+                { name: 'a', periods: [{ media: title(A_VIDEO), audio: title(A_AUDIO) },
+                    { media: title(B_VIDEO), audio: title(B_AUDIO) }] },
+                { name: 'b', periods: [
+                    { media: title(B_VIDEO.slice(0, 6)), audio: title(B_AUDIO.slice(0, 6)), duration: 16 },
+                    { media: title(A_VIDEO), audio: title(A_AUDIO) }] }
+            ], 45000);
+
+            expect(a.periodSwitches.length).to.equal(1);
+            expect(b.periodSwitches.length).to.equal(1);
+            expect(b.periodSwitches[0].at - T0).to.equal(a.periodSwitches[0].at - T0);
+            expect(b.periodSwitches[0].playhead).to.be.closeTo(12, 0.01);
+            const seeks = b.internalSeeks.map((k) => ({ at: k.at - T0, to: k.to, internal: k.internal }));
+            expect(seeks[0]).to.deep.equal({ at: b.periodSwitches[0].at - T0, to: 16, internal: true });
+            expectSameTraffic(a, b);
+            expect(a.endedAt, 'a never ended').to.not.equal(null);
+            expect(b.endedAt - T0).to.equal(a.endedAt - T0);
+            // The only other is the end of the plan's, a millisecond past the end of the media (END-12).
+            expect(seeks.slice(1).every((k) => k.at === b.endedAt - T0), JSON.stringify(seeks))
+                .to.be.true; // jshint ignore:line
         });
     });
 

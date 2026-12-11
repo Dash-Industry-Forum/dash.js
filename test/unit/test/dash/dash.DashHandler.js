@@ -144,6 +144,14 @@ describe('DashHandler', function () {
         it('getDefendedPlanDurationInSeconds() is present and NaN', () => {
             expect(dashHandler.getDefendedPlanDurationInSeconds()).to.be.NaN;
         });
+
+        it('isPastFinishedPlan() is present and false', () => {
+            expect(dashHandler.isPastFinishedPlan()).to.be.false;
+        });
+
+        it('getSwitchFloor() is present and -Infinity', () => {
+            expect(dashHandler.getSwitchFloor()).to.equal(-Infinity);
+        });
     });
 
     describe('getNextSegmentRequest', () => {
