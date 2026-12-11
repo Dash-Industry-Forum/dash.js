@@ -435,11 +435,22 @@ function StreamController() {
 
             let keepBuffers = false;
             let representationsFromPreviousPeriod = [];
-            let sourceBufferSinksFromPreviousPeriod = _getSourceBufferSinksFromPreviousPeriod(previousStream);
+            // Only reuse the previous period's SourceBuffers when the buffers can actually be kept
+            // (keepBuffers). _canSourceBuffersBeKept() already requires SourceBuffer.changeType()
+            // support, so on platforms without it (e.g. Chrome 68 / LG WebOS <= 5) keepBuffers is
+            // false and we fall back to a fresh-SourceBuffer ("cold") switch. keepBuffers is also
+            // false when the transition is incompatible (e.g. clear -> encrypted): in that case the
+            // previous SourceBufferSinks are reset/aborted by previousStream.deactivate(false), so
+            // they must NOT be handed to the next period - doing so would make the new stream
+            // reuse an already-cleared buffer and stall playback at the period boundary.
+            let sourceBufferSinksFromPreviousPeriod = new Map();
             activeStream = targetStream;
 
             if (previousStream) {
                 keepBuffers = _canSourceBuffersBeKept(targetStream, previousStream);
+                if (keepBuffers) {
+                    sourceBufferSinksFromPreviousPeriod = _getSourceBufferSinksFromPreviousPeriod(previousStream);
+                }
                 representationsFromPreviousPeriod = _getRepresentationsFromPreviousPeriod(previousStream);
                 previousStream.deactivate(keepBuffers);
             }
@@ -961,15 +972,12 @@ function StreamController() {
      * Whether the playhead has reached the active stream's end, with no stream switching and no seek under way.
      * Exposed in the instance object for the unit tests.
      *
-     * Dodge: not while a defended stream is in its trailing phase. A shorter member of an anonymity set reaches its
-     * own content end while its trailing padding still goes out, and a browser can let its playhead pass the period's
-     * end there (Firefox does). Ended then, the player stops with padding left, and the traffic shows the member's
-     * own length.
+     * Dodge: not while a defended stream is in its trailing phase, or its end waits for the end of the plan.
      * @return {boolean}
      */
     function _isPlaybackEndReached() {
         const dodgeHandler = context._dodgeHandler;
-        if (dodgeHandler && dodgeHandler.isDodgeTrailing && dodgeHandler.isDodgeTrailing()) {
+        if (dodgeHandler && dodgeHandler.holdsPlaybackEnd && dodgeHandler.holdsPlaybackEnd()) {
             return false;
         }
         return !isStreamSwitchingInProgress && playbackController.getTimeToStreamEnd() <= 0 &&

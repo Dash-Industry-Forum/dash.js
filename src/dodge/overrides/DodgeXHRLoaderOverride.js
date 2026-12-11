@@ -68,7 +68,43 @@ function DodgeXHRLoaderOverride() {
                 return false;
             }
         }
+        if (dodgeHandler && dodgeHandler.isCycleRequest && dodgeHandler.isCycleRequest(request)) {
+            _timeOutWhenIdle(commonMediaRequest);
+        }
         return _parentLoad.call(parent, commonMediaRequest, commonMediaResponse);
+    }
+
+    /**
+     * Turn the timeout of a cycle request from a limit on the whole transfer
+     * into a limit on how long the transfer may go without receiving data.
+     *
+     * dash.js applies fragmentRequestTimeout to the whole transfer. That suits
+     * a single segment of the representation ABR chose, which is sized to the
+     * measured throughput. A cycle's size is fixed by the plan, so on a slow
+     * network, a large cycle can never finish within the timeout.
+     *
+     * XMLHttpRequest always measures its timeout from the start of the request,
+     * but the value may be changed while the request is running. Each progress
+     * event therefore sets it to the time elapsed so far plus the original
+     * timeout, so the request times out only once that long has passed with
+     * no progress. A connection that dies silently still times out, and the
+     * request then fails and is retried like any other timed-out request.
+     * @param {CommonMediaRequest} commonMediaRequest
+     */
+    function _timeOutWhenIdle(commonMediaRequest) {
+        const idleInMs = commonMediaRequest.timeout;
+        const customData = commonMediaRequest.customData;
+        if (!(idleInMs > 0) || !customData) {
+            return;
+        }
+        const startInMs = Date.now();
+        const onprogress = customData.onprogress;
+        customData.onprogress = function (event) {
+            if (event && event.target && 'timeout' in event.target) {
+                event.target.timeout = Date.now() - startInMs + idleInMs;
+            }
+            return onprogress ? onprogress.call(this, event) : undefined;
+        };
     }
 
     return { load };

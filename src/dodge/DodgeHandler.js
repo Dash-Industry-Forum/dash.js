@@ -32,13 +32,16 @@
 import DataChunk from '../streaming/vo/DataChunk.js';
 import DashJSError from '../streaming/vo/DashJSError.js';
 import DefenseRegistry, { getReleaseCycleIndex, getReleasedFloor } from './DefenseRegistry.js';
+import DodgeBolaRuleOverride from './overrides/DodgeBolaRuleOverride.js';
 import DodgeBufferControllerOverride from './overrides/DodgeBufferControllerOverride.js';
 import DodgeDashHandlerOverride from './overrides/DodgeDashHandlerOverride.js';
 import DodgeErrors from './errors/DodgeErrors.js';
 import DodgeEvents from './events/DodgeEvents.js';
 import DodgeFetchLoaderOverride from './overrides/DodgeFetchLoaderOverride.js';
 import DodgeGapControllerOverride from './overrides/DodgeGapControllerOverride.js';
+import DodgeInsufficientBufferRuleOverride from './overrides/DodgeInsufficientBufferRuleOverride.js';
 import DodgeScheduleControllerOverride from './overrides/DodgeScheduleControllerOverride.js';
+import DodgeStreamProcessorOverride from './overrides/DodgeStreamProcessorOverride.js';
 import DodgeXHRLoaderOverride from './overrides/DodgeXHRLoaderOverride.js';
 import Constants from '../streaming/constants/Constants.js';
 import DodgeConstants from './constants/DodgeConstants.js';
@@ -47,6 +50,7 @@ import DashManifestModel from '../dash/models/DashManifestModel.js';
 import { getDodgeDebug, setDodgeDebug } from './utils/DodgeDebug.js';
 import { setDodgeSettings } from './utils/DodgeSettings.js';
 import { createStrictModeReader, resolveNumericSetting } from './utils/StrictMode.js';
+import { getMediaOrigins, isOnPageOrigin } from './utils/MediaOrigins.js';
 import { createPlayheadClock } from './utils/PlayheadClock.js';
 import { getSwitchDryTimeInSeconds } from './utils/SwitchCost.js';
 import FactoryMaker from '../core/FactoryMaker.js';
@@ -54,11 +58,22 @@ import EventBus from '../core/EventBus.js';
 import { HTTPRequest } from '../streaming/vo/metrics/HTTPRequest.js';
 
 // ABR rules that are compatible with Dodge's cycle-based download model.
-// All built-in rules not in these sets are disabled at module load time.
+// All built-in rules not in these sets are off while an extended manifest is in force.
 // droppedFramesRule reads the decoder's dropped frames, which follow
 // each title's resolution, frame, rate and codec.
 const SUPPORTED_QUALITY_SWITCH_RULES = new Set(['bolaRule', 'throughputRule', 'insufficientBufferRule', 'switchHistoryRule']);
 const SUPPORTED_ABANDON_FRAGMENT_RULES = new Set();
+
+// How long dash.js's own end of playback stays off once the element has been put at the end of the plan, for the
+// element's own `ended` to come; past it, dash.js's end may act, as for an element that never ends.
+const PLAN_END_ENDED_WAIT_IN_MS = 1000;
+
+// How often the playhead clock is looked at while a period's end waits for it, at most; the last look is set
+// for when the clock is due at the end.
+const PERIOD_END_CHECK_IN_MS = 250;
+
+// How close to a period's edge a gap controller's jump counts as going to it.
+const PERIOD_EDGE_TOLERANCE_IN_SECONDS = 0.001;
 
 /**
  * The main orchestrator for the Dodge module. Dodge is a framework that
@@ -106,11 +121,34 @@ function DodgeHandler(config) {
         dashManifestModel,
         getStrictMode,
         playheadClock,
-        isTurningAbrRulesOff = false,
+        // When the element was put at the end of its media where the playhead clock got to the end of the plan
+        // (markPlaybackAtPlanEnd), wall-clock ms; NaN before then and after a seek of the viewer's.
+        planEndAtInMs = NaN,
+        // Playback has ended since then (PLAYBACK_ENDED, which the element's `ended` raises).
+        isEndedSincePlanEnd = false,
+        // The timer that looks again whether the playhead clock has got to the end of the period.
+        periodEndTimer = null,
+        // The period ended where the clock got to its end, until a seek of the viewer's.
+        endedPeriodId = null,
+        // Where the playhead clock stood when the latest seek of the viewer's moved it (getViewerSeekFrom); NaN before
+        // one, or where playback had not started.
+        viewerSeekFromInSeconds = NaN,
+        // When the latest response to a cycle of any stream arrived (getLatestResponseTimeInMs).
+        latestResponseTimeInMs = NaN,
+        isSettingAbrRules = false,
+        // While an extended manifest is in force, the application's own values of the ABR rules Dodge does not
+        // support, by rule, and whether Dodge turned synthetic stall events on for it: both go back
+        // when the source is torn down. Null and false with none in force.
+        heldAbrRules = null,
+        isHoldingSyntheticStalls = false,
         // Classes whose Dodge override registerExtensions could not register: an application extended them first.
         displacedOverrides = [],
+        // Told of every data buffer directive (BolaRule's override).
+        bufferDirectiveListeners = new Set(),
         // Per period, each representation's siblings in MPD order, as the post-parse gate read them.
         parsedSiblingsByPeriod = null,
+        // The base URI the extended manifest names for its MPD, as it names it.
+        startBaseUri = null,
         instance;
 
     // Per-stream state, keeps track of partial segments and pending events.
@@ -123,8 +161,13 @@ function DodgeHandler(config) {
         dashManifestModel = DashManifestModel(context).getInstance();
         getStrictMode = createStrictModeReader(settings, logger, () => defenseRegistry.getStrictModeAtLoad());
         streamState = new Map();
-        // One clock per player instance, shared by the video and audio buffer controllers.
-        playheadClock = createPlayheadClock();
+        // One clock per player instance, shared by the buffer controllers. dash.js stops reporting the text level
+        // once text is switched off, and the player plays on without it, so the clock waits for text only while
+        // text is enabled.
+        playheadClock = createPlayheadClock({
+            isWaitedFor: (type) => type !== Constants.TEXT || !mediaPlayer || !mediaPlayer.isTextEnabled ||
+                mediaPlayer.isTextEnabled()
+        });
     }
 
     // ************************************************************************
@@ -145,6 +188,9 @@ function DodgeHandler(config) {
             BufferController: DodgeBufferControllerOverride,
             ScheduleController: DodgeScheduleControllerOverride,
             GapController: DodgeGapControllerOverride,
+            StreamProcessor: DodgeStreamProcessorOverride,
+            InsufficientBufferRule: DodgeInsufficientBufferRuleOverride,
+            BolaRule: DodgeBolaRuleOverride,
             FetchLoader: DodgeFetchLoaderOverride,
             XHRLoader: DodgeXHRLoaderOverride
         };
@@ -157,7 +203,6 @@ function DodgeHandler(config) {
             logger.error('The application extended ' + displacedOverrides.join(', ') +
                 ' before Dodge registered, so Dodge does not run there');
         }
-        _applyAbrRules();
     }
 
     /**
@@ -176,13 +221,26 @@ function DodgeHandler(config) {
         eventBus.on(events.MEDIA_FRAGMENT_PARTIAL, _onPartialSegment, instance);
         eventBus.on(events.PADDING_LOADED, _onPaddingLoaded, instance);
         eventBus.on(events.REPRESENTATION_SWITCHED, _onRepresentationSwitched, instance);
+        eventBus.on(events.BUFFER_REPLACEMENT_STARTED, _onBufferReplacementStarted, instance);
+        eventBus.on(events.STREAM_DEACTIVATED, _onStreamDeactivated, instance);
         eventBus.on(events.STREAM_TEARDOWN_COMPLETE, _onStreamTeardownComplete, instance);
         // The playhead clock follows playback.
         eventBus.on(events.PLAYBACK_STARTED, _onPlaybackStarted, instance);
         eventBus.on(events.PLAYBACK_PLAYING, _onPlaybackPlaying, instance);
         eventBus.on(events.PLAYBACK_PAUSED, _onPlaybackPaused, instance);
-        eventBus.on(events.PLAYBACK_SEEKING, _onPlaybackSeeking, instance);
+        // Before dash.js's own handlers: a seek into the buffer can complete a stream's buffering again within them,
+        // and Stream then asks where the playhead clock is.
+        eventBus.on(events.PLAYBACK_SEEKING, _onPlaybackSeeking, instance, { priority: EventBus.EVENT_PRIORITY_HIGH });
         eventBus.on(events.PLAYBACK_RATE_CHANGED, _onPlaybackRateChanged, instance);
+        eventBus.on(events.PLAYBACK_ENDED, _onPlaybackEnded, instance);
+        if (events.PERIOD_SWITCH_COMPLETED) {
+            eventBus.on(events.PERIOD_SWITCH_COMPLETED, _onPeriodSwitchCompleted, instance);
+        }
+        // Before StreamController, which ends the media source there.
+        if (events.STREAM_BUFFERING_COMPLETED) {
+            eventBus.on(events.STREAM_BUFFERING_COMPLETED, _onStreamBufferingCompleted, instance,
+                { priority: EventBus.EVENT_PRIORITY_HIGH });
+        }
         eventBus.on(events.SETTING_UPDATED_ABR_ACTIVE_RULES, _keepUnsupportedAbrRulesOff, instance);
         // NEED_KEY is observed for diagnostics only.
         if (events.NEED_KEY) {
@@ -226,6 +284,7 @@ function DodgeHandler(config) {
         // the previous one left behind.
         defenseRegistry.reset();
         parsedSiblingsByPeriod = null;
+        startBaseUri = null;
         streamState.clear();
         playheadClock.forget();
 
@@ -240,8 +299,9 @@ function DodgeHandler(config) {
 
         // Everything that depends on the MPD's own structure - thumbnail tracks,
         // sidecar text, XLink, DRM, content steering, DVB reporting - is checked
-        // after DashParser has run, by rejectIfUnshapedTracks(), rejectIfTitleShapesTraffic(),
-        // and _warnAboutSideChannels(). The checks below need only the settings.
+        // after DashParser has run, by rejectIfUnshapedTracks(), rejectIfManifestMismatch(),
+        // rejectIfTitleShapesTraffic(), and rejectIfSideChannels(). The checks below need
+        // only the settings.
         if (displacedOverrides.length > 0) {
             if (strictMode !== DodgeConstants.STRICT_MODE.NONE) {
                 logger.error('Dodge does not run in ' + displacedOverrides.join(', ') +
@@ -260,23 +320,30 @@ function DodgeHandler(config) {
         // unusable value disables padding exactly as 0 does, but every
         // comparison against NaN or a string is false, so a raw `<= 0` 
         // gate would wave the misconfiguration through.
-        if (resolveNumericSetting(settings, 'paddingLengthBase').value <= 0) {
-            if (strictMode === DodgeConstants.STRICT_MODE.MAX) {
-                logger.error('dodge.paddingLengthBase is not set to a positive number, request wire sizes are not normalized, rejected by strict mode max');
+        // With padding off, every request's own length is on the wire.
+        if (strictMode !== DodgeConstants.STRICT_MODE.NONE &&
+                resolveNumericSetting(settings, 'paddingLengthBase').value <= 0) {
+            logger.error('dodge.paddingLengthBase is not set to a positive number, request wire sizes are not ' +
+                'normalized, rejected by strict mode ' + strictMode);
+            _triggerStrictModeError(url);
+            return false;
+        }
+
+        if (strictMode !== DodgeConstants.STRICT_MODE.NONE && _isCmcdInForce()) {
+            if (strictMode === DodgeConstants.STRICT_MODE.MAX &&
+                    settings.get().streaming.cmcd.mode === Constants.CMCD_MODE_HEADER) {
+                logger.error('CMCD in header mode adds request headers that make the browser send a CORS preflight ' +
+                    'before each cross-origin request, which the padding does not reach, rejected by strict mode max');
                 _triggerStrictModeError(url);
                 return false;
-            } else if (strictMode !== DodgeConstants.STRICT_MODE.NONE) {
-                logger.warn('dodge.paddingLengthBase is not set to a positive number, request wire sizes are not normalized, request lengths vary with the content being requested!');
             }
+            logger.warn('CMCD is enabled during Dodge playback - CMCD data is encrypted and is unlikely to aid ' +
+                'passive fingerprinting; nor/nrr fields are suppressed');
         }
 
-        if (strictMode !== DodgeConstants.STRICT_MODE.NONE && settings.get().streaming.cmcd.enabled) {
-            logger.warn('CMCD is enabled during Dodge playback - CMCD data is encrypted and is unlikely to aid passive fingerprinting; nor/nrr fields are suppressed');
-        }
-
-        // Rules reset to dash.js's defaults since the module loaded (resetSettings raises
-        // no event) are turned off again for this source.
-        _keepUnsupportedAbrRulesOff();
+        // Off for this source, and only for it: a page that also plays MPDs of its own plays them with dash.js's
+        // rules.
+        _holdUnsupportedAbrRules();
 
         // A defended stream fetches in the defended streams's order, never by time.
         // A playhead that runs on past its video, as some browsers (e.g., Chrome) let
@@ -286,6 +353,7 @@ function DodgeHandler(config) {
         // while a stream's buffer is at the stall threshold. Unlike the settings
         // below, this one is needed for playback, so it is turned on.
         if (!settings.get().streaming.buffer.syntheticStallEvents.enabled) {
+            isHoldingSyntheticStalls = true;
             settings.update({ streaming: { buffer: { syntheticStallEvents: { enabled: true } } } });
             logger.warn('streaming.buffer.syntheticStallEvents turned on: a defended stream fetches in the defended stream\'s order and ' +
                 'cannot catch up with a playhead that runs on past its video');
@@ -309,11 +377,36 @@ function DodgeHandler(config) {
         }
 
         defenseRegistry.setStrictModeAtLoad(strictMode);
+        startBaseUri = extended['start']['base_uri'];
 
         return {
             mpd: extended['start']['mpd'],
             baseUri: extended['start']['base_uri'],
         };
+    }
+
+    /**
+     * Whether the player's CMCD settings turn CMCD on, by the rule dash.js's
+     * `CmcdModel.isCmcdEnabled()` applies to them: on, with at least one
+     * request type it supports and one key it implements. CmcdModel is not
+     * asked itself, since the Dodge bundle's own copy of FactoryMaker would
+     * hand back an instance of its own, not the player's. The MPD's own CMCD
+     * parameters are refused while they can act.
+     *
+     * @returns {boolean}
+     */
+    function _isCmcdInForce() {
+        const cmcd = settings.get().streaming.cmcd;
+        if (!cmcd || !cmcd.enabled) {
+            return false;
+        }
+        const requests = cmcd.includeInRequests || [];
+        if (!requests.some(type => Constants.CMCD_AVAILABLE_REQUESTS.includes(type))) {
+            return false;
+        }
+        const keys = cmcd.enabledKeys || [];
+        return keys.length === 0 || keys.some(key => Constants.CMCD_AVAILABLE_KEYS.includes(key) ||
+            (cmcd.version === 2 && Constants.CMCD_V2_AVAILABLE_KEYS.includes(key)));
     }
 
     /**
@@ -347,6 +440,7 @@ function DodgeHandler(config) {
         // pick up a defense belonging to a manifest that was refused.
         defenseRegistry.reset();
         parsedSiblingsByPeriod = null;
+        startBaseUri = null;
 
         const error = new DashJSError(
             DodgeErrors.DODGE_DYNAMIC_MANIFEST_ERROR_CODE,
@@ -362,8 +456,9 @@ function DodgeHandler(config) {
     }
 
     /**
-     * Reason a representation's byte ranges have to be discovered at runtime,
-     * or null when the MPD pins them.
+     * Whether a representation's segments are addressed by byte range
+     * (SegmentBase, or a BaseURL alone), and the reason its byte ranges have to
+     * be discovered at runtime, or null when the MPD pins them.
      *
      * Mirrors `DashManifestModel._deriveSegmentInfo` plus the two guards that
      * decide whether `SegmentBaseLoader` runs: `Representation.hasInitialization()`
@@ -372,9 +467,9 @@ function DodgeHandler(config) {
      * so reading the representation alone is correct.
      *
      * @param {Object} representation - Parsed Representation node.
-     * @returns {string|null} Human-readable reason, or null.
+     * @returns {{isByteRange: boolean, reason: (string|null)}}
      */
-    function _rangeDiscoveryReason(representation) {
+    function _rangeDiscovery(representation) {
         let segmentInfo = null;
         let isByteRange = false;
 
@@ -405,7 +500,31 @@ function DodgeHandler(config) {
             reasons.push('no index range');
         }
 
-        return reasons.length > 0 ? reasons.join(' and ') : null;
+        return {
+            isByteRange: isByteRange,
+            reason: reasons.length > 0 ? reasons.join(' and ') : null
+        };
+    }
+
+    /**
+     * Whether dash.js sets an adaptation set's representations up through
+     * SegmentsController, where SegmentBaseLoader probes for ranges the MPD does
+     * not pin. Stream gives a StreamProcessor to video, audio and text alone (an
+     * image adaptation set goes to its thumbnail controller, a muxed one is
+     * refused, one of another type is not played), and
+     * `RepresentationController.updateData` sets text up only where it is
+     * fragmented. A thumbnail track is told apart first, as dash.js does.
+     *
+     * @param {Object} adaptation - Parsed AdaptationSet node.
+     * @returns {boolean}
+     */
+    function _isSetUpBySegmentsController(adaptation) {
+        if (dashManifestModel.getIsTypeOf(adaptation, Constants.IMAGE)) {
+            return false;
+        }
+        return dashManifestModel.getIsTypeOf(adaptation, Constants.VIDEO) ||
+            dashManifestModel.getIsTypeOf(adaptation, Constants.AUDIO) ||
+            (dashManifestModel.getIsTypeOf(adaptation, Constants.TEXT) && dashManifestModel.getIsFragmented(adaptation));
     }
 
     function _asArray(value) {
@@ -507,7 +626,8 @@ function DodgeHandler(config) {
      *   buffer test, the mock buffer and the switch guard read a representation's
      *   segment duration as nominal, and a timeline's changes with each segment.
      *
-     * Thumbnail and sidecar text tracks are left to rejectIfUnshapedTracks.
+     * Thumbnail tracks are left to rejectIfUnshapedTracks, and sidecar text tracks
+     * to rejectIfManifestMismatch.
      *
      * @param {Object} manifest - Manifest as parsed by DashParser.
      * @param {string} [url] - Original request URL, for the error message.
@@ -575,8 +695,10 @@ function DodgeHandler(config) {
     }
 
     /**
-     * Report representations whose byte ranges dash.js has to discover by
-     * probing the media file, and reject them under strict mode 'max'.
+     * Refuse representations whose byte ranges dash.js has to discover by
+     * probing the media file, in every strict mode, and SegmentBase representations
+     * whose index it fetches at setup, under 'manifest' and 'max' (a warning under
+     * 'representation').
      *
      * When an MPD does not pin `Initialization@range`, `SegmentBaseLoader`
      * fetches bytes 0-1500, then 0-3000, then 0-4500, and so on until it finds
@@ -588,9 +710,12 @@ function DodgeHandler(config) {
      * The requests themselves are padded, since SegmentBaseLoader builds its
      * loader through FactoryMaker and so inherits the Dodge loader overrides.
      * What leaks is their number, and for the sidx walk their byte ranges. None
-     * of it is under cycle control: Defense designers should publish explicit
-     * ranges, which reduces this to one fetch per representation with a
-     * range that is already part of the anonymity set.
+     * of it is under cycle control.
+     *
+     * Only the representations dash.js sets up are read: RepresentationController
+     * updates those of video, audio and fragmented text alone, so a thumbnail
+     * track and a sidecar text file are never probed, whatever their segment
+     * information says (_isSetUpBySegmentsController).
      *
      * Called by ManifestLoader after DashParser has run, because these are
      * nested XML elements and attributes that no substring scan reads reliably.
@@ -605,36 +730,50 @@ function DodgeHandler(config) {
             return false;
         }
 
-        const affected = [];
+        const probed = [];
+        const indexed = [];
         const periods = (manifest && manifest[DashConstants.PERIOD]) || [];
         for (let p = 0; p < periods.length; p++) {
             const adaptations = periods[p][DashConstants.ADAPTATION_SET] || [];
             for (let a = 0; a < adaptations.length; a++) {
+                if (!_isSetUpBySegmentsController(adaptations[a])) {
+                    continue;
+                }
                 const representations = adaptations[a][DashConstants.REPRESENTATION] || [];
                 for (let r = 0; r < representations.length; r++) {
-                    const reason = _rangeDiscoveryReason(representations[r]);
-                    if (reason) {
-                        affected.push((representations[r].id || '(no id)') + ': ' + reason);
+                    const id = representations[r].id || '(no id)';
+                    const discovery = _rangeDiscovery(representations[r]);
+                    if (discovery.reason) {
+                        probed.push(id + ': ' + discovery.reason);
+                    } else if (discovery.isByteRange) {
+                        indexed.push(id);
                     }
                 }
             }
         }
 
-        if (affected.length === 0) {
-            return false;
-        }
-
-        const detail = 'representations whose byte ranges dash.js must discover by probing the media file - ' +
-            affected.join(', ') + ' - producing a request sequence that follows the file layout and is outside cycle control';
-
-        if (strictMode === DodgeConstants.STRICT_MODE.MAX) {
-            logger.error('Extended manifest contains ' + detail + ', rejected by strict mode max');
+        if (probed.length > 0) {
+            logger.error('Extended manifest contains representations whose byte ranges dash.js must discover by ' +
+                'probing the media file - ' + probed.join(', ') + ' - producing a request sequence that follows ' +
+                'the file layout and is outside cycle control, blocking playback');
             _triggerStrictModeError(url);
             return true;
         }
 
-        logger.warn('Extended manifest contains ' + detail +
-            ', publish explicit Initialization@range and SegmentBase@indexRange to remove it!');
+        if (indexed.length === 0) {
+            return false;
+        }
+
+        const detail = 'SegmentBase representations - ' + indexed.join(', ') + ' - whose segment index dash.js ' +
+            'fetches at setup, outside cycle control, in a response whose size follows the number of segments';
+
+        if (strictMode === DodgeConstants.STRICT_MODE.MANIFEST || strictMode === DodgeConstants.STRICT_MODE.MAX) {
+            logger.error('Extended manifest contains ' + detail + ', rejected by strict mode ' + strictMode);
+            _triggerStrictModeError(url);
+            return true;
+        }
+
+        logger.warn('Extended manifest contains ' + detail + ', address segments by template or list to remove it!');
         return false;
     }
 
@@ -712,7 +851,8 @@ function DodgeHandler(config) {
      *
      * Unlike the side channel gates, a mismatch is a playback failure rather than
      * a leak, so it is fatal in every mode that enforces anything. Under
-     * strictMode false, the check does not run.
+     * strictMode false, a defended representation still plays its plan, so a
+     * mismatch would still stall it partway through: the check runs and warns.
      *
      * The representation lists read here are the ones DashParser produced.
      * CapabilitiesFilter later removes representations this device cannot decode,
@@ -725,16 +865,15 @@ function DodgeHandler(config) {
      * @returns {boolean} True when rejected and manifest loading must stop.
      */
     function rejectIfManifestMismatch(manifest, url) {
-        if (getStrictMode() === DodgeConstants.STRICT_MODE.NONE) {
-            return false;
-        }
-
         const periods = (manifest && manifest[DashConstants.PERIOD]) || [];
         const problems = [];
 
         // Representation id -> its sibling ids, per period, for the label and
-        // quality checks. Tracks that never reach DashHandler are recorded
-        // separately: they carry no cycles by design.
+        // quality checks. Thumbnail tracks never reach DashHandler and carry
+        // no cycles by design. A sidecar text track does reach it, as an init
+        // request its stream's init cycles shape, so it needs an entry like any
+        // other: without one it would be blocked at request time, a subtitle
+        // missing with no error.
         let voPeriods = [];
         try {
             voPeriods = dashManifestModel.getRegularPeriods(dashManifestModel.getMpd(manifest)) || [];
@@ -754,8 +893,7 @@ function DodgeHandler(config) {
                 const adaptation = adaptations[a];
                 const reps = adaptation[DashConstants.REPRESENTATION] || [];
                 const ids = reps.map(r => r.id);
-                const bypassesDashHandler = dashManifestModel.getIsTypeOf(adaptation, Constants.IMAGE) ||
-                    (dashManifestModel.getIsText(adaptation) && !dashManifestModel.getIsFragmented(adaptation));
+                const bypassesDashHandler = dashManifestModel.getIsTypeOf(adaptation, Constants.IMAGE);
 
                 for (let r = 0; r < reps.length; r++) {
                     siblingsById[reps[r].id] = ids;
@@ -781,6 +919,13 @@ function DodgeHandler(config) {
         for (let s = 0; s < streams.length; s++) {
             const stream = streams[s];
             const scoped = stream['period'];
+
+            // An entry with no period matches its label in every period: in an MPD of more than one,
+            // it would serve its one plan to each of them.
+            if ((scoped === undefined || scoped === null) && periods.length > 1) {
+                problems.push('stream "' + stream['label'] + '" names no period, and the MPD has ' + periods.length);
+                continue;
+            }
 
             if (scoped !== undefined && scoped !== null && scoped >= periods.length) {
                 problems.push('stream "' + stream['label'] + '" is scoped to period ' + scoped +
@@ -846,6 +991,12 @@ function DodgeHandler(config) {
         }
 
         if (problems.length === 0) {
+            return false;
+        }
+
+        if (getStrictMode() === DodgeConstants.STRICT_MODE.NONE) {
+            logger.warn('Extended manifest does not match the MPD it embeds - ' + problems.join('; ') +
+                ', so the defended streams it names will stall where they reach it');
             return false;
         }
 
@@ -940,25 +1091,36 @@ function DodgeHandler(config) {
     }
 
     /**
-     * Under 'max', a request the padding cannot bring to a length every draw
-     * reaches is not sent (WIRE-2): its own URL and Range header would be on the
-     * wire. A media or init request stalls its stream, as a failed download does
-     * (STALL-3); a request of no stream, the manifest's, refuses the source.
+     * In every strict mode, a request the padding cannot bring
+     * to a length every draw reaches is not sent: its own URL and Range
+     * header would be on the wire. A media or init request stalls its stream,
+     * and the first one a stream refuses is reported to the application, which
+     * would otherwise see the player loading for good; a request of no stream,
+     * the manifest's, refuses the source.
      *
      * @param {Object} [request] - The FragmentRequest, absent for a manifest request.
      * @param {string} url - The request URL, for the error message.
      * @returns {boolean} True when the request must not be sent.
      */
     function refuseUnpaddedRequest(request, url) {
-        if (getStrictMode() !== DodgeConstants.STRICT_MODE.MAX) {
+        if (getStrictMode() === DodgeConstants.STRICT_MODE.NONE) {
             return false;
         }
         const streamInfo = request && request.representation && request.representation.mediaInfo
             ? request.representation.mediaInfo.streamInfo : null;
         if (streamInfo && request.mediaType) {
-            _getStreamState(streamInfo.id).stalled.add(request.mediaType);
+            const stalled = _getStreamState(streamInfo.id).stalled;
+            const isFirst = !stalled.has(request.mediaType);
+            stalled.add(request.mediaType);
             logger.error(request.mediaType + ' request is longer than dodge.paddingLengthBase, so its own length ' +
                 'would be on the wire; not sent, stalling to preserve defense pattern. URL: ' + url);
+            if (isFirst) {
+                eventBus.trigger(events.ERROR, {
+                    error: new DashJSError(DodgeErrors.DODGE_STRICT_MODE_ERROR_CODE,
+                        DodgeErrors.DODGE_STRICT_MODE_ERROR_MESSAGE + ' A ' + request.mediaType +
+                        ' request is longer than dodge.paddingLengthBase: ' + url)
+                });
+            }
         } else {
             logger.error('Request is longer than dodge.paddingLengthBase, so its own length would be on the wire; ' +
                 'not sent. URL: ' + url);
@@ -1027,17 +1189,78 @@ function DodgeHandler(config) {
      * @returns {boolean} True when a gate rejected it and loading must stop.
      */
     function rejectParsedManifest(manifest, url) {
-        // Warn-only inspections run first so they are reported even when a gate
-        // below rejects the manifest.
-        _warnAboutSideChannels(manifest);
-
-        return rejectIfDynamic(manifest, url) ||
+        // The side channels run first, so below 'max', where they only warn, they
+        // are reported even when a gate below rejects the manifest.
+        return rejectIfSideChannels(manifest, url) ||
+            rejectIfDynamic(manifest, url) ||
             rejectIfTitleShapesTraffic(manifest, url) ||
             rejectIfRangeDiscovery(manifest, url) ||
             rejectIfUnshapedTracks(manifest, url) ||
-            rejectIfManifestMismatch(manifest, url);
+            rejectIfManifestMismatch(manifest, url) ||
+            rejectIfSameOriginMedia(manifest, url);
     }
-    
+
+    /**
+     * Refuse a defended source whose media is on the page's own origin under
+     * 'max', and warn under the other strict modes.
+     *
+     * The browser adds headers of its own to a request after the padding has
+     * measured it. To a request on the page's origin it adds the
+     * page's whole URL as Referer, under the default referrer policy
+     * (strict-origin-when-cross-origin), and the page's cookies, so a page whose
+     * URL or cookies name the title puts that on every request, at its own length.
+     * A cross-origin request made through XHR carries the page's origin alone
+     * and no cookie. The gate runs last, so a source the gates above
+     * refuse is refused for their reason.
+     *
+     * Where the media requests go is read as dash.js resolves them
+     * (getMediaOrigins), and only a page served over HTTP or HTTPS is checked
+     * (isOnPageOrigin).
+     *
+     * @param {Object} manifest - Manifest as parsed by DashParser.
+     * @param {string} [url] - The extended manifest's URL, for its base URI and the message.
+     * @returns {boolean} True when rejected and manifest loading must stop.
+     */
+    function rejectIfSameOriginMedia(manifest, url) {
+        const strictMode = getStrictMode();
+        if (strictMode === DodgeConstants.STRICT_MODE.NONE) {
+            return false;
+        }
+
+        const pageOrigin = window.location.origin;
+        if (!isOnPageOrigin(getMediaOrigins(manifest, _mediaBaseUri(url)), window.location)) {
+            return false;
+        }
+
+        const detail = 'media on the page\'s own origin (' + pageOrigin + '), whose requests carry the page\'s URL ' +
+            'as Referer and its cookies, which the padding does not measure';
+        if (strictMode === DodgeConstants.STRICT_MODE.MAX) {
+            logger.error('Extended manifest names ' + detail + ', rejected by strict mode max');
+            _triggerStrictModeError(url);
+            return true;
+        }
+        logger.warn('Extended manifest names ' + detail + ', serve the media from another origin, or send no ' +
+            'referrer and no cookies with it!');
+        return false;
+    }
+
+    /**
+     * The URL dash.js resolves a defended source's MPD against: the extended
+     * manifest's base URI (ManifestLoader), resolved against the extended
+     * manifest's own URL where it is relative.
+     *
+     * @param {string} [url] - The extended manifest's URL.
+     * @returns {string|null}
+     */
+    function _mediaBaseUri(url) {
+        try {
+            const manifestUrl = new URL(url || '', window.location.href);
+            return new URL(startBaseUri || manifestUrl.href, manifestUrl).href;
+        } catch (e) {
+            return null;
+        }
+    }
+
     function _triggerStrictModeError(url) {
         logger.error('Dodge strict mode is enabled and no valid extended manifest at ' + (url || '(unknown URL)') + ', blocking playback');
 
@@ -1094,24 +1317,6 @@ function DodgeHandler(config) {
         const found = [];
         _forEachAdaptation(manifest, (adaptation, period, index) => {
             if (dashManifestModel.getIsTypeOf(adaptation, Constants.IMAGE)) {
-                found.push(_describeAdaptation(adaptation, index));
-            }
-        });
-        return found;
-    }
-
-    /**
-     * Sidecar text tracks: a whole subtitle file fetched in one request that no
-     * cycle describes.
-     *
-     * `getIsFragmented` is the same call dash.js uses to set
-     * `mediaInfo.isFragmented`, so a fragmented TTML or WebVTT track - which is
-     * segmented and therefore shaped like any other track - is not flagged.
-     */
-    function _findSidecarTextTracks(manifest) {
-        const found = [];
-        _forEachAdaptation(manifest, (adaptation, period, index) => {
-            if (dashManifestModel.getIsText(adaptation) && !dashManifestModel.getIsFragmented(adaptation)) {
                 found.push(_describeAdaptation(adaptation, index));
             }
         });
@@ -1215,8 +1420,8 @@ function DodgeHandler(config) {
     }
 
     /**
-     * ContentProtection anywhere in the manifest. DRM is allowed in every mode;
-     * license traffic is simply not something the cycle plan covers.
+     * ContentProtection anywhere in the manifest: license and certificate
+     * requests the cycle plan does not cover.
      */
     function _hasContentProtection(manifest) {
         if (!manifest) {
@@ -1253,45 +1458,63 @@ function DodgeHandler(config) {
     }
 
     /**
-     * Channels that emit their own requests but go to platform-wide endpoints,
-     * so they are unlikely to identify the content on their own. Warned in every
-     * mode except none, never a rejection.
+     * Channels that emit their own requests to platform endpoints: DRM license
+     * and certificate requests, and DVB reports. They go out as raw requests the
+     * padding does not reach, and their count, timing and payloads follow the
+     * title (a report carries per-request metrics). Refused under 'max',
+     * warned under the other strict modes.
      *
      * @param {Object} manifest - Manifest as parsed by DashParser.
+     * @param {string} [url] - Original request URL, for the error message.
+     * @returns {boolean} True when rejected and manifest loading must stop.
      */
-    function _warnAboutSideChannels(manifest) {
-        if (getStrictMode() === DodgeConstants.STRICT_MODE.NONE) {
-            return;
+    function rejectIfSideChannels(manifest, url) {
+        const strictMode = getStrictMode();
+        if (strictMode === DodgeConstants.STRICT_MODE.NONE) {
+            return false;
         }
 
+        const findings = [];
         if (_hasContentProtection(manifest)) {
-            logger.warn('Extended manifest contains DRM-protected content, which has not been tested with defenses, verify that license request patterns do not undermine the defense');
+            findings.push('DRM-protected content (license requests)');
         }
         if (_hasDvbReporting(manifest)) {
-            logger.warn('Extended manifest contains DVB Reporting - reporting requests go to a platform-wide endpoint and are unlikely to aid passive fingerprinting, but verify');
+            findings.push('DVB Reporting (reporting requests)');
         }
+        if (findings.length === 0) {
+            return false;
+        }
+
+        const detail = findings.join(' and ') + ', whose requests bypass the padding and follow the title';
+        if (strictMode === DodgeConstants.STRICT_MODE.MAX) {
+            logger.error('Extended manifest contains ' + detail + ', rejected by strict mode max');
+            _triggerStrictModeError(url);
+            return true;
+        }
+
+        logger.warn('Extended manifest contains ' + detail + ', verify that they do not undermine the defense');
+        return false;
     }
 
     /**
      * Report tracks and references that fetch bytes outside the cycle plan, and
-     * reject them under strict mode 'max'.
+     * reject them under strict mode 'manifest' and 'max'.
      *
      * Thumbnail tracks are fetched by ThumbnailTracks through its own loader,
-     * sidecar text is one unshaped request for a whole subtitle file, XLink
-     * resolution fetches external XML before playback starts, and callback or
+     * XLink resolution fetches external XML before playback starts, callback or
      * reload event streams fire a request at a content-relative time chosen by
-     * the manifest author. None of them passes through DashHandler, so no cycle
-     * describes them.
+     * the manifest author, and a DVB font is fetched by the browser. None of
+     * them passes through DashHandler, so no cycle describes them, and their
+     * existence and timing are the title's.
      *
      * Called after DashParser has run. These are nested elements and namespaced
-     * attributes; reading the parsed tree is the only way to tell a fragmented
-     * text track from a sidecar one, or an xlink:href attribute from the same
-     * characters sitting in an element's text.
+     * attributes; reading the parsed tree is the only way to tell an xlink:href
+     * attribute from the same characters sitting in an element's text.
      *
      * Detecting XLink here is still early enough to stop the fetch. ManifestLoader
      * parses, then runs this gate, and only afterwards calls
      * xlinkController.resolveManifestOnLoad() - the one entry point to xlink
-     * fetching, with a single call site. A 'max' rejection returns before it, so
+     * fetching, with a single call site. A rejection returns before it, so
      * no external XML is requested.
      *
      * @param {Object} manifest - Manifest as parsed by DashParser.
@@ -1308,10 +1531,6 @@ function DodgeHandler(config) {
         const thumbnails = _findThumbnailTracks(manifest);
         if (thumbnails.length > 0) {
             findings.push('thumbnail tracks (' + thumbnails.join(', ') + ')');
-        }
-        const text = _findSidecarTextTracks(manifest);
-        if (text.length > 0) {
-            findings.push('non-fragmented text tracks (' + text.join(', ') + ')');
         }
         const xlink = _findXlinkReferences(manifest);
         if (xlink.length > 0) {
@@ -1331,8 +1550,8 @@ function DodgeHandler(config) {
         }
 
         const detail = findings.join(' and ') + ' that bypass Dodge defense';
-        if (strictMode === DodgeConstants.STRICT_MODE.MAX) {
-            logger.error('Extended manifest contains ' + detail + ', rejected by strict mode max');
+        if (strictMode === DodgeConstants.STRICT_MODE.MANIFEST || strictMode === DodgeConstants.STRICT_MODE.MAX) {
+            logger.error('Extended manifest contains ' + detail + ', rejected by strict mode ' + strictMode);
             _triggerStrictModeError(url);
             return true;
         }
@@ -1403,6 +1622,41 @@ function DodgeHandler(config) {
     }
 
     /**
+     * The switch ABR's check makes (AbrController._applySwitchGuard). A defended stream that resumes several bursts
+     * back on a switch switches up only once its buffer covers the refetch (shouldHoldSwitch): the representation is
+     * ABR's choice itself, else the highest one between the current one and the choice whose switch the buffer covers,
+     * else the current one. A switch down is held only once the stream has released every segment (the end-of-content
+     * hold); otherwise only switches up are lowered or held. The guard reads what ABR itself reads: the buffer level
+     * (the level against the playhead clock for a defended stream), the safe throughput and the mean request latency.
+     *
+     * @param {Object} switchRequest
+     * @param {string} switchRequest.streamId
+     * @param {string} switchRequest.type
+     * @param {Object} switchRequest.from - The representation playing.
+     * @param {Object} switchRequest.to - ABR's choice.
+     * @param {Object} switchRequest.abrController - The player's AbrController, for the representations between.
+     * @param {Object} switchRequest.dashMetrics - Where ABR reads the buffer level.
+     * @param {Object} switchRequest.throughputController - Where ABR reads the throughput and the latency.
+     * @returns {Object} The representation to switch to, `from` for none.
+     */
+    function applySwitchGuard({ streamId, type, from, to, abrController, dashMetrics, throughputController }) {
+        const abrInputs = {
+            bufferLevel: dashMetrics.getCurrentBufferLevel(type),
+            throughputInKbit: throughputController.getSafeAverageThroughput(type),
+            latencyInMs: throughputController.getAverageLatency(type)
+        };
+        const representationsBetween = abrController.getPossibleVoRepresentationsFilteredBySettings(to.mediaInfo, true)
+            .filter((r) => r.bandwidth > from.bandwidth && r.bandwidth < to.bandwidth)
+            .sort((a, b) => b.bandwidth - a.bandwidth);
+        for (const candidate of [to].concat(representationsBetween)) {
+            if (!instance.shouldHoldSwitch(streamId, type, from, candidate, abrInputs)) {
+                return candidate;
+            }
+        }
+        return from;
+    }
+
+    /**
      * Whether ABR's switch of a defended stream from `from` to `to` waits.
      *
      * @param {string} streamId
@@ -1467,8 +1721,9 @@ function DodgeHandler(config) {
     }
 
     /**
-     * True when a download failure has permanently stalled this stream and
-     * media type, so nothing further should be scheduled for it.
+     * True when this stream and media type cannot go on with its cycles (a
+     * cycle names a segment that cannot be fetched, or a response is not the
+     * length its range asks for), so nothing further should be scheduled for it.
      *
      * Read by DodgeScheduleControllerOverride, which is where the stall has to
      * be enforced: the paths that restart the schedule timer do not all consult
@@ -1488,7 +1743,7 @@ function DodgeHandler(config) {
      * wall-clock milliseconds, until a schedule tick has run after it; NaN
      * otherwise. The schedule override measures the wait before the next
      * request from it, so that what a member's appends take after the
-     * response, which depends on its own segments, does not move the \equest.
+     * response, which depends on its own segments, does not move the request.
      * @param {string} streamId
      * @param {string} mediaType
      * @returns {number}
@@ -1497,6 +1752,16 @@ function DodgeHandler(config) {
         const state = streamState.get(streamId);
         const timeInMs = state ? state.responseTimesInMs.get(mediaType) : undefined;
         return timeInMs === undefined ? NaN : timeInMs;
+    }
+
+    /**
+     * When the latest response to a cycle of any stream arrived, NaN before the first. A period that loads while the
+     * one before it plays starts once that one's last segment is appended, a moment its size sets, and its streams'
+     * first requests go out the wait after the period before's last response instead (DodgeScheduleControllerOverride).
+     * @returns {number}
+     */
+    function getLatestResponseTimeInMs() {
+        return latestResponseTimeInMs;
     }
 
     /**
@@ -1552,6 +1817,17 @@ function DodgeHandler(config) {
     }
 
     /**
+     * Whether a request was built from one of the plan's cycles (the
+     * DashHandler override sets `full` or `padding` on every one), rather than
+     * by dash.js.
+     * @param {object} [request] - A FragmentRequest.
+     * @returns {boolean}
+     */
+    function isCycleRequest(request) {
+        return !!request && (request.full !== undefined || request.padding !== undefined);
+    }
+
+    /**
      * Whether the loader overrides pad a request: every request while
      * the source is an extended manifest, from the moment
      * tryProcessExtendedManifest() accepts it until the source is torn down,
@@ -1578,19 +1854,292 @@ function DodgeHandler(config) {
      * .isTrailingPhaseOpen). The gap controller reads this to suppress the
      * jump to the declared end, so it has to cover the whole phase: the last
      * response's flight, and the hand-off from the released completion to the
-     * media source's end-of-stream.
+     * media source's end-of-stream. dash.js leaves the stream's finished
+     * buffering standing through a seek back once it has finished, while the
+     * seek has every buffer controller buffer again, so the phase is over only
+     * where each stream processor's own buffering has completed as well
+     * (_isEveryTypeCompleted).
      * @returns {boolean}
      */
     function isDodgeTrailing() {
         if (!streamController) { return false; }
         const stream = streamController.getActiveStream && streamController.getActiveStream();
-        if (stream && stream.getHasFinishedBuffering && stream.getHasFinishedBuffering()) { return false; }
+        if (stream && stream.getHasFinishedBuffering && stream.getHasFinishedBuffering() && _isEveryTypeCompleted()) {
+            return false;
+        }
         return streamController.getActiveStreamProcessors().some((sp) => {
             const dashHandler = sp.getDashHandler && sp.getDashHandler();
             if (dashHandler && dashHandler.getIsTrailing && dashHandler.getIsTrailing()) { return true; }
             const bc = sp.getBufferController && sp.getBufferController();
             return !!(bc && bc.isTrailingPhaseOpen && bc.isTrailingPhaseOpen());
         });
+    }
+
+    /**
+     * True while playback must not end yet: a defended stream is in its
+     * trailing phase (isDodgeTrailing), or a stream's end waits for the playhead
+     * clock to get to the end of the plan (DodgeBufferControllerOverride
+     * .holdsStreamEnd), with or without trailing padding. StreamController
+     * does not end playback itself while it is, and the gap controller does not
+     * jump to the stream's end. The buffer controllers answer for
+     * the end, and the active stream's finished buffering does not: dash.js leaves
+     * that set through a seek back once playback has ended, and the end waits again.
+     * Once the element has been put at the end of the plan, it stays true until the
+     * element's `ended`, for a second at most: between the two, dash.js's own end of
+     * playback would seek an element at or past the period's end to the period's end
+     * as a seek of the viewer's.
+     *
+     * In a defended period other than the last, once it has finished buffering and
+     * playback has started, it is true: the period ends where the playhead clock gets
+     * to its end. Asked with the clock there, it ends the period once the
+     * task that asked is over, and asked before, it has the clock looked at again
+     * until it gets there. A period ends so once, until a seek of the viewer's.
+     * @returns {boolean}
+     */
+    function holdsPlaybackEnd() {
+        const periodInfo = _getEndingPeriodInfo();
+        if (periodInfo && periodInfo.id === endedPeriodId) {
+            return true;
+        }
+        const secondsToPeriodEnd = periodInfo ? _getSecondsToPeriodEnd(periodInfo) : NaN;
+        if (!isNaN(secondsToPeriodEnd)) {
+            _watchPeriodEnd(secondsToPeriodEnd);
+            return true;
+        }
+        if (isDodgeTrailing()) { return true; }
+        if (isPlaybackAtPlanEnd() && !isEndedSincePlanEnd && Date.now() - planEndAtInMs < PLAN_END_ENDED_WAIT_IN_MS) {
+            return true;
+        }
+        if (!streamController) { return false; }
+        return streamController.getActiveStreamProcessors().some((sp) => {
+            const bc = sp.getBufferController && sp.getBufferController();
+            return !!(bc && bc.holdsStreamEnd && bc.holdsStreamEnd());
+        });
+    }
+
+    /**
+     * The active period's stream info where it is a defended period other than the
+     * last whose buffering has finished, whose end waits for the playhead clock;
+     * null otherwise. dash.js leaves the stream's finished buffering standing
+     * through a seek of the viewer's within the period (only a deactivation and a
+     * track change reset it), while the seek has every buffer controller buffer
+     * again (BufferController.prepareForPlaybackSeek): until they have, the clock
+     * stands at the end of what is buffered wherever the rate falls short, which
+     * is not the end of the period's media, so each stream processor's own
+     * completion counts too, the audio's and the video's as the stream counts them.
+     * @returns {Object|null}
+     * @private
+     */
+    function _getEndingPeriodInfo() {
+        const stream = streamController && streamController.getActiveStream ? streamController.getActiveStream() : null;
+        const streamInfo = stream && stream.getStreamInfo ? stream.getStreamInfo() : null;
+        const isFinished = !!(stream && stream.getHasFinishedBuffering && stream.getHasFinishedBuffering());
+        if (!streamInfo || streamInfo.isLast !== false || !isFinished || !isDodgeActive()) {
+            return null;
+        }
+        return _isEveryTypeCompleted() ? streamInfo : null;
+    }
+
+    // Whether the active stream's audio and video stream processors have each completed their buffering, as the stream
+    // counts them.
+    function _isEveryTypeCompleted() {
+        return streamController.getActiveStreamProcessors()
+            .filter((sp) => sp.getType() === Constants.AUDIO || sp.getType() === Constants.VIDEO)
+            .every((sp) => sp.isBufferingCompleted());
+    }
+
+    /**
+     * Wall-clock seconds until the playhead clock gets to the end of the period
+     * `streamInfo` describes, once playback has started; NaN before. 0 once the
+     * clock is at the period's end, or stands short of it at the end of the
+     * period's media.
+     *
+     * dash.js ends a period where its 200 ms check finds the real playhead past the
+     * period's end (StreamController._isPlaybackEndReached). A member's real
+     * playhead runs behind the clock by what its seeks across holes and its stalls
+     * cost it, so each member's period ended at a moment its own media set, and a
+     * check could find one member's playhead there and the next member's only 200 ms
+     * later. The switch's work on the main thread, and the next period's first
+     * requests where its buffers are not kept, came then. Its finished buffering
+     * comes at a moment the plan sets, and with it the clock stands at the end of
+     * the period's media, where every member's clock is at the same moment: past it
+     * only where the next period's media is in already.
+     * @param {Object} streamInfo
+     * @returns {number}
+     * @private
+     */
+    function _getSecondsToPeriodEnd(streamInfo) {
+        const nowInSeconds = Date.now() / 1000;
+        if (isNaN(playheadClock.getTime(nowInSeconds))) {
+            return NaN;
+        }
+        return playheadClock.getSecondsToStop(streamInfo.start + streamInfo.duration, nowInSeconds);
+    }
+
+    /**
+     * Whether a jump of the gap controller waits for Dodge: a jump to the
+     * end of a defended period or past it while that end waits for the playhead
+     * clock, which would show the next period's media before the period ends;
+     * and a jump from before the start of the active period, a defended one after
+     * the first, into it, which the buffer controller makes once the element gets
+     * there (DodgeBufferControllerOverride.playFromPeriodStart). The element of a
+     * member whose earlier period is shorter than its set's, declared at the set's
+     * length, stands at the end of its media while the clock plays through its
+     * trailing padding: the gap controller would jump the hole up to the next
+     * period's media once that is in, at a moment of the member's own, and,
+     * from a real playhead behind the clock, wait the whole hole again first.
+     * @param {Object} jump - `{ isToNextRange, toInSeconds, fromInSeconds }`, as the gap controller asks.
+     * @returns {boolean}
+     */
+    function holdsGapJump(jump) {
+        if (!jump || isNaN(jump.toInSeconds) || !streamController || !isDodgeActive()) {
+            return false;
+        }
+        const periodInfo = _getEndingPeriodInfo();
+        const periodEndInSeconds = periodInfo ? periodInfo.start + periodInfo.duration : NaN;
+        if (jump.toInSeconds >= periodEndInSeconds - PERIOD_EDGE_TOLERANCE_IN_SECONDS) {
+            return true;
+        }
+        const stream = streamController.getActiveStream ? streamController.getActiveStream() : null;
+        const streamInfo = stream && stream.getStreamInfo ? stream.getStreamInfo() : null;
+        return !!streamInfo && streamInfo.index > 0 &&
+            jump.fromInSeconds < streamInfo.start - PERIOD_EDGE_TOLERANCE_IN_SECONDS &&
+            jump.toInSeconds >= streamInfo.start - PERIOD_EDGE_TOLERANCE_IN_SECONDS;
+    }
+
+    /**
+     * The element's buffered ranges: where every media type has media, so where
+     * the element can play (DodgeBufferControllerOverride.playFromPeriodStart).
+     * @returns {TimeRanges|null}
+     */
+    function getElementBufferedRanges() {
+        return mediaPlayer && mediaPlayer.getVideoElement ? mediaPlayer.getVideoElement().buffered : null;
+    }
+
+    /**
+     * Whether the element stands right before a hole in what it can play: in a hole, or where its media ends within
+     * `gaps.threshold` with more after it (DodgeGapControllerOverride._shouldIgnoreSeekingState).
+     * @returns {boolean}
+     */
+    function isSeekingBeforeHole() {
+        const element = mediaPlayer && mediaPlayer.getVideoElement ? mediaPlayer.getVideoElement() : null;
+        const ranges = element ? element.buffered : null;
+        if (!ranges) {
+            return false;
+        }
+        const timeInSeconds = element.currentTime;
+        for (let i = 0; i < ranges.length; i++) {
+            if (ranges.end(i) <= timeInSeconds) {
+                continue;
+            }
+            if (ranges.start(i) > timeInSeconds) {
+                return true;
+            }
+            return ranges.end(i) - timeInSeconds <= settings.get().streaming.gaps.threshold && i + 1 < ranges.length;
+        }
+        return false;
+    }
+
+    // A period has begun to play. Its streams tell the playhead clock where their media ends at once: until then the
+    // clock knows the ends the period before reported, which reach into this period's media only where the two are
+    // contiguous, and would wait there. Where the element still stands short of the period, a defended stream's buffer
+    // controller puts it at the period's start, at once from a hole, or once the media before it has played.
+    // A period that was not loaded ahead (a seek of the viewer's cancels the loading) begins to play before its streams'
+    // first requests, when their handlers learn that they are defended, so the representation each stream processor
+    // selected is looked up, as the buffer controller looks it up for its level.
+    function _onPeriodSwitchCompleted() {
+        if (!streamController) {
+            return;
+        }
+        const bufferControllers = streamController.getActiveStreamProcessors()
+            .filter(_isDefendedStreamProcessor)
+            .map((p) => (p.getBufferController ? p.getBufferController() : null))
+            .filter((bc) => !!bc);
+        bufferControllers.forEach((bc) => {
+            if (bc.updateBufferLevel) {
+                bc.updateBufferLevel();
+            }
+        });
+        const mover = bufferControllers.find((bc) => !!bc.playFromPeriodStart);
+        if (mover) {
+            mover.playFromPeriodStart();
+        }
+    }
+
+    function _isDefendedStreamProcessor(streamProcessor) {
+        const dashHandler = streamProcessor.getDashHandler ? streamProcessor.getDashHandler() : null;
+        if (dashHandler && dashHandler.getIsDefended && dashHandler.getIsDefended()) {
+            return true;
+        }
+        return isDefendedRepresentation(streamProcessor.getRepresentation ? streamProcessor.getRepresentation() : null);
+    }
+
+    function _watchPeriodEnd(secondsToEnd) {
+        if (periodEndTimer !== null) {
+            return;
+        }
+        periodEndTimer = setTimeout(_onPeriodEndTimer, Math.min(secondsToEnd * 1000, PERIOD_END_CHECK_IN_MS));
+    }
+
+    // dash.js takes PLAYBACK_ENDED for a period other than the last as that period's end and goes on to the next
+    // (StreamController._onPlaybackEnded), as when its own check finds the real playhead past the period's end, which
+    // holdsPlaybackEnd keeps it from doing first. A seek of the viewer's or a pause has the clock looked at again.
+    function _onPeriodEndTimer() {
+        periodEndTimer = null;
+        const periodInfo = _getEndingPeriodInfo();
+        if (!periodInfo || periodInfo.id === endedPeriodId) {
+            return;
+        }
+        const secondsToEnd = _getSecondsToPeriodEnd(periodInfo);
+        if (secondsToEnd > 0) {
+            _watchPeriodEnd(secondsToEnd);
+        } else if (secondsToEnd === 0 &&
+                !(streamController.getIsStreamSwitchInProgress && streamController.getIsStreamSwitchInProgress())) {
+            logger.debug(`The playhead clock got to the end of period ${periodInfo.id}, ending it`);
+            endedPeriodId = periodInfo.id;
+            eventBus.trigger(events.PLAYBACK_ENDED, { isLast: false });
+        }
+    }
+
+    /**
+     * The last period has finished buffering, and StreamController ends the media
+     * source once this returns, in the same task. Where the playhead clock has got to
+     * the end of the plan, the buffer controllers put the element at the end of its
+     * media first (DodgeBufferControllerOverride.playToTheEnd).
+     * @param {object} e
+     * @private
+     */
+    function _onStreamBufferingCompleted(e) {
+        if (!e || !e.streamInfo || !e.streamInfo.isLast || !streamController) {
+            return;
+        }
+        streamController.getActiveStreamProcessors().forEach((sp) => {
+            const bc = sp.getBufferController && sp.getBufferController();
+            if (bc && bc.playToTheEnd) {
+                bc.playToTheEnd();
+            }
+        });
+    }
+
+    /**
+     * Notes that the element has been put at the end of its media where the
+     * playhead clock got to the end of the plan (DodgeBufferControllerOverride),
+     * until a seek of the viewer's: nothing is left to play then.
+     */
+    function markPlaybackAtPlanEnd() {
+        if (!isPlaybackAtPlanEnd()) {
+            planEndAtInMs = Date.now();
+            isEndedSincePlanEnd = false;
+        }
+    }
+
+    /**
+     * Whether the element has been put at the end of the plan, and no seek of the
+     * viewer's has come since. The gap controller jumps no gap then.
+     * @returns {boolean}
+     */
+    function isPlaybackAtPlanEnd() {
+        return !isNaN(planEndAtInMs);
     }
 
     /**
@@ -1620,14 +2169,25 @@ function DodgeHandler(config) {
         return defenseRegistry.finalizeStream(label, periodIndex, paddingCycles);
     }
     
+    // A page that plays the next video at `ended` attaches it to the same player, which tears the streams down without
+    // a reset: the end of the plan goes with them, or the gap controller would jump no gap of the next source.
     function _onStreamTeardownComplete() {
+        _releaseSourceSettings();
         playheadClock.forget();
+        planEndAtInMs = NaN;
+        isEndedSincePlanEnd = false;
+        viewerSeekFromInSeconds = NaN;
+        clearTimeout(periodEndTimer);
+        periodEndTimer = null;
+        endedPeriodId = null;
+        latestResponseTimeInMs = NaN;
         if (!defenseRegistry.hasContent() && streamState.size === 0) {
             return;
         }
         logger.debug('Source torn down, dropping the defense set it was loaded with');
         defenseRegistry.reset();
         parsedSiblingsByPeriod = null;
+        startBaseUri = null;
         streamState.clear();
     }
 
@@ -1637,13 +2197,23 @@ function DodgeHandler(config) {
         eventBus.off(events.MEDIA_FRAGMENT_PARTIAL, _onPartialSegment, instance);
         eventBus.off(events.PADDING_LOADED, _onPaddingLoaded, instance);
         eventBus.off(events.REPRESENTATION_SWITCHED, _onRepresentationSwitched, instance);
+        eventBus.off(events.BUFFER_REPLACEMENT_STARTED, _onBufferReplacementStarted, instance);
+        eventBus.off(events.STREAM_DEACTIVATED, _onStreamDeactivated, instance);
         eventBus.off(events.STREAM_TEARDOWN_COMPLETE, _onStreamTeardownComplete, instance);
         eventBus.off(events.PLAYBACK_STARTED, _onPlaybackStarted, instance);
         eventBus.off(events.PLAYBACK_PLAYING, _onPlaybackPlaying, instance);
         eventBus.off(events.PLAYBACK_PAUSED, _onPlaybackPaused, instance);
         eventBus.off(events.PLAYBACK_SEEKING, _onPlaybackSeeking, instance);
         eventBus.off(events.PLAYBACK_RATE_CHANGED, _onPlaybackRateChanged, instance);
+        eventBus.off(events.PLAYBACK_ENDED, _onPlaybackEnded, instance);
+        if (events.PERIOD_SWITCH_COMPLETED) {
+            eventBus.off(events.PERIOD_SWITCH_COMPLETED, _onPeriodSwitchCompleted, instance);
+        }
+        if (events.STREAM_BUFFERING_COMPLETED) {
+            eventBus.off(events.STREAM_BUFFERING_COMPLETED, _onStreamBufferingCompleted, instance);
+        }
         eventBus.off(events.SETTING_UPDATED_ABR_ACTIVE_RULES, _keepUnsupportedAbrRulesOff, instance);
+        _releaseSourceSettings();
         if (events.NEED_KEY) {
             eventBus.off(events.NEED_KEY, _onNeedKey, instance);
         }
@@ -1652,8 +2222,16 @@ function DodgeHandler(config) {
         }
         defenseRegistry.reset();
         parsedSiblingsByPeriod = null;
+        startBaseUri = null;
         streamState.clear();
         playheadClock.forget();
+        planEndAtInMs = NaN;
+        viewerSeekFromInSeconds = NaN;
+        isEndedSincePlanEnd = false;
+        clearTimeout(periodEndTimer);
+        periodEndTimer = null;
+        endedPeriodId = null;
+        latestResponseTimeInMs = NaN;
     }
 
     // ************************************************************************
@@ -1669,6 +2247,36 @@ function DodgeHandler(config) {
     // Read by DodgeBufferControllerOverride and by shouldHoldSwitch.
     function getPlayheadClock() {
         return playheadClock;
+    }
+
+    /**
+     * Where the playhead clock stood when the latest seek of the viewer's moved
+     * it, in seconds; NaN before one, and where playback had not started. A
+     * member's real playhead is behind the clock, so dash.js has pruned no
+     * member's media within `bufferToKeep` of it; further back, a member that
+     * still pruned has lost media that one whose buffering had completed keeps
+     * (DodgeBufferControllerOverride.hasBufferAtTime).
+     * @returns {number}
+     */
+    function getViewerSeekFrom() {
+        return viewerSeekFromInSeconds;
+    }
+
+    /**
+     * Whether the extended manifest defends `representation`, by the lookup a
+     * stream's handler makes at the stream's first request
+     * (DashHandler.updateDefendedStreamInfo). A stream that starts during
+     * playback, the next period's, can report a buffer level before that
+     * request, and that level is measured against the playhead clock as its
+     * later ones are, or it would follow the real playhead, and with it each
+     * member's own holes.
+     * @param {Object} representation
+     * @returns {boolean}
+     */
+    // Read by DodgeBufferControllerOverride.
+    function isDefendedRepresentation(representation) {
+        return !!(representation && representation.adaptation && representation.adaptation.period &&
+            defenseRegistry.getDefendedStreamInfo(representation.id, representation.adaptation.period.index));
     }
 
     // Playback has been asked for (dash.js's play(), the element's `play`): the clock
@@ -1696,7 +2304,18 @@ function DodgeHandler(config) {
     // target at once and waits there for the media released after the seek;
     // the element plays again once each member's own appends of it are in.
     function _onPlaybackSeeking(e) {
+        viewerSeekFromInSeconds = playheadClock.getTime(Date.now() / 1000);
         playheadClock.seek(Date.now() / 1000, e ? e.seekTime : NaN);
+        planEndAtInMs = NaN;
+        isEndedSincePlanEnd = false;
+        endedPeriodId = null;
+        // BOLA resets its state at the same event: a refetch's buffer directives must not take it back to where the
+        // plan was before the seek.
+        streamState.forEach(state => state.directivePositions.clear());
+    }
+
+    function _onPlaybackEnded() {
+        isEndedSincePlanEnd = true;
     }
 
     // A synthetic stall halts the real playhead with a rate of 0 when a member's own media runs out;
@@ -1712,10 +2331,11 @@ function DodgeHandler(config) {
     // ************************************************************************
 
     /**
-     * A media type's stream processor in the stream `streamId`, or in the active stream when no stream is named or
-     * the stream controller does not know it. dash.js loads a multi-period presentation's next period while the one
-     * before it plays, so a response, and the switch its ABR check asks about, can belong to a stream that is not
-     * the active one.
+     * A media type's stream processor in the stream `streamId`, or in the active stream when no stream is named.
+     * dash.js loads a multi-period presentation's next period while the one before it plays, so a response, and the
+     * switch its ABR check asks about, can belong to a stream that is not the active one; a stream the stream
+     * controller no longer knows, a period torn down since, has none, so that what its response sets in
+     * motion does not act on the period that plays.
      * @param {string} mediaType
      * @param {string} [streamId]
      * @returns {Object|null}
@@ -1724,18 +2344,23 @@ function DodgeHandler(config) {
         if (!streamController || !mediaType) {
             return null;
         }
-        const stream = streamId && streamController.getStreamById ? streamController.getStreamById(streamId) : null;
-        const processors = stream ? stream.getStreamProcessors() : streamController.getActiveStreamProcessors();
+        let processors = streamController.getActiveStreamProcessors();
+        if (streamId && streamController.getStreamById) {
+            const stream = streamController.getStreamById(streamId);
+            processors = stream ? stream.getStreamProcessors() : [];
+        }
         return processors.find(sp => sp.getType() === mediaType) || null;
     }
 
     /**
-     * A media type's active BufferController, or null.
+     * A media type's BufferController in a stream, the active one if none is given, or null. A multi-period
+     * presentation loads its next period while the one before it plays, each with buffer controllers of its own.
      * @param {string} mediaType
+     * @param {string} [streamId]
      * @returns {Object|null}
      */
-    function getBufferController(mediaType) {
-        const sp = _getStreamProcessor(mediaType);
+    function getBufferController(mediaType, streamId) {
+        const sp = _getStreamProcessor(mediaType, streamId);
         return sp && sp.getBufferController ? sp.getBufferController() : null;
     }
 
@@ -1784,6 +2409,62 @@ function DodgeHandler(config) {
     }
 
     /**
+     * Drop what the media type `mediaType` of the stream `streamId` (every media
+     * type where none is named) has assembled and not yet released, or collected
+     * in pieces. Where the buffer is cleared, that covers media that is no longer
+     * to go in, and the plan fetches again what it needs from where it resumes.
+     * @param {string} streamId
+     * @param {string} [mediaType]
+     */
+    function dropQueued(streamId, mediaType) {
+        const state = streamState.get(streamId);
+        if (!state) {
+            return;
+        }
+        const drop = (queue, typeOf) => {
+            for (let i = queue.length - 1; i >= 0; i--) {
+                if (mediaType === undefined || typeOf(queue[i]) === mediaType) {
+                    queue.splice(i, 1);
+                }
+            }
+        };
+        drop(state.pendingInit, (entry) => entry.mediaType);
+        drop(state.pendingMedia, (entry) => entry.mediaType);
+        drop(state.partialSegments, (piece) => piece.request.mediaType);
+        drop(state.upgradePieces, (piece) => piece.request.mediaType);
+    }
+
+    /**
+     * A switch that replaces the buffer (a switch of the audio track, or a
+     * quality switch the application forces to replace what is buffered)
+     * clears it and asks for media at the playhead. What the media type had
+     * queued or in pieces is another track's, or covers media the replacement
+     * cleared: it is dropped, not released at the representation switch that
+     * follows (_onRepresentationSwitched releases it at a switch that keeps
+     * the buffer), and the new plan fetches from the playhead. A seek of
+     * the viewer's that clears the buffer drops it too.
+     * @param {Object} e
+     */
+    function _onBufferReplacementStarted(e) {
+        dropQueued(e.streamId, e.mediaType);
+    }
+
+    /**
+     * A period's stream deactivated (one loading ahead when a seek of the
+     * viewer's moves elsewhere, the period playback has left, the active one
+     * at a track switch that resets the SourceBuffers or at a decode error's
+     * recovery, a source torn down) has its stream processors reset, and starts
+     * afresh if it comes back: what it had queued or in pieces would be
+     * released into the fresh stream's buffer at its first buffer directive.
+     * @param {Object} e
+     */
+    function _onStreamDeactivated(e) {
+        if (e && e.streamInfo) {
+            dropQueued(e.streamInfo.id);
+        }
+    }
+
+    /**
      * The home representation is about to change. Release what the outgoing one
      * left queued.
      *
@@ -1803,6 +2484,14 @@ function DodgeHandler(config) {
      * segment ahead of time through an init cycle carrying `quality`, in which
      * case the incoming representation's init is appended straight from cache
      * with no request of its own.
+     *
+     * A switch first seen after a seek of the viewer's that cleared the buffer
+     * drops it instead. Such a seek drops what was queued itself, but
+     * not past the plan while cycles remain, where the plan goes on from where
+     * it was: what is queued there lies behind the seek's target, and released
+     * at the switch it went into the cleared buffer, where a member whose
+     * switch came just before the seek had released it before the clear
+     * took it out.
      */
     function _onRepresentationSwitched(e) {
         const state = streamState.get(e.streamId);
@@ -1832,6 +2521,11 @@ function DodgeHandler(config) {
 
         const stale = take(state.pendingInit).concat(take(state.pendingMedia));
         if (stale.length === 0) {
+            return;
+        }
+        if (e.isAfterClearingSeek) {
+            logger.debug('Dropping ' + stale.length + ' queued ' + e.mediaType + ' segments of representation ' +
+                e.previousRepresentationId + ', which a seek that cleared the buffer took out');
             return;
         }
 
@@ -1901,9 +2595,71 @@ function DodgeHandler(config) {
                 // media type -> when its last response arrived, until a schedule tick has run after it.
                 responseTimesInMs: new Map(),
                 upgradePieces: [],
+                // media type -> the segment index its last buffer directive was reported at.
+                directivePositions: new Map(),
             });
         }
         return streamState.get(streamId);
+    }
+
+    /**
+     * Tell the buffer directive listeners (BolaRule's override) of a data buffer
+     * directive, before what it releases is fired: what ABR's state should hear
+     * of the stream in place of its releases. The position is the last
+     * segment index the directive releases, or for a trailing directive the
+     * trailing index it credits, which counts on from one past the member's last
+     * segment; a directive that releases nothing, a resume's refetch, is told at
+     * the last position told, as dash.js tells BOLA of a segment fetched again.
+     * Each is the same in every member of a set, as the representation is: the
+     * one the stream plays, whichever representation the bytes came from.
+     *
+     * @param {string} streamId
+     * @param {Object} request - The request whose response carried the directive.
+     * @param {Object[]} releases - What the directive releases, in release order.
+     */
+    function _reportBufferDirective(streamId, request, releases) {
+        if (bufferDirectiveListeners.size === 0) {
+            return;
+        }
+        const positions = _getStreamState(streamId).directivePositions;
+        let position = request.trailingIndex >= 0 ? request.trailingIndex : -1;
+        releases.forEach((release) => {
+            if (release.event === events.MEDIA_FRAGMENT_LOADED) {
+                position = Math.max(position, release.index);
+            }
+        });
+        if (position < 0) {
+            // Before a stream's first release, and from a seek of the viewer's to the first release after it, dash.js
+            // appends nothing for BOLA to hear either.
+            if (!positions.has(request.mediaType)) {
+                return;
+            }
+            position = positions.get(request.mediaType);
+        }
+        positions.set(request.mediaType, position);
+
+        const representation = request.homeRepresentation || request.representation;
+        const report = {
+            streamId,
+            mediaType: request.mediaType,
+            representation,
+            start: position * representation.segmentDuration,
+            duration: representation.segmentDuration
+        };
+        bufferDirectiveListeners.forEach(listener => listener(report));
+    }
+
+    /**
+     * Hear of every data buffer directive of a defended stream.
+     *
+     * @param {function(Object)} listener - Called with { streamId, mediaType, representation, start, duration }.
+     */
+    function addBufferDirectiveListener(listener) {
+        bufferDirectiveListeners.add(listener);
+    }
+
+    function removeBufferDirectiveListener(listener) {
+        bufferDirectiveListeners.delete(listener);
     }
 
     function _isBufferActive(buffer) {
@@ -1939,35 +2695,34 @@ function DodgeHandler(config) {
 
         // If no Dodge-specific fields are set, this is a vanilla request.
         // Let FragmentController handle it normally.
-        if (request.full === undefined && request.padding === undefined) {
+        if (!isCycleRequest(request)) {
             return;
         }
 
         if (e.error) {
-            // Stall permanently: HTTPLoader already exhausted its retries, so the
-            // segment is genuinely unavailable and rescheduling would just fail
-            // again. The defense runs correctly or not at all.
+            // HTTPLoader has exhausted its retries. The cycle is requested again
+            // after dash.js's retry interval for its type, built from the plan at
+            // the same place (the DashHandler override hears of the failure from
+            // this same event), as dash.js requests a failed segment again, and the
+            // stream does not move on without it: an outage longer than the
+            // retries then costs the time it lasts, not the session. Every member
+            // of a set under the same network sends the same requests through it.
             //
-            // Nulling the sender stops FragmentController, but not everything reads
-            // that field. StreamProcessor._onFragmentLoadingCompleted does not, and
-            // it gates _handleFragmentLoadingError on
-            // `e.error && e.request.serviceLocation`.
-            // So drop the service location too.
+            // dash.js must not handle the failure itself: it would request whatever
+            // it wanted next. Nulling the sender stops FragmentController, but not
+            // everything reads that field. StreamProcessor._onFragmentLoadingCompleted
+            // does not, and it gates _handleFragmentLoadingError on
+            // `e.error && e.request.serviceLocation`. So drop the service location too.
             e.sender = null;
             e.request.serviceLocation = null;
-
-            // Neither is enough for text. The same handler restarts the schedule
-            // timer whenever `currentMediaInfo.isText`, before it reads the error
-            // or the sender, so a fragmented text stream would carry on to the
-            // next cycle. The cycle cursor advanced when this request was built,
-            // so carrying on skips the failed cycle rather than retrying it.
-            //
-            // Record the stall so DodgeScheduleControllerOverride can decline to
-            // schedule anything further for this stream and media type. The flag
-            // lives with the rest of the per-stream state, so a teardown, a reset,
-            // or a new extended manifest clears it along with everything else.
-            _getStreamState(strInfo.id).stalled.add(request.mediaType);
-            logger.error(request.mediaType + ' download failed after all retries; stalling to preserve defense pattern. URL: ' + request.url);
+            const retryIntervalInMs = settings.get().streaming.retryIntervals[request.type];
+            logger.warn(request.mediaType + ' download failed after all retries; requesting the same cycle again in ' +
+                retryIntervalInMs + ' ms. URL: ' + request.url);
+            const sp = _getStreamProcessor(request.mediaType, strInfo.id);
+            const sc = sp ? sp.getScheduleController() : null;
+            if (sc) {
+                sc.startScheduleTimer(retryIntervalInMs);
+            }
             return;
         }
 
@@ -2016,6 +2771,7 @@ function DodgeHandler(config) {
         // The wait before the next request runs from here, not from whenever this
         // response's segments finish appending (getResponseTimeInMs).
         state.responseTimesInMs.set(request.mediaType, Date.now());
+        latestResponseTimeInMs = Date.now();
         // Record the position this response completes (cyclePosition is set by
         // the DashHandler override).
         if (!isInit && request.cyclePosition !== undefined) {
@@ -2190,6 +2946,10 @@ function DodgeHandler(config) {
         }
         secondaryEvents.sort(_releaseOrder);
 
+        if (enableQualityCheck) {
+            _reportBufferDirective(strInfo.id, request, secondaryEvents);
+        }
+
         for (let i = 0; i < secondaryEvents.length; i++) {
             const event = secondaryEvents[i];
             const isLast = primaryIsAppend && i === secondaryEvents.length - 1;
@@ -2297,7 +3057,7 @@ function DodgeHandler(config) {
             logger.debug('Refetched ' + request.mediaType + ' segment ' + request.index + ' is not whole, not offered as an upgrade');
             return;
         }
-        const sp = _getStreamProcessor(request.mediaType);
+        const sp = _getStreamProcessor(request.mediaType, streamId);
         const bc = sp && sp.getBufferController ? sp.getBufferController() : null;
         if (bc && bc.appendUpgrade) {
             // DodgeBufferControllerOverride.appendUpgrade decides whether it
@@ -2419,18 +3179,54 @@ function DodgeHandler(config) {
         return rules;
     }
 
-    function _applyAbrRules() {
-        mediaPlayer.updateSettings({ streaming: { abr: { rules: _unsupportedAbrRules() } } });
+    // Only the rules that change: every change of the active rules has dash.js's ABRRulesCollection build its rules
+    // again, and it adds the application's custom rules (addABRCustomRule) once more each time.
+    function _setAbrRules(rules) {
+        // Settings raises the event for each rule as it sets it, before the next.
+        isSettingAbrRules = true;
+        try {
+            settings.update({ streaming: { abr: { rules } } });
+        } finally {
+            isSettingAbrRules = false;
+        }
+    }
+
+    // An extended manifest accepted: the rules Dodge does not support are turned off, their values kept for when the
+    // source is torn down. A second one before that keeps the first's record, which is the application's.
+    function _holdUnsupportedAbrRules() {
+        const rules = settings.get().streaming.abr.rules;
+        const unsupported = _unsupportedAbrRules();
+        if (!heldAbrRules) {
+            heldAbrRules = {};
+            Object.keys(unsupported).forEach(key => {
+                heldAbrRules[key] = !!(rules[key] && rules[key].active);
+            });
+        }
+        const active = Object.keys(unsupported).filter(key => rules[key] && rules[key].active);
+        if (active.length > 0) {
+            logger.info('ABR rules ' + active.join(', ') + ' turned off while this extended manifest is in force');
+            _setAbrRules(_turnedOff(active));
+        }
+    }
+
+    function _turnedOff(keys) {
+        const rules = {};
+        keys.forEach(key => {
+            rules[key] = { active: false };
+        });
+        return rules;
     }
 
     /**
-     * An application can turn a rule back on at any time: updateSettings, or
-     * resetSettings (which raises no event) and a new source. The rules Dodge
-     * does not support stay off.
+     * While an extended manifest is in force, an application can turn a rule
+     * back on at any time: updateSettings, or resetSettings (which raises no
+     * event) and a new source. The rules Dodge does not support stay off, and
+     * the application's turning one on is kept for when the source is torn
+     * down. Its turning one off is not seen: the rule reads off already,
+     * and the event names no rule.
      */
     function _keepUnsupportedAbrRulesOff() {
-        // Settings raises the event for each rule as it sets it, before the next.
-        if (isTurningAbrRulesOff) {
+        if (isSettingAbrRules || !heldAbrRules) {
             return;
         }
         const rules = settings.get().streaming.abr.rules;
@@ -2439,18 +3235,39 @@ function DodgeHandler(config) {
         if (active.length === 0) {
             return;
         }
+        active.forEach(key => {
+            heldAbrRules[key] = true;
+        });
         logger.warn('ABR rules ' + active.join(', ') + ' turned on, which Dodge does not support; turned off again');
-        isTurningAbrRulesOff = true;
-        try {
-            settings.update({ streaming: { abr: { rules: unsupported } } });
-        } finally {
-            isTurningAbrRulesOff = false;
+        _setAbrRules(_turnedOff(active));
+    }
+
+    // The defended source torn down, or the module reset: what Dodge turned off or on for it goes back to the
+    // application's values.
+    function _releaseSourceSettings() {
+        if (heldAbrRules) {
+            const restored = {};
+            Object.keys(heldAbrRules).forEach(key => {
+                if (heldAbrRules[key]) {
+                    restored[key] = { active: true };
+                }
+            });
+            heldAbrRules = null;
+            if (Object.keys(restored).length > 0) {
+                _setAbrRules(restored);
+            }
+        }
+        if (isHoldingSyntheticStalls) {
+            isHoldingSyntheticStalls = false;
+            settings.update({ streaming: { buffer: { syntheticStallEvents: { enabled: false } } } });
         }
     }
 
     instance = {
         registerExtensions,
         registerEvents,
+        addBufferDirectiveListener,
+        removeBufferDirectiveListener,
         tryProcessExtendedManifest,
         rejectParsedManifest,
         getBufferController,
@@ -2462,16 +3279,30 @@ function DodgeHandler(config) {
         rejectIfTitleShapesTraffic,
         rejectIfRangeDiscovery,
         rejectIfUnshapedTracks,
+        rejectIfSideChannels,
         rejectIfManifestMismatch,
+        rejectIfSameOriginMedia,
         getStreamStats,
+        dropQueued,
         isDodgeActive,
         isDodgeTrailing,
+        holdsPlaybackEnd,
+        holdsGapJump,
+        getElementBufferedRanges,
+        isSeekingBeforeHole,
+        markPlaybackAtPlanEnd,
+        isPlaybackAtPlanEnd,
         shouldPadRequest,
+        isCycleRequest,
         isStalled,
         getLastCompletedCycle,
         getResponseTimeInMs,
+        getLatestResponseTimeInMs,
         clearResponseTime,
         getPlayheadClock,
+        getViewerSeekFrom,
+        isDefendedRepresentation,
+        applySwitchGuard,
         shouldHoldSwitch,
         recordStall,
         setLastInitializedRepresentation,

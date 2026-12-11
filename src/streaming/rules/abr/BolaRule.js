@@ -82,7 +82,7 @@ function BolaRule(config) {
         eventBus.on(MediaPlayerEvents.METRIC_ADDED, _onMetricAdded, instance);
         eventBus.on(MediaPlayerEvents.QUALITY_CHANGE_REQUESTED, _onQualityChangeRequested, instance);
         eventBus.on(MediaPlayerEvents.FRAGMENT_LOADING_ABANDONED, _onFragmentLoadingAbandoned, instance);
-        eventBus.on(Events.MEDIA_FRAGMENT_LOADED, _onMediaFragmentLoaded, instance);
+        eventBus.on(Events.MEDIA_FRAGMENT_LOADED, _onMediaFragmentLoadedDispatch, instance);
         eventBus.on(Events.SETTING_UPDATED_MAX_BITRATE, _onMinMaxBitrateUpdated, instance);
         eventBus.on(Events.SETTING_UPDATED_MIN_BITRATE, _onMinMaxBitrateUpdated, instance);
         eventBus.on(Events.VIDEO_ELEMENT_RESIZED, _onVideoElementResized, instance);
@@ -369,6 +369,15 @@ function BolaRule(config) {
         _checkBolaStateBufferTimeDefault(bolaState, mediaType);
     }
 
+    function _onMediaFragmentLoadedDispatch(e) {
+        instance._onMediaFragmentLoaded(e);
+    }
+
+    /**
+     * A media segment loaded. Exposed in the instance object so it can be overridden by DodgeBolaRuleOverride.
+     * @param {object} e
+     * @private
+     */
     function _onMediaFragmentLoaded(e) {
         if (e && e.chunk && e.chunk.representation.mediaInfo && bolaStateDict[e.streamId]) {
             const bolaState = bolaStateDict[e.streamId][e.chunk.representation.mediaInfo.type];
@@ -639,13 +648,14 @@ function BolaRule(config) {
         eventBus.off(MediaPlayerEvents.METRIC_ADDED, _onMetricAdded, instance);
         eventBus.off(MediaPlayerEvents.QUALITY_CHANGE_REQUESTED, _onQualityChangeRequested, instance);
         eventBus.off(MediaPlayerEvents.FRAGMENT_LOADING_ABANDONED, _onFragmentLoadingAbandoned, instance);
-        eventBus.off(Events.MEDIA_FRAGMENT_LOADED, _onMediaFragmentLoaded, instance);
+        eventBus.off(Events.MEDIA_FRAGMENT_LOADED, _onMediaFragmentLoadedDispatch, instance);
         eventBus.off(Events.SETTING_UPDATED_MAX_BITRATE, _onMinMaxBitrateUpdated, instance);
         eventBus.off(Events.SETTING_UPDATED_MIN_BITRATE, _onMinMaxBitrateUpdated, instance);
         eventBus.off(Events.VIDEO_ELEMENT_RESIZED, _onVideoElementResized, instance);
     }
 
     instance = {
+        _onMediaFragmentLoaded,
         getSwitchRequest,
         handleNewMediaInfo,
         reset

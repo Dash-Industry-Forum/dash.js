@@ -411,17 +411,7 @@ function StreamProcessor(config) {
         }
 
         if (bufferController && e.representationId) {
-            if (dashHandler) {
-                const currentRep = representationController.getCurrentRepresentation();
-                dashHandler.updateDefendedStreamInfo(currentRep);
-            }
-            // Dodge: when a defense is active with remaining init cycles
-            // (primary partials or alternate representation inits), skip the init
-            // cache short-circuit - we need to drive every init cycle through
-            // getInitRequest so the wire shape matches the extended manifest.
-            const isDodgeDefended = dashHandler && dashHandler.getIsDefended && dashHandler.getIsDefended();
-            const hasMoreInitCycles = isDodgeDefended && dashHandler.getRemainingInitCycles() > 0;
-            if (hasMoreInitCycles || !bufferController.appendInitSegmentFromCache(e.representationId)) {
+            if (!instance._appendInitSegmentFromCache(e.representationId)) {
                 const rep = representationController.getCurrentRepresentation();
                 // Dummy init segment (fragmented tracks without initialization segment)
                 if (rep.range === 0) {
@@ -429,9 +419,7 @@ function StreamProcessor(config) {
                     return;
                 }
                 // Init segment not in cache, send new request
-                if (dashHandler) {
-                    dashHandler.updateDefendedStreamInfo(rep);
-                }
+                instance._beforeSegmentRequest(rep);
                 const request = dashHandler ? dashHandler.getInitRequest(currentMediaInfo, rep) : null;
                 if (request) {
                     fragmentModel.executeRequest(request);
@@ -439,13 +427,6 @@ function StreamProcessor(config) {
                     scheduleController.setInitSegmentRequired(true);
                     _noValidRequest();
                 }
-            } else if (isDodgeDefended) {
-                // Dodge: an init segment from dash.js's own cache goes in with no
-                // response behind it, and a defended stream's append does not re-arm
-                // the timer (_onBytesAppended). Arm it here, with the representation
-                // recorded for a tick that comes before the append ends.
-                scheduleController.setLastInitializedRepresentationId(e.representationId);
-                scheduleController.startScheduleTimer(0);
             }
         }
     }
@@ -458,7 +439,7 @@ function StreamProcessor(config) {
      */
     function _onMediaFragmentNeeded(e, rescheduleIfNoRequest = true) {
         // Don't schedule next fragments while updating manifest or pruning to avoid buffer inconsistencies
-        if (playbackController.getIsManifestUpdateInProgress() || bufferController.getIsPruningInProgress()) {
+        if (playbackController.getIsManifestUpdateInProgress() || instance._shouldWaitForPruning()) {
             _noValidRequest();
             return;
         }
@@ -482,10 +463,7 @@ function StreamProcessor(config) {
         if (!isNaN(request.startTime + request.duration)) {
             bufferingTime = request.startTime + request.duration;
         }
-        // Dodge: BOLA's delay would hold a defended stream's request back past the wait that runs from the
-        // response, by an amount that follows BOLA's state of this video.
-        const isDefended = dashHandler && dashHandler.getIsDefended && dashHandler.getIsDefended();
-        request.delayLoadingTime = isDefended ? NaN : new Date().getTime() + scheduleController.getTimeToLoadDelay();
+        request.delayLoadingTime = instance._getDelayLoadingTime();
         scheduleController.setTimeToLoadDelay(0);
         if (!_shouldIgnoreRequest(request)) {
             logger.debug(`Next fragment request url for stream id ${streamInfo.id} and media type ${type} is ${request.url} with request range ${request.range}`);
@@ -508,11 +486,9 @@ function StreamProcessor(config) {
         // There is no point in trying again. We need to adjust the time in order to find a valid request. This can happen if the user/app seeked into a gap.
         // For dynamic manifests this can also happen especially if we jump over the gap in the previous period and are using SegmentTimeline and in case there is a positive eptDelta at the beginning of the period we are stuck.
         try {
-            // Dodge: a defended stream that has gone out is finished, not in a
-            // gap; stepping back would only loop with the gap controller.
             if (settings.get().streaming.gaps.enableSeekFix &&
                 (shouldUseExplicitTimeForRequest || playbackController.getTime() === 0) &&
-                !dashHandler.isDefendedPlanFinished(representation, bufferingTime)) {
+                instance._isSeekFixAllowed(representation, bufferingTime)) {
                 let adjustedTime;
                 if (!isDynamic) {
                     adjustedTime = _getAdjustedTimeForStaticManifest(representation);
@@ -618,7 +594,7 @@ function StreamProcessor(config) {
 
         if (dashHandler) {
             const representation = getRepresentation();
-            dashHandler.updateDefendedStreamInfo(representation);
+            instance._beforeSegmentRequest(representation);
 
             if (shouldUseExplicitTimeForRequest) {
                 request = dashHandler.getSegmentRequestForTime(currentMediaInfo, representation, bufferingTime);
@@ -630,6 +606,69 @@ function StreamProcessor(config) {
         }
 
         return request;
+    }
+
+    /**
+     * Append the representation's init segment from dash.js's cache, if it holds one. Exposed in the instance object
+     * so it can be overridden by DodgeStreamProcessorOverride.
+     * @param {string} representationId
+     * @return {boolean} Whether an init segment was appended, so none is requested
+     * @private
+     */
+    function _appendInitSegmentFromCache(representationId) {
+        return bufferController.appendInitSegmentFromCache(representationId);
+    }
+
+    /**
+     * Called before an init or media segment is requested for the representation; dash.js does nothing here.
+     * Exposed in the instance object so it can be overridden by DodgeStreamProcessorOverride.
+     * @param {object} representation
+     * @private
+     */
+    function _beforeSegmentRequest(/*representation*/) {
+    }
+
+    /**
+     * When the next media request may go out: now plus the delay the schedule controller holds, which BOLA sets.
+     * Exposed in the instance object so it can be overridden by DodgeStreamProcessorOverride.
+     * @return {number} Milliseconds since the epoch, NaN for no delay
+     * @private
+     */
+    function _getDelayLoadingTime() {
+        return new Date().getTime() + scheduleController.getTimeToLoadDelay();
+    }
+
+    /**
+     * Whether a static stream with no request for the time it is buffering at may have that time moved, as for a gap
+     * (`streaming.gaps.enableSeekFix`). Exposed in the instance object so it can be overridden by
+     * DodgeStreamProcessorOverride.
+     * @param {object} representation
+     * @param {number} time - The time requests are generated for
+     * @return {boolean}
+     * @private
+     */
+    function _isSeekFixAllowed(/*representation, time*/) {
+        return true;
+    }
+
+    /**
+     * Whether a media request waits for the buffer's pruning to end. Exposed in the instance object so it can be
+     * overridden by DodgeStreamProcessorOverride.
+     * @return {boolean}
+     * @private
+     */
+    function _shouldWaitForPruning() {
+        return bufferController.getIsPruningInProgress();
+    }
+
+    /**
+     * Whether something other than the end of an append re-arms the schedule timer of this stream. dash.js re-arms it
+     * when an append ends; DodgeStreamProcessorOverride's streams are re-armed at each response instead.
+     * @return {boolean}
+     * @private
+     */
+    function _isScheduledByResponses() {
+        return false;
     }
 
     /**
@@ -707,14 +746,9 @@ function StreamProcessor(config) {
             logger.info('[' + type + '] ' + 'lastInitializedRepresentationId changed to ' + lastInitializedRepresentationId);
         }
 
-        // Dodge: a defended stream's timer is re-armed at each response
-        // (DodgeHandler), and the wait runs from the response. An append ends when
-        // the member's own segment has gone in, which differs between the members
-        // of an anonymity set, so its end does not re-arm the timer.
-        const isDodgeDefended = dashHandler && dashHandler.getIsDefended && dashHandler.getIsDefended();
         if (pendingSwitchToVoRepresentation && pendingSwitchToVoRepresentation.enabled) {
             _prepareForDefaultQualitySwitch(pendingSwitchToVoRepresentation.newRepresentation, pendingSwitchToVoRepresentation.oldRepresentation);
-        } else if (!trackSwitchInProgress && !isDodgeDefended) {
+        } else if (!trackSwitchInProgress && !instance._isScheduledByResponses()) {
             scheduleController.startScheduleTimer(0);
         }
     }
@@ -1124,9 +1158,8 @@ function StreamProcessor(config) {
      */
     function _onFragmentLoadingCompleted(e) {
         logger.info('OnFragmentLoadingCompleted for stream id ' + streamInfo.id + ' and media type ' + type + ' - Url:', e.request ? e.request.url : 'undefined', e.request.range ? ', Range:' + e.request.range : '');
-        
-        const isDodgeDefended = dashHandler && dashHandler.getIsDefended && dashHandler.getIsDefended();
-        if (currentMediaInfo.isText && !isDodgeDefended) {
+
+        if (currentMediaInfo.isText && !instance._isScheduledByResponses()) {
             scheduleController.startScheduleTimer(0);
         }
 
@@ -1645,6 +1678,12 @@ function StreamProcessor(config) {
     }
 
     instance = {
+        _appendInitSegmentFromCache,
+        _beforeSegmentRequest,
+        _getDelayLoadingTime,
+        _isScheduledByResponses,
+        _isSeekFixAllowed,
+        _shouldWaitForPruning,
         checkAndHandleCompletedBuffering,
         clearScheduleTimer,
         createBufferSinks,

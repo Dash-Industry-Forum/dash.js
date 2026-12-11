@@ -503,7 +503,11 @@ function SourceBufferSink(config) {
         if (buffer.updating) {
             return;
         }
-        measurementTrace.push(getTotalBufferedTime());
+        // A detach of the MediaSource (a source switch, a reset) removes a SourceBuffer in the middle of an update, and
+        // the browser still ends the update here, where its buffered ranges can no longer be read.
+        if (!mediaSource || mediaSource.readyState !== 'closed') {
+            measurementTrace.push(getTotalBufferedTime());
+        }
 
         // updating is completed, now we can stop checking and resolve the promise
         _executeCallback();

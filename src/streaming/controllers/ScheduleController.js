@@ -43,7 +43,6 @@ function ScheduleController(config) {
     const abrController = config.abrController;
     const bufferController = config.bufferController;
     const context = this.context;
-    const dashHandler = config.dashHandler;
     const dashMetrics = config.dashMetrics;
     const eventBus = EventBus(context).getInstance();
     const fragmentModel = config.fragmentModel;
@@ -163,29 +162,32 @@ function ScheduleController(config) {
      */
     function _getNextFragment() {
         const currentRepresentation = representationController.getCurrentRepresentation();
-        let remainingInitCycles = dashHandler ? dashHandler.getRemainingInitCycles(currentRepresentation) : -1;
-        const needsInitSegment = initSegmentRequired ||
+        const isInitSegmentNeeded = initSegmentRequired ||
             currentRepresentation.id !== lastInitializedRepresentationId || switchTrack;
+        const initRequestsLeft = instance._getInitRequestsLeft(currentRepresentation, isInitSegmentNeeded);
 
-        // Dodge defended streams can queue multiple init cycles for a single
-        // home representation (e.g. an alt-rep init staged for a later quality
-        // override). The vanilla DashHandler stub returns -1, so the guards here
-        // are a no-op for non-Dodge playback. A quality change or AdaptationSet
-        // switch still takes the init path via the original condition.
-        if (needsInitSegment && remainingInitCycles === 0) {
-            remainingInitCycles = dashHandler.restartInitCycles(currentRepresentation);
-        }
-
-        const dodgeNeedsMoreInits = remainingInitCycles > 0;
-        const qualitySwitchNeedsInit = remainingInitCycles && needsInitSegment;
-        if (dodgeNeedsMoreInits || qualitySwitchNeedsInit) {
-            _initFragmentNeeded(currentRepresentation, remainingInitCycles)
+        // A quality changed occured or we are switching the AdaptationSet. In that case we need to load a new init segment
+        if (initRequestsLeft > 0 || (initRequestsLeft && isInitSegmentNeeded)) {
+            _initFragmentNeeded(currentRepresentation, initRequestsLeft)
         } else {
             _mediaFragmentNeeded()
         }
     }
 
-    function _initFragmentNeeded(currentRepresentation, remainingInitCycles) {
+    /**
+     * How many init requests are still to be made for the representation before media: -1 leaves it to whether an
+     * init segment is needed (one request when it is), 0 asks for none, and more than 0 asks for one now, needed or
+     * not. Exposed in the instance object so it can be overridden by DodgeScheduleControllerOverride, whose streams
+     * can fetch init segments in several requests.
+     * @param {object} representation
+     * @param {boolean} isInitSegmentNeeded - A quality change, a track switch or a reset asks for an init segment
+     * @return {number}
+     */
+    function _getInitRequestsLeft(/*representation, isInitSegmentNeeded*/) {
+        return -1;
+    }
+
+    function _initFragmentNeeded(currentRepresentation, initRequestsLeft) {
         if (switchTrack) {
             logger.debug('Switch track for ' + type + ', representation id = ' + currentRepresentation.id);
             switchTrack = false;
@@ -198,7 +200,8 @@ function ScheduleController(config) {
         );
         shouldCheckPlaybackQuality = false;
         initSegmentRequired = false;
-        if (remainingInitCycles == 1) {
+        // The last of several init requests: the representation counts as initialized from here.
+        if (initRequestsLeft === 1) {
             setLastInitializedRepresentationId(currentRepresentation.id);
         }
     }
@@ -233,7 +236,7 @@ function ScheduleController(config) {
      */
     function _shouldScheduleNextRequest() {
         try {
-            if (!managedMediaSourceAllowsRequest) {
+            if (instance._shouldWaitForStreaming()) {
                 return false;
             }
             const currentRepresentation = representationController.getCurrentRepresentation();
@@ -346,16 +349,8 @@ function ScheduleController(config) {
             const currentRepresentation = (settings.get().streaming.enhancement.enabled) ?
                 representationController.getCurrentCompositeRepresentation() :
                 representationController.getCurrentRepresentation();
-            const streamInfo = currentRepresentation.mediaInfo.streamInfo;
             if (abrController.isPlayingAtTopQuality(currentRepresentation)) {
-                // Dodge: members of an anonymity set do not share their declared durations, so a defended
-                // stream's target follows its plan's length instead, which trailing padding makes the same in
-                // every member (POL-8).
-                const isDefended = dashHandler && dashHandler.getIsDefended && dashHandler.getIsDefended();
-                const longFormThresholdInSeconds = settings.get().streaming.buffer.longFormContentDurationThreshold;
-                const isLongFormContent = isDefended ?
-                    dashHandler.getDefendedPlanDurationInSeconds(currentRepresentation) > longFormThresholdInSeconds :
-                    streamInfo.manifestInfo.duration >= longFormThresholdInSeconds;
+                const isLongFormContent = instance._isLongFormContent(currentRepresentation);
                 return isLongFormContent ? settings.get().streaming.buffer.bufferTimeAtTopQualityLongForm : settings.get().streaming.buffer.bufferTimeAtTopQuality;
             } else {
                 return mediaPlayerModel.getBufferTimeDefaultUnadjusted();
@@ -363,6 +358,26 @@ function ScheduleController(config) {
         } catch (e) {
             return mediaPlayerModel.getBufferTimeDefaultUnadjusted();
         }
+    }
+
+    /**
+     * Whether requests wait because a ManagedMediaSource has asked for no more data (endstreaming) and not yet for
+     * more (startstreaming). Exposed in the instance object so it can be overridden by DodgeScheduleControllerOverride.
+     * @return {boolean}
+     */
+    function _shouldWaitForStreaming() {
+        return !managedMediaSourceAllowsRequest;
+    }
+
+    /**
+     * Whether the content counts as long-form for the buffer target at the top quality. Exposed in the instance object
+     * so it can be overridden by DodgeScheduleControllerOverride.
+     * @param {object} representation
+     * @return {boolean}
+     */
+    function _isLongFormContent(representation) {
+        return representation.mediaInfo.streamInfo.manifestInfo.duration >=
+            settings.get().streaming.buffer.longFormContentDurationThreshold;
     }
 
     function setSwitchTrack(value) {
@@ -492,7 +507,10 @@ function ScheduleController(config) {
         getType,
         initialize,
         reset,
+        _getInitRequestsLeft,
+        _isLongFormContent,
         _shouldClearScheduleTimer,
+        _shouldWaitForStreaming,
         setShouldCheckPlaybackQuality,
         setInitSegmentRequired,
         setLastInitializedRepresentationId,

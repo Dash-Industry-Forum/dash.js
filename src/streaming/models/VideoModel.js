@@ -51,6 +51,7 @@ function VideoModel() {
         element,
         instance,
         logger,
+        playbackRateReadyStateFunction,
         previousPlaybackRate,
         resizeObserver,
         resumeReadyStateFunction,
@@ -127,9 +128,20 @@ function VideoModel() {
         }
 
         // If media element hasn't loaded enough data to play yet, wait until it has
-        waitForReadyState(Constants.VIDEO_ELEMENT_READY_STATES.HAVE_FUTURE_DATA, () => {
+        // Dodge: a newer rate replaces one still waiting, as it would once both had run; the one waiting is kept so
+        // that setElement can take it off the element (see there).
+        _removePlaybackRateListener();
+        playbackRateReadyStateFunction = waitForReadyState(Constants.VIDEO_ELEMENT_READY_STATES.HAVE_FUTURE_DATA, () => {
+            playbackRateReadyStateFunction = null;
             element.playbackRate = value;
         });
+    }
+
+    function _removePlaybackRateListener() {
+        if (playbackRateReadyStateFunction && playbackRateReadyStateFunction.func && playbackRateReadyStateFunction.event) {
+            removeEventListener(playbackRateReadyStateFunction.event, playbackRateReadyStateFunction.func);
+        }
+        playbackRateReadyStateFunction = null;
     }
 
     //TODO Move the DVR window calculations from MediaPlayer to Here.
@@ -210,11 +222,13 @@ function VideoModel() {
     function setElement(value) {
         //add check of value type
         if (value === null || value === undefined || (value && (/^(VIDEO|AUDIO)$/i).test(value.nodeName))) {
-            // Dodge: a stall's end still waiting for the ready state (removeStalledStream) waits on the element
-            // being replaced. Left there, it resumes playback on an element the player no longer has, and reads it
-            // once detached: a player destroyed during a synthetic stall, which Dodge turns on for defended
-            // playback (DodgeHandler), threw from the old element's event.
+            // Dodge: a stall's end still waiting for the ready state (removeStalledStream), and the playback rate
+            // it sets, which waits again if the element has fallen back by then, wait on the element being replaced.
+            // Left there, they resume playback on an element the player no longer has, and read it once detached: a
+            // player destroyed during a synthetic stall, which Dodge turns on for defended playback (DodgeHandler),
+            // or at the end of the media, throws from the old element's event, in the next video a page plays.
             _removeResumeListener();
+            _removePlaybackRateListener();
             element = value;
             _registerResizeObserver(element);
         } else {

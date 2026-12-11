@@ -55,8 +55,8 @@ function InsufficientBufferRule(config) {
         logger = Debug(context).getInstance().getLogger(instance);
         _resetInitialSettings();
         eventBus.on(MediaPlayerEvents.PLAYBACK_SEEKING, _onPlaybackSeeking, instance);
-        eventBus.on(Events.BYTES_APPENDED_END_FRAGMENT, _onBytesAppended, instance);
-        eventBus.on(Events.MEDIA_FRAGMENT_LOADED, _onMediaFragmentLoaded, instance);
+        eventBus.on(Events.BYTES_APPENDED_END_FRAGMENT, _onBytesAppendedDispatch, instance);
+        eventBus.on(Events.MEDIA_FRAGMENT_LOADED, _onMediaFragmentLoadedDispatch, instance);
     }
 
 
@@ -135,42 +135,42 @@ function InsufficientBufferRule(config) {
         _resetInitialSettings();
     }
 
-    // Dodge: a defended stream's segments go in at moments of the video's own, its appends' ends, so
-    // it counts its segments as they are released, at the same buffer directives in every member of an
-    // anonymity set.
-    function _isDodgeActive() {
-        const dodgeHandler = context._dodgeHandler;
-        return !!(dodgeHandler && dodgeHandler.isDodgeActive && dodgeHandler.isDodgeActive());
+    function _onBytesAppendedDispatch(e) {
+        instance._onBytesAppended(e);
     }
 
-    function _countSegment(mediaType, startTime) {
-        if (!isNaN(startTime) && (mediaType === Constants.AUDIO || mediaType === Constants.VIDEO)) {
-            if (bufferStateDict[mediaType].ignoreCount > 0) {
-                bufferStateDict[mediaType].ignoreCount--;
-            }
-        }
+    function _onMediaFragmentLoadedDispatch(e) {
+        instance._onMediaFragmentLoaded(e);
+    }
+
+    /**
+     * A media segment loaded, before its append. The rule counts its first segments as their appends end
+     * (_onBytesAppended) and does nothing here. Exposed in the instance object, as _onBytesAppended is, so they can be
+     * overridden by DodgeInsufficientBufferRuleOverride.
+     * @param {object} e
+     * @private
+     */
+    function _onMediaFragmentLoaded(/*e*/) {
     }
 
     function _onBytesAppended(e) {
-        if (!_isDodgeActive()) {
-            _countSegment(e.mediaType, e.startTime);
-        }
-    }
-
-    function _onMediaFragmentLoaded(e) {
-        if (_isDodgeActive() && e.chunk) {
-            _countSegment(e.mediaType, e.chunk.start);
+        if (!isNaN(e.startTime) && (e.mediaType === Constants.AUDIO || e.mediaType === Constants.VIDEO)) {
+            if (bufferStateDict[e.mediaType].ignoreCount > 0) {
+                bufferStateDict[e.mediaType].ignoreCount--;
+            }
         }
     }
 
     function reset() {
         _resetInitialSettings();
         eventBus.off(MediaPlayerEvents.PLAYBACK_SEEKING, _onPlaybackSeeking, instance);
-        eventBus.off(Events.BYTES_APPENDED_END_FRAGMENT, _onBytesAppended, instance);
-        eventBus.off(Events.MEDIA_FRAGMENT_LOADED, _onMediaFragmentLoaded, instance);
+        eventBus.off(Events.BYTES_APPENDED_END_FRAGMENT, _onBytesAppendedDispatch, instance);
+        eventBus.off(Events.MEDIA_FRAGMENT_LOADED, _onMediaFragmentLoadedDispatch, instance);
     }
 
     instance = {
+        _onBytesAppended,
+        _onMediaFragmentLoaded,
         getSwitchRequest,
         reset
     };

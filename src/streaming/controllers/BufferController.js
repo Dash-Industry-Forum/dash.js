@@ -80,6 +80,7 @@ function BufferController(config) {
         appendedBytesInfo,
         wallclockTicked,
         isPruningInProgress,
+        pruningRange,
         isQuotaExceeded,
         initCache,
         pendingPruningRanges,
@@ -306,7 +307,8 @@ function BufferController(config) {
             initCache.save(e.chunk);
         }
         logger.debug(`Appending init fragment for type ${type}, representationId ${e.chunk.representation.id} and bandwidth ${e.chunk.representation.bandwidth}`);
-        _appendToBuffer(e.chunk);
+        // Returned for the Dodge buffer override, which waits for it before its next append.
+        return _appendToBuffer(e.chunk);
     }
 
     /**
@@ -379,7 +381,7 @@ function BufferController(config) {
 
     function _onAppended(e) {
         if (e.error) {
-            _handleAppendedError(e)
+            instance._handleAppendedError(e)
             return;
         }
 
@@ -391,31 +393,7 @@ function BufferController(config) {
         isQuotaExceeded = false;
         appendedBytesInfo = e.chunk;
 
-        // Dodge: correct the mock buffer for this segment's real duration before
-        // the level is first reported, so nothing reads the uncorrected value.
-        if (appendedBytesInfo && appendedBytesInfo.endFragment) {
-            // Compute actual buffer increment from trace and notify Dodge mock buffer.
-            if (e.trace && e.request && e.request.buffer && !e.request.trail &&
-                    appendedBytesInfo.segmentType === HTTPRequest.MEDIA_SEGMENT_TYPE) {
-                const desiredDuration = appendedBytesInfo.representation.segmentDuration;
-                let actualDuration = 0;
-                if (e.trace.length >= 2) {
-                    let idx = 1;
-                    while (idx < e.trace.length) {
-                        const d = e.trace[idx] - e.trace[idx - 1];
-                        if (d > 0.0 && (isNaN(desiredDuration) || d < 2.0 * desiredDuration)) {
-                            actualDuration = d;
-                            break;
-                        }
-                        idx++;
-                    }
-                }
-                if (actualDuration > 0) {
-                    instance.onBufferCycleLoaded({ representation: appendedBytesInfo.representation, actualDuration,
-                        request: e.request });
-                }
-            }
-        }
+        instance._onAppendEnded(e);
 
         instance.updateBufferLevel();
 
@@ -455,6 +433,12 @@ function BufferController(config) {
         }
     }
 
+    /**
+     * An append ended in an error. Exposed in the instance object so it can be overridden by
+     * DodgeBufferControllerOverride.
+     * @param {object} e
+     * @private
+     */
     function _handleAppendedError(e) {
         // If we receive a QUOTA_EXCEEDED_ERROR_CODE we should adjust the target buffer times to avoid this error in the future.
         if (e.error.code === QUOTA_EXCEEDED_ERROR_CODE) {
@@ -927,10 +911,11 @@ function BufferController(config) {
                 referenceTime = !isNaN(seekTarget) ? seekTarget : 0;
             }
             const tolerance = settings.get().streaming.gaps.jumpGaps && !isNaN(settings.get().streaming.gaps.smallGapLimit) ? settings.get().streaming.gaps.smallGapLimit : NaN;
-            // bufferedAheadInSeconds: real buffered seconds from the playhead (bridging holes <= smallGapLimit) plus
-            // Dodge's mock buffer.
+            // bufferedAheadInSeconds: real buffered seconds from the playhead (bridging holes <= smallGapLimit), as the
+            // level counts them, plus Dodge's mock buffer.
             const realAheadInSeconds = Math.max(instance._getRealBufferLengthInSeconds(referenceTime, tolerance), 0);
-            const bufferedAheadInSeconds = realAheadInSeconds + (mockBuffer || 0);
+            const bufferedAheadInSeconds = instance._getRealLengthForLevelInSeconds(referenceTime, tolerance,
+                realAheadInSeconds) + (mockBuffer || 0);
             // The level the scheduler and ABR read. _getPlayheadLag() is 0 in vanilla dash.js; for a defended stream
             // it is (playhead clock - real playhead), i.e. the level is measured against the clock.
             bufferLevel = Math.max(bufferedAheadInSeconds - instance._getPlayheadLag(), 0);
@@ -944,6 +929,15 @@ function BufferController(config) {
     }
 
     /**
+     * Called when an append has ended, before the buffer level is updated. Exposed in the instance object so it can be
+     * overridden by DodgeBufferControllerOverride, which corrects its own part of the level for the segment's real
+     * duration there, so that nothing reads the level uncorrected.
+     * @param {object} e - What the append resolved with: `chunk`, `trace` and `request`
+     */
+    function _onAppendEnded(/*e*/) {
+    }
+
+    /**
      * Real buffered seconds ahead of `time`, bridging holes up to `tolerance`. Exposed in the instance object so it
      * can be overridden by DodgeBufferControllerOverride, which also bridges the hole a better copy's append leaves in
      * the segment it replaces while that append is under way.
@@ -953,6 +947,20 @@ function BufferController(config) {
      */
     function _getRealBufferLengthInSeconds(time, tolerance) {
         return _getBufferLength(time, tolerance);
+    }
+
+    /**
+     * The real buffered seconds ahead of `time` the level counts; the stall level counts what is buffered there.
+     * Exposed in the instance object so it can be overridden by DodgeBufferControllerOverride, which measures a
+     * defended stream's to where the media it tells the playhead clock about ends: where there is no media at
+     * `time`, that end can lie behind it, and the length is below zero.
+     * @param {number} time
+     * @param {number} tolerance
+     * @param {number} realLengthInSeconds - _getRealBufferLengthInSeconds' length, at least zero
+     * @return {number}
+     */
+    function _getRealLengthForLevelInSeconds(time, tolerance, realLengthInSeconds) {
+        return realLengthInSeconds;
     }
 
     /**
@@ -980,7 +988,9 @@ function BufferController(config) {
     function _checkIfBufferingCompleted() {
         const isLastIdxAppended = maxAppendedIndex >= maximumIndex - 1; // Handles 0 and non 0 based request index
         // To avoid rounding error when comparing, the stream time and buffer level only must be within 5 decimal places
-        const periodBuffered = playbackController.getTimeToStreamEnd(streamInfo) - bufferLevel < 0.00001;
+        // Dodge: the time to the end is measured from the playhead the level is (_getPlayheadLag).
+        const periodBuffered =
+            playbackController.getTimeToStreamEnd(streamInfo) - instance._getPlayheadLag() - bufferLevel < 0.00001;
         if ((isLastIdxAppended || periodBuffered) && !isBufferingCompleted) {
             setIsBufferingCompleted(true);
             logger.debug(`checkIfBufferingCompleted trigger BUFFERING_COMPLETED for stream id ${streamInfo.id} and type ${type}`);
@@ -1171,6 +1181,7 @@ function BufferController(config) {
             const range = pendingPruningRanges.shift();
             logger.debug(`${type}: Removing buffer from: ${range.start} to ${range.end}`);
             isPruningInProgress = true;
+            pruningRange = range;
 
             // If removing buffer ahead current playback position, update maxAppendedIndex
             const currentTime = playbackController.getTime();
@@ -1311,6 +1322,19 @@ function BufferController(config) {
         return isPruningInProgress;
     }
 
+    /**
+     * Whether the pruning under way removes only media behind the playhead, as the background pruning and the
+     * clearing after a QuotaExceededError do, and not a seek's or a switch's clear, which reach past it.
+     * @return {boolean}
+     */
+    function getIsPruningBehindPlayhead() {
+        if (!isPruningInProgress) {
+            return false;
+        }
+        const currentTime = playbackController.getTime();
+        return [pruningRange].concat(pendingPruningRanges).every((range) => !!range && range.end <= currentTime);
+    }
+
     function getTotalBufferedTime() {
         try {
             const ranges = sourceBufferSink.getAllBufferRanges();
@@ -1441,6 +1465,10 @@ function BufferController(config) {
     function onPaddingLoaded() { }
     function onBufferCycleLoaded() { }
     function isTrailingPhaseOpen() { return false; }
+    function holdsStreamEnd() { return false; }
+    function playToTheEnd() { }
+    function playFromPeriodStart() { return false; }
+    function playFromKeptTarget() { }
     function appendUpgrade() { return Promise.resolve(false); }
 
     /**
@@ -1463,10 +1491,13 @@ function BufferController(config) {
 
     instance = {
         _getLevelForBufferState,
+        _handleAppendedError,
         _getMockBufferForStalls,
         _getPlayheadLag,
         _getRealBufferLengthInSeconds,
+        _getRealLengthForLevelInSeconds,
         _getPlayheadStallThreshold,
+        _onAppendEnded,
         _onInitFragmentLoaded,
         _onMediaFragmentLoaded,
         appendInitSegmentFromCache,
@@ -1483,6 +1514,7 @@ function BufferController(config) {
         getContinuousBufferTimeForTargetTime,
         getIsBufferingCompleted,
         getIsPruningInProgress,
+        getIsPruningBehindPlayhead,
         getMediaSource,
         getRangeAt,
         getStreamId,
@@ -1501,6 +1533,10 @@ function BufferController(config) {
         onBufferCycleLoaded,
         onPaddingLoaded,
         isTrailingPhaseOpen,
+        holdsStreamEnd,
+        playToTheEnd,
+        playFromPeriodStart,
+        playFromKeptTarget,
         appendUpgrade,
         reset,
         updateBufferLevel,

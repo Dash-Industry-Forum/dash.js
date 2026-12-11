@@ -465,6 +465,7 @@ function DashHandler(config) {
     function getRemainingInitCycles() { return -1; }
     function restartInitCycles() { return -1; }
     function isDefendedPlanFinished() { return false; }
+    function isPastFinishedPlan() { return false; }
     function getSwitchFloor() { return -Infinity; }
     function getDefendedPlanDurationInSeconds() { return NaN; }
 
@@ -480,6 +481,7 @@ function DashHandler(config) {
         getRemainingInitCycles,
         restartInitCycles,
         isDefendedPlanFinished,
+        isPastFinishedPlan,
         getSwitchFloor,
         getDefendedPlanDurationInSeconds,
         getSegmentRequestForTime,

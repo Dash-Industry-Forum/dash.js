@@ -209,7 +209,7 @@ function GapController() {
                 break;
             }
         }
-        const shouldIgnoreSeekingState = checkSeekingState ? _shouldIgnoreSeekingState() : false;
+        const shouldIgnoreSeekingState = checkSeekingState ? instance._shouldIgnoreSeekingState() : false;
 
         return !trackSwitchInProgress && settings.get().streaming.gaps.jumpGaps && streamController.getActiveStreamProcessors().length > 0 && (!playbackController.isSeeking() || shouldIgnoreSeekingState) && !playbackController.isPaused() && !streamController.getIsStreamSwitchInProgress() &&
             !streamController.getHasMediaOrInitialisationError();
@@ -218,6 +218,7 @@ function GapController() {
     /**
      * There are cases in which we never transition out of the seeking state and still need to jump a gap. For instance if the user seeks right before a gap and video element will not transition out of the seeking state.
      * For now limit this to period boundaries. In this case the current period is completely buffered and we are right before the end of the period.
+     * Exposed in the instance object so it can be overridden by DodgeGapControllerOverride.
      * @private
      */
     function _shouldIgnoreSeekingState() {
@@ -312,6 +313,8 @@ function GapController() {
      * @param {object} jump
      * @param {boolean} jump.isToNextRange - the jump goes to the buffered range after a gap, rather than to the
      * stream end or out of a stall
+     * @param {number} jump.toInSeconds - where the jump goes, where it goes to the next range (NaN otherwise)
+     * @param {number} jump.fromInSeconds - where the playhead is
      * @return {boolean}
      */
     function _shouldJumpGap(/*jump*/) {
@@ -399,14 +402,19 @@ function GapController() {
         const crossedGapEnd = isNaN(seekToPosition) && !jumpTimeoutHandler && instance._shouldSeekCrossedGap()
             ? _getCrossedGapEnd(ranges, currentTime)
             : NaN;
-        if (!isNaN(crossedGapEnd) && instance._shouldJumpGap({ isToNextRange: true })) {
+        const pastPlayheadInSeconds = currentTime + GAP_SEEK_PAST_PLAYHEAD_IN_SECONDS;
+        if (!isNaN(crossedGapEnd) && instance._shouldJumpGap({
+            isToNextRange: true, toInSeconds: pastPlayheadInSeconds, fromInSeconds: currentTime
+        })) {
             decoderRestartTime = NaN;
-            playbackController.seek(currentTime + GAP_SEEK_PAST_PLAYHEAD_IN_SECONDS, true, true);
+            playbackController.seek(pastPlayheadInSeconds, true, true);
             logger.warn(`Seeking past a gap ending at ${crossedGapEnd}, which playback passed by ${currentTime} with no seek`);
             return;
         }
 
-        if (!instance._shouldJumpGap({ isToNextRange: !isNaN(seekToPosition) })) {
+        if (!instance._shouldJumpGap({
+            isToNextRange: !isNaN(seekToPosition), toInSeconds: seekToPosition, fromInSeconds: currentTime
+        })) {
             return;
         }
 
@@ -451,8 +459,15 @@ function GapController() {
                     // Dodge's does (DodgeGapControllerOverride._gapJumpWaitMs). A seek to where
                     // the playhead already is goes nowhere, and some browsers' video decoders
                     // wait at a hole until something seeks and would then stay there.
-                    playbackController.seek(Math.max(seekToPosition + seekOffset,
-                        playbackController.getTime() + GAP_SEEK_PAST_PLAYHEAD_IN_SECONDS), true, true);
+                    const fromInSeconds = playbackController.getTime();
+                    const toInSeconds = Math.max(seekToPosition + seekOffset,
+                        fromInSeconds + GAP_SEEK_PAST_PLAYHEAD_IN_SECONDS);
+                    // Dodge can end playback while the jump waits.
+                    if (!instance._shouldJumpGap({ isToNextRange: true, toInSeconds, fromInSeconds })) {
+                        jumpTimeoutHandler = null;
+                        return;
+                    }
+                    playbackController.seek(toInSeconds, true, true);
                     decoderRestartTime = NaN;
                     const activeStream = streamController.getActiveStream();
                     if (activeStream) {
@@ -471,6 +486,7 @@ function GapController() {
         initialize,
         _shouldJumpGap,
         _shouldSeekCrossedGap,
+        _shouldIgnoreSeekingState,
         _gapJumpWaitMs,
     };
 

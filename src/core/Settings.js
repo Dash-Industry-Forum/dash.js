@@ -574,18 +574,31 @@ import SwitchRequest from '../streaming/rules/SwitchRequest.js';
  * Each of the four numeric settings above must be a non-negative finite number.
  * Anything else - a negative value, NaN, or a quoted number such as '1024' - is
  * rejected and treated as 0, with a warning, rather than coerced. A paddingLengthBase
- * of 0 is in turn reported by strictMode: a warning under 'representation' and
- * 'manifest', and a rejected manifest under 'max'.
+ * of 0 is in turn refused by every strictMode but false, and so is a request the
+ * padding cannot bring to paddingLengthBase: it is not sent.
  * @property {false|'representation'|'manifest'|'max'} [strictMode='representation']
  * Controls fallback behavior when defense info is not available. Note that it is risky to
  * set strictMode to false; this allows representations that don't appear in the extended
  * manifest to play undefended. For almost all use cases, a properly constructed extended
  * manifest should not exclude any representations from the original MPD. Use with care.
  *
- * 'representation': block undefended representations when an extended manifest is active (default)
- * 'manifest': block undefended representations and refuse to play vanilla MPDs
- * 'max': as 'manifest', and additionally reject manifests containing features
- * Dodge cannot shape, such as thumbnail tracks, non-fragmented text, and XLink
+ * 'representation': block undefended representations when an extended manifest is active, refuse
+ * an extended manifest that does not match its MPD or with representations whose byte ranges dash.js
+ * would have to discover, and refuse unset padding and send no request longer than paddingLengthBase
+ * (default)
+ *
+ * 'manifest': as 'representation', and also refuse anything the MPD would fetch outside the plan,
+ * where no cycle shapes it:
+ * - a source with no plan (a vanilla MPD)
+ * - MPD features that fetch on their own: thumbnail tracks, XLink, event streams with network side
+ *   effects, downloaded DVB fonts, and SegmentBase indices
+ *
+ * 'max': as 'manifest', and additionally refuse traffic the padding does not reach, whose effect
+ * depends on servers or a page Dodge cannot see:
+ * - requests to platform endpoints: DRM license requests and DVB reports
+ * - what the browser adds to media requests: CORS preflights for CMCD in header mode, and the page's
+ *   URL and cookies for media on the page's own origin
+ *
  * false: fall back to normal dash.js behavior on a per-representation basis
  *
  * Any other value is rejected and treated as 'max', with a warning, so that a typo

@@ -1099,13 +1099,28 @@ export function getFirstTrailingIndex(stream) {
  * How many indices a plan releases: one past its last real segment, and a trailing index for each trailing
  * buffer directive (_computeReleasesWithTrailing). Trailing padding makes it the same in every member of an
  * anonymity set, whose segment counts differ. NaN for a stream generated during playback, finalized or not,
- * whose length was not known where playback started.
+ * whose length was not known where playback started: what follows the length (the long-form buffer target)
+ * does not change in the middle of a session.
  *
  * @param {Object} stream - A defended stream with a `data` array.
  * @returns {number}
  */
 export function getPlanIndexCount(stream) {
     if (stream['progressiveAtLoad']) {
+        return NaN;
+    }
+    return getFinalizedPlanIndexCount(stream);
+}
+
+/**
+ * getPlanIndexCount for any finalized stream, one generated during playback included once finalizeStream has
+ * settled its length; NaN until then.
+ *
+ * @param {Object} stream - A defended stream with a `data` array.
+ * @returns {number}
+ */
+export function getFinalizedPlanIndexCount(stream) {
+    if (stream['progressive']) {
         return NaN;
     }
     const { firstTrailingIndex, trailingIndexByPosition } = _computeReleasesWithTrailing(stream);
