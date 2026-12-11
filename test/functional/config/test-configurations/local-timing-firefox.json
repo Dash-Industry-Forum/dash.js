@@ -14,7 +14,9 @@
         "media.autoplay.blocking_policy": 0,
         "privacy.reduceTimerPrecision": false,
         "dom.timeout.enable_budget_timer_throttling": false,
-        "dom.min_background_timeout_value": 4
+        "dom.min_background_timeout_value": 4,
+        "browser.safebrowsing.phishing.enabled": false,
+        "browser.safebrowsing.malware.enabled": false
       }
     }
   },

@@ -25,7 +25,8 @@
       "url": "/dodge-media/fixture/bbb_30fps_constant.exmfst.json",
       "includedTestfiles": [
         "dodge/defense-verification",
-        "dodge/defense-stall"
+        "dodge/defense-stall",
+        "dodge/policy-same-origin"
       ],
       "dodgePartialRanges": true
     },
@@ -97,18 +98,19 @@
       "refusal": "representation \"bbb_30fps_1280x720_4000k\" was removed"
     },
     {
-      "name": "BBB Text track MPD (undefended subtitle)",
+      "name": "BBB Text track MPD (sidecar subtitle with no stream entry)",
       "type": "vod",
       "url": "/dodge-media/fixture/bbb_30fps_text.exmfst.json",
       "includedTestfiles": [
-        "dodge/policy-unshaped-tracks",
-        "dodge/policy-text-tracks"
-      ]
+        "dodge/policy-source-refused"
+      ],
+      "refusal": "representation \"bbb_subtitles_en\" in period 0 has no defended stream info"
     },
     {
       "name": "BBB Thumbnails MPD (thumbnail_tile in MPD)",
       "type": "vod",
       "url": "/dodge-media/fixture/bbb_30fps_thumbnails.exmfst.json",
+      "refusal": "thumbnail tracks (",
       "includedTestfiles": [
         "dodge/policy-unshaped-tracks"
       ]
@@ -117,6 +119,7 @@
       "name": "BBB XLink MPD (xlink:href in Period)",
       "type": "vod",
       "url": "/dodge-media/fixture/bbb_30fps_xlink.exmfst.json",
+      "refusal": "XLink references (",
       "includedTestfiles": [
         "dodge/policy-unshaped-tracks"
       ]
@@ -125,6 +128,7 @@
       "name": "BBB DRM MPD (side channel policy DRM)",
       "type": "vod",
       "url": "/dodge-media/fixture/bbb_30fps_drm.exmfst.json",
+      "refusal": "DRM-protected content",
       "includedTestfiles": [
         "dodge/policy-side-channels"
       ]
@@ -146,6 +150,14 @@
         "dodge/player-seek"
       ],
       "dodgeMultiPeriod": true
+    },
+    {
+      "name": "BBB Two audio tracks (an audio language switch)",
+      "type": "vod",
+      "url": "/dodge-media/fixture/bbb_30fps_two_audio.exmfst.json",
+      "includedTestfiles": [
+        "dodge/player-audio-switch"
+      ]
     },
     {
       "name": "BBB Undefended (ABR quality switch)",
@@ -194,7 +206,8 @@
       "type": "vod",
       "url": "/dodge-media/fixture/bbc_ed_fragmented_text.exmfst.json",
       "includedTestfiles": [
-        "dodge/defense-verification"
+        "dodge/defense-verification",
+        "dodge/player-text-off"
       ]
     },
     {

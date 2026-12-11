@@ -26,6 +26,8 @@ const DODGE_STRICT_MODE_ERROR_CODE = 300;
  * - An MPD that asks to be refreshed (SRC-11): dash.js would refetch it at an interval the title chooses.
  * - An MPD with a representation this browser cannot decode (SRC-12): dash.js would drop it, and the title
  *   would play another ladder than its set.
+ * - An MPD with a sidecar text track the extended manifest has no stream entry for (SRC-9): its one request
+ *   would be blocked, and the subtitle would be missing with no error.
  */
 Utils.getTestvectorsForTestcase(TESTCASE).forEach((item) => {
     const mpd = item.url;

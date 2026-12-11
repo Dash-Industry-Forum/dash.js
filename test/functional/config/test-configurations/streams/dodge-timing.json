@@ -37,6 +37,503 @@
             }
         },
         {
+            "name": "Holes in the video or the audio, and a shorter member that trails, at 100 Mbit/s, with dash.js's 30 s buffer target, past which a ManagedMediaSource asks for no more data",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "base",
+                "rate": "c100",
+                "durationS": 64,
+                "reference": "reference",
+                "members": [
+                    "video-holes",
+                    "audio-holes",
+                    "short"
+                ],
+                "repetitions": 2,
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        },
+                        "buffer": {
+                            "bufferTimeDefault": 30,
+                            "bufferTimeAtTopQuality": 30
+                        }
+                    }
+                }
+            }
+        },
+        {
+            "name": "Two periods, with holes in the video or the audio, at 100 Mbit/s",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "periods",
+                "periods": 2,
+                "rate": "c100",
+                "durationS": 64,
+                "reference": "reference",
+                "members": [
+                    "video-holes",
+                    "audio-holes"
+                ],
+                "repetitions": 2,
+                "plainControl": "video-holes",
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        }
+                    }
+                }
+            }
+        },
+        {
+            "name": "Two periods whose buffers are not kept across the switch, with holes in the video or the audio, at 100 Mbit/s",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "periods",
+                "periods": 2,
+                "rate": "c100",
+                "durationS": 64,
+                "reference": "reference",
+                "members": [
+                    "video-holes",
+                    "audio-holes"
+                ],
+                "repetitions": 2,
+                "plainControl": "video-holes",
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        },
+                        "buffer": {
+                            "reuseExistingSourceBuffers": false
+                        }
+                    }
+                }
+            }
+        },
+        {
+            "name": "Two periods, the second from another encoder, so the video's codec changes at the switch, with holes in the video or the audio, at 100 Mbit/s",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "periods-codec",
+                "periods": 2,
+                "rate": "c100",
+                "durationS": 64,
+                "reference": "reference",
+                "members": [
+                    "video-holes",
+                    "audio-holes"
+                ],
+                "repetitions": 2,
+                "plainControl": "video-holes",
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        }
+                    }
+                }
+            }
+        },
+        {
+            "name": "Two periods, with holes in the video or the audio, at 100 Mbit/s, with a seek of the viewer's into the second period and one back into the first",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "periods",
+                "periods": 2,
+                "rate": "c100",
+                "durationS": 64,
+                "playS": 100,
+                "reference": "reference",
+                "members": [
+                    "video-holes",
+                    "audio-holes"
+                ],
+                "repetitions": 2,
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        }
+                    }
+                },
+                "seeks": [
+                    {
+                        "afterS": 10,
+                        "toS": 42
+                    },
+                    {
+                        "afterS": 26,
+                        "toS": 14
+                    }
+                ]
+            }
+        },
+        {
+            "name": "Two periods, members whose first period is two segments short, declared at the set's length, one with holes in its audio, at 100 Mbit/s",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "periods-short",
+                "periods": 2,
+                "rate": "c100",
+                "stalls": true,
+                "durationS": 64,
+                "reference": "reference",
+                "members": [
+                    "short-first",
+                    "short-first-audio-holes"
+                ],
+                "repetitions": 2,
+                "plainControl": "short-first-audio-holes",
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        }
+                    }
+                }
+            }
+        },
+        {
+            "name": "Two periods, members whose first period is two segments short, declared at the set's length, one with holes in its audio, at 100 Mbit/s, with a seek of the viewer's back within the first period while the second loads",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "periods-short",
+                "periods": 2,
+                "rate": "c100",
+                "stalls": true,
+                "durationS": 64,
+                "reference": "reference",
+                "members": [
+                    "short-first",
+                    "short-first-audio-holes"
+                ],
+                "repetitions": 2,
+                "plainControl": "short-first-audio-holes",
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        }
+                    }
+                },
+                "playS": 100,
+                "seeks": [
+                    {
+                        "afterS": 24,
+                        "toS": 18
+                    }
+                ]
+            }
+        },
+        {
+            "name": "Two periods, members whose first period is two segments short, declared at the set's length, one with holes in its audio, at 100 Mbit/s, with a seek of the viewer's back within the first period, further than bufferToKeep, while the second loads",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "periods-short",
+                "periods": 2,
+                "rate": "c100",
+                "stalls": true,
+                "durationS": 64,
+                "reference": "reference",
+                "members": [
+                    "short-first",
+                    "short-first-audio-holes"
+                ],
+                "repetitions": 2,
+                "plainControl": "short-first-audio-holes",
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        }
+                    }
+                },
+                "playS": 110,
+                "seeks": [
+                    {
+                        "afterS": 24,
+                        "toS": 2
+                    }
+                ]
+            }
+        },
+        {
+            "name": "Two periods, members whose first period is two segments short, declared at the set's length, one with holes in its audio, at 100 Mbit/s, with a seek of the viewer's within the first period to past the shorter members' content, while the second loads",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "periods-short",
+                "periods": 2,
+                "rate": "c100",
+                "stalls": true,
+                "durationS": 64,
+                "reference": "reference",
+                "members": [
+                    "short-first",
+                    "short-first-audio-holes"
+                ],
+                "repetitions": 2,
+                "plainControl": "short-first-audio-holes",
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        }
+                    }
+                },
+                "playS": 100,
+                "seeks": [
+                    {
+                        "afterS": 24,
+                        "toS": 28
+                    }
+                ]
+            }
+        },
+        {
+            "name": "Two periods, members whose first period is two segments short, declared at the set's length, one with holes in its audio, at 100 Mbit/s, with a seek of the viewer's from the second period back into the first, past the shorter members' content",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "periods-short",
+                "periods": 2,
+                "rate": "c100",
+                "stalls": true,
+                "durationS": 64,
+                "reference": "reference",
+                "members": [
+                    "short-first",
+                    "short-first-audio-holes"
+                ],
+                "repetitions": 2,
+                "plainControl": "short-first-audio-holes",
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        }
+                    }
+                },
+                "playS": 110,
+                "seeks": [
+                    {
+                        "afterS": 40,
+                        "toS": 28
+                    }
+                ]
+            }
+        },
+        {
+            "name": "Two periods, members whose first period is two segments short, declared at the set's length, one with holes in its audio, at 100 Mbit/s, with seeks of the viewer's from the first period into the second, back into the first, and from the first's trailing padding into the second's last segment",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "periods-short",
+                "periods": 2,
+                "rate": "c100",
+                "stalls": true,
+                "durationS": 64,
+                "reference": "reference",
+                "members": [
+                    "short-first",
+                    "short-first-audio-holes"
+                ],
+                "repetitions": 2,
+                "plainControl": "short-first-audio-holes",
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        }
+                    }
+                },
+                "playS": 110,
+                "seeks": [
+                    {
+                        "afterS": 20,
+                        "toS": 40
+                    },
+                    {
+                        "afterS": 30,
+                        "toS": 10
+                    },
+                    {
+                        "afterS": 46,
+                        "toS": 60
+                    }
+                ]
+            }
+        },
+        {
+            "name": "Two periods of 64 s, members whose first period is six segments short, declared at the set's length, one with holes in its audio, at 100 Mbit/s, with a seek of the viewer's into the shorter members' trailing padding of the first period, and a second to just before the segment the first resumed at, where the reference's gap controller jumps to its media",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "periods-long-short",
+                "periods": 2,
+                "rate": "c100",
+                "stalls": true,
+                "durationS": 128,
+                "reference": "reference",
+                "members": [
+                    "short-first",
+                    "short-first-audio-holes"
+                ],
+                "repetitions": 2,
+                "plainControl": "short-first-audio-holes",
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        }
+                    }
+                },
+                "playS": 130,
+                "seeks": [
+                    {
+                        "afterS": 10,
+                        "toS": 45
+                    },
+                    {
+                        "afterS": 12,
+                        "toS": 43
+                    }
+                ]
+            }
+        },
+        {
+            "name": "Two periods, members whose last period is two segments short, one with holes in its audio, at 100 Mbit/s",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "periods-short-last",
+                "periods": 2,
+                "rate": "c100",
+                "stalls": true,
+                "durationS": 64,
+                "reference": "reference",
+                "members": [
+                    "short-last",
+                    "short-last-audio-holes"
+                ],
+                "repetitions": 2,
+                "plainControl": "short-last-audio-holes",
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        }
+                    }
+                },
+                "playS": 100
+            }
+        },
+        {
+            "name": "Two periods, members whose last period is two segments short, one with holes in its audio, at 100 Mbit/s, with a seek of the viewer's back within the first period while the second loads, and one from the shorter members' trailing padding at the end of the second back into its content",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "periods-short-last",
+                "periods": 2,
+                "rate": "c100",
+                "stalls": true,
+                "durationS": 64,
+                "reference": "reference",
+                "members": [
+                    "short-last",
+                    "short-last-audio-holes"
+                ],
+                "repetitions": 2,
+                "plainControl": "short-last-audio-holes",
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        }
+                    }
+                },
+                "playS": 150,
+                "seeks": [
+                    {
+                        "afterS": 24,
+                        "toS": 10
+                    },
+                    {
+                        "afterS": 74,
+                        "toS": 40
+                    }
+                ]
+            }
+        },
+        {
             "name": "Members that append different amounts, or through a quality override, at 100 Mbit/s and dash.js's poll",
             "type": "vod",
             "url": "/dodge-timing/",
@@ -52,7 +549,7 @@
                     "high",
                     "override"
                 ],
-                "repetitions": 3,
+                "repetitions": 5,
                 "compareSendTimes": false,
                 "memberSettings": {
                     "low": {
@@ -102,7 +599,7 @@
                     "high",
                     "override"
                 ],
-                "repetitions": 3,
+                "repetitions": 5,
                 "compareSendTimes": false,
                 "memberSettings": {
                     "low": {
@@ -176,6 +673,47 @@
                         }
                     }
                 }
+            }
+        },
+        {
+            "name": "Switches with prefetching under a rate that dips and recovers mid-session, better copies going in with the level at the target",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "abr-dip",
+                "rate": "dip",
+                "durationS": 128,
+                "reference": "reference",
+                "members": [
+                    "video-holes"
+                ],
+                "repetitions": 2,
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        },
+                        "abr": {
+                            "autoSwitchBitrate": {
+                                "video": true
+                            },
+                            "throughput": {
+                                "averageCalculationMode": "throughputCalculationModeArithmeticMean"
+                            }
+                        },
+                        "lastBitrateCachingInfo": {
+                            "enabled": false
+                        },
+                        "lastMediaSettingsCachingInfo": {
+                            "enabled": false
+                        }
+                    }
+                },
+                "expectUpgradeAfterS": 30
             }
         },
         {
@@ -279,6 +817,411 @@
             }
         },
         {
+            "name": "Holes in the video or the audio, at 100 Mbit/s, with a seek of the viewer's past the buffered media into a segment whose media starts later in the members with holes, and a second to within smallGapLimit of that segment's nominal start and further than that from those members' media",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "base",
+                "rate": "c100",
+                "durationS": 64,
+                "reference": "reference",
+                "members": [
+                    "video-holes",
+                    "audio-holes"
+                ],
+                "repetitions": 2,
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        }
+                    }
+                },
+                "seeks": [
+                    {
+                        "afterS": 4,
+                        "toS": 50
+                    },
+                    {
+                        "afterS": 8,
+                        "toS": 46.65
+                    }
+                ]
+            }
+        },
+        {
+            "name": "Holes in the video or the audio, at 100 Mbit/s, with a seek of the viewer's past the buffered media into a segment whose media starts later in the members with holes, and a second to just short of that media, within the segment's nominal span",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "base",
+                "rate": "c100",
+                "durationS": 64,
+                "reference": "reference",
+                "members": [
+                    "video-holes",
+                    "audio-holes"
+                ],
+                "repetitions": 2,
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        }
+                    }
+                },
+                "seeks": [
+                    {
+                        "afterS": 4,
+                        "toS": 50
+                    },
+                    {
+                        "afterS": 8,
+                        "toS": 48.15
+                    }
+                ]
+            }
+        },
+        {
+            "name": "Holes in the video or the audio, at 100 Mbit/s, with a seek of the viewer's past the buffered media into a segment whose media starts later in the members with holes, and a second within the video segment's nominal span and before the audio segment's",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "base",
+                "rate": "c100",
+                "durationS": 64,
+                "reference": "reference",
+                "members": [
+                    "video-holes",
+                    "audio-holes"
+                ],
+                "repetitions": 2,
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        }
+                    }
+                },
+                "seeks": [
+                    {
+                        "afterS": 4,
+                        "toS": 50
+                    },
+                    {
+                        "afterS": 8,
+                        "toS": 48.05
+                    }
+                ]
+            }
+        },
+        {
+            "name": "Holes in the video or the audio, at 100 Mbit/s, with a seek of the viewer's back into a hole in the audio of the member with holes there",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "base",
+                "rate": "c100",
+                "durationS": 64,
+                "reference": "reference",
+                "members": [
+                    "video-holes",
+                    "audio-holes"
+                ],
+                "repetitions": 2,
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        }
+                    }
+                },
+                "seek": {
+                    "afterS": 20,
+                    "toS": 12.1
+                }
+            }
+        },
+        {
+            "name": "Holes in the video or the audio, and a shorter member that trails, at 100 Mbit/s, with a seek of the viewer's past the buffered media to just short of the media of the members with holes, and past the end of the shorter member's own content",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "base",
+                "rate": "c100",
+                "stalls": true,
+                "durationS": 64,
+                "reference": "reference",
+                "members": [
+                    "video-holes",
+                    "audio-holes",
+                    "short"
+                ],
+                "repetitions": 2,
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        }
+                    }
+                },
+                "seek": {
+                    "afterS": 4,
+                    "toS": 48.15
+                }
+            }
+        },
+        {
+            "name": "A member whose content ends four segments early, at 100 Mbit/s, with a seek of the viewer's past the buffered media to past the end of its own video and within its audio",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "base",
+                "rate": "c100",
+                "stalls": true,
+                "durationS": 64,
+                "reference": "reference",
+                "members": [
+                    "short"
+                ],
+                "repetitions": 2,
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        }
+                    }
+                },
+                "seek": {
+                    "afterS": 4,
+                    "toS": 48.05
+                }
+            }
+        },
+        {
+            "name": "A member whose content ends four segments early, at 100 Mbit/s, with a seek of the viewer's past the buffered media to the end of its seek bar",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "base",
+                "rate": "c100",
+                "stalls": true,
+                "durationS": 64,
+                "reference": "reference",
+                "members": [
+                    "short"
+                ],
+                "repetitions": 2,
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        }
+                    }
+                },
+                "seek": {
+                    "afterS": 4,
+                    "toS": 48.25
+                }
+            }
+        },
+        {
+            "name": "A member whose content ends four segments early, at 100 Mbit/s, with a seek of the viewer's past the buffered media to the nominal end of its own content",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "base",
+                "rate": "c100",
+                "stalls": true,
+                "durationS": 64,
+                "reference": "reference",
+                "members": [
+                    "short"
+                ],
+                "repetitions": 2,
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        }
+                    }
+                },
+                "seek": {
+                    "afterS": 4,
+                    "toS": 48
+                }
+            }
+        },
+        {
+            "name": "Holes in the video or the audio, at 100 Mbit/s, with a seek of the viewer's to the end of the seek bar, past every member's media, while the plan goes out",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "base",
+                "rate": "c100",
+                "durationS": 64,
+                "reference": "reference",
+                "members": [
+                    "video-holes",
+                    "audio-holes"
+                ],
+                "repetitions": 2,
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        }
+                    }
+                },
+                "seek": {
+                    "afterS": 20,
+                    "toS": 64.25
+                }
+            }
+        },
+        {
+            "name": "Holes in the video or the audio, at 100 Mbit/s, with a seek of the viewer's to the end of the seek bar, past every member's media, once the plan has gone out",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "base",
+                "rate": "c100",
+                "durationS": 64,
+                "reference": "reference",
+                "members": [
+                    "video-holes",
+                    "audio-holes"
+                ],
+                "repetitions": 2,
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        }
+                    }
+                },
+                "seek": {
+                    "afterS": 58,
+                    "toS": 64.25
+                }
+            }
+        },
+        {
+            "name": "Every member's audio ending 0.4 s past its nominal end with dash.js's append window off, one with holes in its video and one in its audio, at 10 Mbit/s, with a seek of the viewer's to the end of the seek bar, past the plan, while a video request is under way",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "past-end",
+                "rate": "c10",
+                "durationS": 64,
+                "reference": "reference",
+                "members": [
+                    "video-holes",
+                    "audio-holes"
+                ],
+                "repetitions": 2,
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "buffer": {
+                            "useAppendWindow": false
+                        },
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        }
+                    }
+                },
+                "seek": {
+                    "afterS": 50.5,
+                    "underway": "video",
+                    "underwayMs": 3,
+                    "toS": 64.8
+                }
+            }
+        },
+        {
+            "name": "Holes in the video and a shorter member, with prefetching, at 100 Mbit/s, with a seek of the viewer's back further than dash.js keeps behind the playhead and a switch of the page's to the other representation in the same task, before dash.js handles the seek",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "abr",
+                "rate": "c100",
+                "durationS": 64,
+                "playS": 100,
+                "reference": "reference",
+                "members": [
+                    "video-holes",
+                    "short"
+                ],
+                "repetitions": 2,
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        },
+                        "lastBitrateCachingInfo": {
+                            "enabled": false
+                        },
+                        "lastMediaSettingsCachingInfo": {
+                            "enabled": false
+                        }
+                    }
+                },
+                "seek": {
+                    "afterS": 35,
+                    "toS": 4,
+                    "switchAfter": true
+                }
+            }
+        },
+        {
             "name": "Members that append different amounts, or through a quality override, at 100 Mbit/s, with a seek of the viewer's past the buffered media",
             "type": "vod",
             "url": "/dodge-timing/",
@@ -336,6 +1279,67 @@
                 "seek": {
                     "afterS": 16,
                     "toS": 34
+                }
+            }
+        },
+        {
+            "name": "Members that append different amounts, or through a quality override, at 100 Mbit/s, with a seek of the viewer's past the buffered media to just past a segment's nominal start",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "append",
+                "rate": "c100",
+                "durationS": 64,
+                "reference": "low",
+                "members": [
+                    "high",
+                    "override"
+                ],
+                "repetitions": 3,
+                "compareSendTimes": true,
+                "memberSettings": {
+                    "low": {
+                        "streaming": {
+                            "abr": {
+                                "initialBitrate": {
+                                    "video": 1100
+                                }
+                            }
+                        }
+                    },
+                    "high": {
+                        "streaming": {
+                            "abr": {
+                                "initialBitrate": {
+                                    "video": 5000
+                                }
+                            }
+                        }
+                    },
+                    "override": {
+                        "streaming": {
+                            "abr": {
+                                "initialBitrate": {
+                                    "video": 5000
+                                }
+                            }
+                        }
+                    }
+                },
+                "compareBufferDirectives": false,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        }
+                    }
+                },
+                "seek": {
+                    "afterS": 16,
+                    "toS": 36.25
                 }
             }
         },
@@ -451,6 +1455,74 @@
             }
         },
         {
+            "name": "A member whose content ends eight segments early, at 100 Mbit/s, with a seek of the viewer's back further than dash.js keeps behind the playhead, where the shorter member, its buffering complete, has pruned nothing",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "base",
+                "rate": "c100",
+                "durationS": 64,
+                "playS": 100,
+                "reference": "reference",
+                "members": [
+                    "shorter"
+                ],
+                "repetitions": 3,
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        }
+                    }
+                },
+                "seek": {
+                    "afterS": 35,
+                    "toS": 4
+                }
+            }
+        },
+        {
+            "name": "A member whose content ends eight segments early, at 100 Mbit/s, with two seeks of the viewer's back in quick succession, the second within bufferToKeep of where the first put the playhead and further back than dash.js keeps behind where the first came from",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "base",
+                "rate": "c100",
+                "durationS": 64,
+                "playS": 100,
+                "reference": "reference",
+                "members": [
+                    "shorter"
+                ],
+                "repetitions": 3,
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        }
+                    }
+                },
+                "seeks": [
+                    {
+                        "afterS": 35,
+                        "toS": 22
+                    },
+                    {
+                        "afterS": 38,
+                        "toS": 6
+                    }
+                ]
+            }
+        },
+        {
             "name": "A member whose content ends eight segments early, under a rate that falls below the video's while it trails, so that the reference's playhead waits for video",
             "type": "vod",
             "url": "/dodge-timing/",
@@ -475,9 +1547,6 @@
                             "defaultTimeout": 20
                         }
                     }
-                },
-                "openMembers": {
-                    "shorter": "while the reference's playhead waits for video, the member's trailing credit drains on and its audio padding goes out ahead of the reference's audio (SET-4, pending)"
                 }
             }
         },

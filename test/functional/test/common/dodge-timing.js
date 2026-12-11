@@ -34,6 +34,14 @@ const SUPERSEDED_MS = 2;
 // A wait for media longer than this is a stall, not the playhead crossing a hole.
 const STALL_MS = 500;
 
+// The media types whose segment can end just past a seek's target, each a short wait as the element plays again.
+const MEDIA_TYPES_RESUMED = 2;
+
+// A defended source's duration stands this far past the end of its media until the end of the plan (END-14), and a
+// member whose content has ended stands up to END_S short of the end of its media while its trailing padding goes out.
+const DURATION_PAST_MEDIA_S = 0.25;
+const END_S = 0.25;
+
 // A seek of the viewer's goes in a quiet stretch: no media request open, and none sent for this long,
 // longer than the wait between two requests of a burst.
 const SEEK_QUIET_MS = 150;
@@ -81,8 +89,14 @@ function _recordRequests(record) {
                 request.loadendMs = performance.now();
                 request.status = this.status;
                 const body = this.response;
-                request.bytes = body && typeof body.byteLength === 'number' ? body.byteLength
-                    : (typeof body === 'string' ? body.length : NaN);
+                // A request a seek aborts brings no body: Chrome gives its response as null and Firefox as an
+                // empty buffer. Both are no bytes, so the members' sizes compare alike in either browser.
+                if (body === null || body === undefined) {
+                    request.bytes = 0;
+                } else {
+                    request.bytes = typeof body.byteLength === 'number' ? body.byteLength
+                        : (typeof body === 'string' ? body.length : NaN);
+                }
                 // The plan the session played, to find its buffer directives afterwards.
                 if (request.path.endsWith('manifest.json') && typeof body === 'string') {
                     try {
@@ -147,10 +161,14 @@ function _batches(plan, seedDirectives, batchDirectives) {
  * @param {Object} options - `set`, `member`, `kind` ('defended' or 'plain'), `rate`, `settings`,
  *        `durationS` (the reference presentation's), `playS` (how long a session plays, the presentation
  *        and what seeks add; `durationS` if not given), `limitS` (stop after this much playback), `seeks` (each
- *        `{ afterS, toS }`, a seek of the viewer's to `toS`, `afterS` after the first request, or `{ afterS, byS }`,
- *        to the middle of the segment `byS` past the playhead; `seek` for one), `segmentS` (the segment length
- *        `byS` rounds to), `progressive` (`{ seedDirectives, batchDirectives, appendAtS }`: the member's plan
- *        delivered as a seed and then in batches, batch k `appendAtS[k]` after the first request).
+ *        `{ afterS, toS }`, a seek of the viewer's to `toS`, `afterS` after the page had the session's manifest
+ *        (_manifestMs), or `{ afterS, byS }`, to the middle of the segment `byS` past the playhead; `seek` for one;
+ *        with `underway`, a media type, a seek goes `underwayMs` after the first request of that type sent `afterS` or
+ *        later, while that request is under way, rather than at a quiet moment; with `switchAfter`, the page switches
+ *        the video to another representation in the same task, before dash.js handles the seek),
+ *        `segmentS` (the segment length `byS` rounds to), `progressive` (`{ seedDirectives, batchDirectives,
+ *        appendAtS }`: the member's plan delivered as a seed and then in batches, batch k `appendAtS[k]` after the
+ *        page had the manifest).
  * @returns {Promise<Object>} The session's record.
  */
 export async function playSession(item, options) {
@@ -175,7 +193,9 @@ export async function playSession(item, options) {
         levels: [],
         frames: [],
         qualities: [],
-        appends: []
+        appends: [],
+        // Each better copy the runtime put in place of a buffered segment (SW-7): the segment and the playhead then.
+        upgrades: []
     };
 
     const playerAdapter = initializeDashJsAdapterWithoutAttachSource(item, options.settings);
@@ -185,24 +205,32 @@ export async function playSession(item, options) {
 
     const events = dashjs.MediaPlayer.events;
     const onEvent = (name) => (e) => record.events.push({ name, ms: performance.now(), time: video.currentTime,
-        mediaType: e && e.mediaType ? e.mediaType : null });
+        mediaType: e && e.mediaType ? e.mediaType : null,
+        isLast: e && typeof e.isLast === 'boolean' ? e.isLast : null,
+        fromStreamId: e && e.fromStreamInfo ? e.fromStreamInfo.id : null });
     const handlers = {};
     ['PLAYBACK_STARTED', 'PLAYBACK_PLAYING', 'PLAYBACK_WAITING', 'PLAYBACK_STALLED', 'PLAYBACK_SEEKING',
-        'PLAYBACK_SEEKED', 'PLAYBACK_ENDED', 'BUFFER_EMPTY', 'BUFFER_LOADED'].forEach((name) => {
+        'PLAYBACK_SEEKED', 'PLAYBACK_ENDED', 'BUFFER_EMPTY', 'BUFFER_LOADED', 'PERIOD_SWITCH_STARTED',
+        'PERIOD_SWITCH_COMPLETED'].forEach((name) => {
         handlers[name] = onEvent(name);
         player.on(events[name], handlers[name]);
     });
-    const onLevel = (e) => record.levels.push({ ms: performance.now(), mediaType: e.mediaType, level: e.bufferLevel });
+    const onLevel = (e) => record.levels.push({ ms: performance.now(), mediaType: e.mediaType, streamId: e.streamId,
+        level: e.bufferLevel });
     player.on(events.BUFFER_LEVEL_UPDATED, onLevel);
     const onQuality = (e) => record.qualities.push({ ms: performance.now(), mediaType: e.mediaType,
         to: e.newRepresentation ? e.newRepresentation.id : null });
     player.on(events.QUALITY_CHANGE_REQUESTED, onQuality);
 
     let ended = false;
-    const onEnded = () => {
-        ended = true;
+    const onEnded = (e) => {
+        ended = ended || _isPlaybackEnd(e);
     };
     player.on(events.PLAYBACK_ENDED, onEnded);
+    // The element's own end, which a page may act on as well as on dash.js's PLAYBACK_ENDED.
+    const onElementEnded = () => record.events.push({ name: 'ELEMENT_ENDED', ms: performance.now(),
+        time: video.currentTime, mediaType: null });
+    video.addEventListener('ended', onElementEnded);
 
     // The frames the element has shown, sampled often enough that a still of a few frames is seen.
     const frameTimer = setInterval(() => {
@@ -211,10 +239,12 @@ export async function playSession(item, options) {
             paused: video.paused, frames: quality ? quality.totalVideoFrames : NaN });
     }, 50);
 
-    // Each seek goes `afterS` after the session's first request, which is where its send times are measured
+    // Each seek goes `afterS` after the page had the session's manifest, which is where its send times are measured
     // from, or, if a burst is under way then, once it is over: every member's bursts come at the same points,
     // so every member seeks between the same two of them. A seek `byS` past the playhead goes to the middle of
-    // that segment, so playheads a hole apart still seek to the same segment.
+    // that segment, so playheads a hole apart still seek to the same segment. A seek with `underway` goes instead
+    // while a request is under way, the same request in every member, which the seek's abort then cuts off; the
+    // SEEK event names the request and whether it was still under way.
     const seeks = (options.seeks || (options.seek ? [options.seek] : [])).slice();
     const segmentS = options.segmentS || 4;
     let seekTimer = null;
@@ -223,16 +253,39 @@ export async function playSession(item, options) {
             const media = record.requests.filter((r) => _mediaType(r.path));
             return media.every((r) => r.loadendMs !== undefined && performance.now() - r.sendMs >= SEEK_QUIET_MS);
         };
+        // The first request of the seek's `underway` media type sent `afterS` after the manifest or later.
+        const underwayRequest = (seek, manifestMs) => record.requests.find((r) =>
+            _mediaType(r.path) === seek.underway && r.sendMs - manifestMs >= seek.afterS * 1000);
         seekTimer = setInterval(() => {
-            const first = record.requests[0];
-            if (!first || performance.now() - first.sendMs < seeks[0].afterS * 1000 || !isQuiet()) {
+            const manifestMs = _manifestMs(record);
+            if (manifestMs === undefined || performance.now() - manifestMs < seeks[0].afterS * 1000) {
+                return;
+            }
+            const request = seeks[0].underway ? underwayRequest(seeks[0], manifestMs) : null;
+            if (seeks[0].underway ? !request || performance.now() - request.sendMs < (seeks[0].underwayMs || 0)
+                : !isQuiet()) {
                 return;
             }
             const seek = seeks.shift();
             const to = seek.byS !== undefined
                 ? (Math.floor((video.currentTime + seek.byS) / segmentS) + 0.5) * segmentS : seek.toS;
-            record.events.push({ name: 'SEEK', ms: performance.now(), time: video.currentTime, to, mediaType: null });
+            const event = { name: 'SEEK', ms: performance.now(), time: video.currentTime, to, mediaType: null };
+            if (request) {
+                event.underway = { path: request.path, range: request.range, open: request.loadendMs === undefined };
+            }
+            record.events.push(event);
             player.seek(to);
+            // A switch the page makes in the same task, before dash.js handles the seek: the new representation's
+            // first request comes after the seek, as one does where ABR decides in that moment.
+            if (seek.switchAfter) {
+                event.switchAfter = true;
+                const current = player.getCurrentRepresentationForType('video');
+                const other = player.getRepresentationsByType('video').find((r) => !current || r.id !== current.id);
+                if (other) {
+                    event.switchedTo = other.id;
+                    player.setRepresentationForTypeById('video', other.id);
+                }
+            }
             if (!seeks.length) {
                 clearInterval(seekTimer);
                 seekTimer = null;
@@ -240,15 +293,17 @@ export async function playSession(item, options) {
         }, 1);
     }
 
-    // The batches of a progressive plan, at fixed times after the first request: the same moments in every member.
+    // The batches of a progressive plan, at fixed times after the page had the manifest: the same moments in every
+    // member.
     let appendTimer = null;
     if (batches) {
         const times = progressive.appendAtS;
         let k = 0;
         const finalized = {};
         appendTimer = setInterval(() => {
-            const first = record.requests[0];
-            if (!first || performance.now() - first.sendMs < times[Math.min(k, times.length - 1)] * 1000) {
+            const manifestMs = _manifestMs(record);
+            const dueMs = times[Math.min(k, times.length - 1)] * 1000;
+            if (manifestMs === undefined || performance.now() - manifestMs < dueMs) {
                 return;
             }
             // From the last time on, everything left goes at once.
@@ -306,7 +361,15 @@ export async function playSession(item, options) {
     player.off(events.BUFFER_LEVEL_UPDATED, onLevel);
     player.off(events.QUALITY_CHANGE_REQUESTED, onQuality);
     player.off(events.PLAYBACK_ENDED, onEnded);
+    video.removeEventListener('ended', onElementEnded);
     restore();
+    // The runtime logs each better copy it puts in at warning level, which the adapter keeps.
+    (playerAdapter.getLogEvents()[dashjs.Debug.LOG_LEVEL_WARNING] || []).forEach((line) => { // jshint ignore:line
+        const upgrade = /Upgraded (\w+) segment (\d+) to \S+ at playhead ([\d.]+)/.exec(String(line));
+        if (upgrade) {
+            record.upgrades.push({ mediaType: upgrade[1], index: Number(upgrade[2]), playheadS: Number(upgrade[3]) });
+        }
+    });
     playerAdapter.destroy();
 
     try {
@@ -350,13 +413,30 @@ function _isAbortedBySeek(record, request) {
 }
 
 /**
- * The session's requests of one media type, by send time: each with its time relative to the session's first
- * request (the manifest), when its response was complete, the response length, the file within the member's
+ * When the page had the session's manifest, the response to its first request (an extended manifest, its seed, or a
+ * plain session's MPD), where the session's times are measured from; undefined until then. Before that moment the
+ * runtime has nothing of the session's, while the request can reach the origin, or the response the page, tens of
+ * milliseconds later in one session than in another (the request 20 to 25 ms later in one or two sessions of a run,
+ * in Chrome and in Firefox), a delay that every later request of the session would carry if its times were measured
+ * from the request's send.
+ */
+function _manifestMs(record) {
+    const first = record.requests[0];
+    if (!first) {
+        return undefined;
+    }
+    return first.doneMs !== undefined ? first.doneMs : first.loadendMs;
+}
+
+/**
+ * The session's requests of one media type, by send time: each with its time from when the page had the session's
+ * manifest (_manifestMs), when its response was complete, the response length, the file within the member's
  * directory, and whether it fetched an init segment.
  */
 export function wireSequence(record, mediaType) {
     const all = record.requests.filter((r) => !_isAbortedBySeek(record, r)).sort((a, b) => a.sendMs - b.sendMs);
-    const t0 = all.length ? all[0].sendMs : 0;
+    const manifestMs = _manifestMs(record);
+    const t0 = manifestMs !== undefined ? manifestMs : 0;
     return all.map((r) => {
         const path = r.path.substring(r.path.indexOf(PREFIX) + PREFIX.length).split('/').slice(4).join('/');
         return {
@@ -369,6 +449,42 @@ export function wireSequence(record, mediaType) {
             range: r.range
         };
     }).filter((r) => r.mediaType === mediaType);
+}
+
+// Whether a PLAYBACK_ENDED ends playback: in a source of more than one period, dash.js fires it at the end of each
+// period as well, with `isLast` set only at the last one's.
+function _isPlaybackEnd(e) {
+    return !e || e.isLast !== false;
+}
+
+/**
+ * The session's PLAYBACK_ENDED events that end its playback, leaving out those at the end of a period before the last.
+ */
+export function playbackEndedEvents(record) {
+    return record.events.filter((e) => e.name === 'PLAYBACK_ENDED' && _isPlaybackEnd(e));
+}
+
+/**
+ * When the session's playback ended, from when the page had its manifest, as its send times are; NaN if it did not
+ * end: dash.js's PLAYBACK_ENDED, or with `name` 'ELEMENT_ENDED' the element's own `ended`.
+ */
+export function endedMs(record, name = 'PLAYBACK_ENDED') {
+    const ended = record.events.find((e) => e.name === name && _isPlaybackEnd(e));
+    const manifestMs = _manifestMs(record);
+    return ended && manifestMs !== undefined ? ended.ms - manifestMs : NaN;
+}
+
+/**
+ * When the session went on from one period to the next, from when the page had its manifest, as its send times are:
+ * dash.js's PERIOD_SWITCH_STARTED from a period, which leaves out the switch to the first.
+ */
+export function periodSwitchesMs(record) {
+    const manifestMs = _manifestMs(record);
+    if (manifestMs === undefined) {
+        return [];
+    }
+    return record.events.filter((e) => e.name === 'PERIOD_SWITCH_STARTED' && e.fromStreamId !== null)
+        .map((e) => e.ms - manifestMs);
 }
 
 /**
@@ -386,7 +502,7 @@ export function sameSizes(a, b) {
 
 /**
  * Request by request, how much later the second session sent each request than the first, both measured
- * from their own first request. A constant offset cancels; a step or drift is a leak.
+ * from when the page had its manifest. A constant offset cancels; a step or drift is a leak.
  */
 export function sendDeltas(a, b) {
     const n = Math.min(a.length, b.length);
@@ -496,30 +612,132 @@ function _playingMs(record) {
     return playing ? playing.ms : NaN;
 }
 
+// When the playhead a session's level is measured against began to move. A defended stream's level is measured
+// against the playhead clock, which stands where playback starts until each media type that has reported says its
+// media goes past there, the first report at which every media type that has reported a level reports one above 0.
+// The element's `playing` follows by as long as the browser's decoders take to start: a few milliseconds in Chrome
+// and Firefox, 50 to 75 ms in WebKitGTK, and up to 20 ms more or less from one session to the next there, which
+// says nothing about the level. A plain stream's level is measured against the element's playhead, which moves
+// from `playing`.
+function _levelOriginMs(record) {
+    if (record.kind !== 'defended') {
+        return _playingMs(record);
+    }
+    const levels = record.levels.filter((l) => typeof l.level === 'number');
+    const hasMedia = {};
+    for (const l of levels) {
+        if (l.streamId !== levels[0].streamId) {
+            continue;
+        }
+        hasMedia[l.mediaType] = l.level > 0;
+        if (Object.keys(hasMedia).every((type) => hasMedia[type])) {
+            return l.ms;
+        }
+    }
+    return _playingMs(record);
+}
+
 // Each seek of the viewer's, from when it was asked for until the element played again (Infinity if it never did).
+// The level after it is measured from when it was asked for (`fromMs`).
 function _seekWindows(record) {
     return record.events.filter((e) => e.name === 'SEEK').map((seek) => {
-        const resumed = record.events.find((e) => e.name === 'PLAYBACK_PLAYING' && e.ms > seek.ms);
-        return { ms: seek.ms, resumedMs: resumed ? resumed.ms : Infinity };
+        return { ms: seek.ms, fromMs: seek.ms, resumedMs: _resumedMs(record, seek.ms, _seekedMs(record, seek.ms)) };
     });
+}
+
+// Where the element played on through a seek without waiting for media, the seek's end: WebKit fires no `playing`
+// then, since its readyState never fell, and the next PLAYBACK_PLAYING may be a later seek's. NaN where the element
+// waited before the seek ended, or played (PLAYBACK_PLAYING) within STALL_MS of its end, as Chrome and Firefox do.
+function _seekedMs(record, ms) {
+    const seeked = record.events.find((e) => e.name === 'PLAYBACK_SEEKED' && e.ms > ms);
+    if (!seeked || record.events.some((e) => e.name === 'PLAYBACK_WAITING' && e.ms > ms && e.ms <= seeked.ms)) {
+        return NaN;
+    }
+    const playing = record.events.find((e) => e.name === 'PLAYBACK_PLAYING' && e.ms > ms);
+    return playing && playing.ms - seeked.ms <= STALL_MS ? NaN : seeked.ms;
+}
+
+// When the element played again after `ms`: dash.js resumes each media type at the segment that holds the target,
+// and where one type's segment ends just past it, the element plays that far and waits for that type's next segment,
+// the playhead clock with it (a seek from 35 s back to 4 s played 40 ms and waited 235 ms for audio in every session).
+// Such a wait, one per media type at most, starts and ends within STALL_MS; a longer one is a stall, which
+// _firstStallMs reads as one, and the window ends at the play before it. `seekedMs`, where a seek's element
+// played on through it (_seekedMs), stands for the play.
+function _resumedMs(record, ms, seekedMs = NaN) {
+    let resumed = isNaN(seekedMs) ? _lastPlaying(record, record.events.find((e) => e.name === 'PLAYBACK_PLAYING' &&
+        e.ms > ms)) : { ms: seekedMs };
+    for (let k = 0; resumed && k < MEDIA_TYPES_RESUMED; k++) {
+        const from = resumed.ms;
+        const wait = record.events.find((e) => e.name === 'PLAYBACK_WAITING' && e.ms > from);
+        const next = wait ? record.events.find((e) => e.name === 'PLAYBACK_PLAYING' && e.ms > wait.ms) : null;
+        if (!wait || wait.ms - from > STALL_MS || !next || next.ms - wait.ms > STALL_MS) {
+            return from;
+        }
+        resumed = _lastPlaying(record, next);
+    }
+    return resumed ? resumed.ms : Infinity;
+}
+
+// `playing`, or a later PLAYBACK_PLAYING that follows it within STALL_MS with no PLAYBACK_WAITING between and finds
+// the element where `playing` left it: the element did not play in between. Firefox can fire the `waiting` that
+// follows a seek's first `playing` before the seek's `seeked` instead, and `playing` again once the media has come,
+// about half a second later (in a two-period vector's first seek, references and members alike), so the first
+// `playing` does not end the wait.
+function _lastPlaying(record, playing) {
+    let last = playing;
+    while (last) {
+        const after = record.events.slice(record.events.indexOf(last) + 1)
+            .find((e) => e.name === 'PLAYBACK_PLAYING' || e.name === 'PLAYBACK_WAITING');
+        if (!after || after.name !== 'PLAYBACK_PLAYING' || after.ms - last.ms > STALL_MS || after.time !== last.time) {
+            return last;
+        }
+        last = after;
+    }
+    return last;
+}
+
+/**
+ * The stretches in which the element waits for media at a place the test chose, not the plan: from a seek of the
+ * viewer's until it plays again (_seekWindows), and from a switch to another period that does not keep the buffers
+ * until it plays again. dash.js resets the element at such a switch (the vector's settings turn
+ * `reuseExistingSourceBuffers` or `useChangeType` off), and it plays again once every media type's first segment of
+ * the next period is in; until then the playhead clock waits at the period's start, as after a seek, and the media
+ * type whose first segment came first holds a level that the wall clock carries on. The level after such a switch
+ * is measured from PERIOD_SWITCH_COMPLETED (`fromMs`), when the next period's stream exists: until then dash.js
+ * waits for the browser to open the new MediaSource, which takes as long as the browser happens to take.
+ */
+function _heldWindows(record) {
+    const windows = _seekWindows(record);
+    const buffer = record.settings && record.settings.streaming && record.settings.streaming.buffer;
+    if (!buffer || (buffer.reuseExistingSourceBuffers !== false && buffer.useChangeType !== false)) {
+        return windows;
+    }
+    // In time order: a stretch between two of them is measured from the one that begins it.
+    return windows.concat(record.events.filter((e) => e.name === 'PERIOD_SWITCH_STARTED' && e.fromStreamId !== null)
+        .map((sw) => {
+            const completed = record.events.find((e) => e.name === 'PERIOD_SWITCH_COMPLETED' && e.ms >= sw.ms);
+            return { ms: sw.ms, fromMs: completed ? completed.ms : sw.ms, resumedMs: _resumedMs(record, sw.ms) };
+        })).sort((x, y) => x.ms - y.ms);
 }
 
 /**
  * Where the buffered media ends against the wall clock since playback began: the level the player reported
- * plus the time elapsed since PLAYBACK_PLAYING, one point per report. A report that another follows within
- * SUPERSEDED_MS is left out: around an append, the player reports the level more than once in a row, and the
- * first can see the new media before the mock buffer has been corrected for it, or part of the segment. No
- * scheduler tick runs in between.
+ * plus the time elapsed since the playhead it is measured against began to move (_levelOriginMs), one point
+ * per report. A report that another follows within SUPERSEDED_MS is left out: around an append, the player
+ * reports the level more than once in a row, and the first can see the new media before the mock buffer has
+ * been corrected for it, or part of the segment. No scheduler tick runs in between.
  */
-function _bufferedEndTrace(record, mediaType) {
-    const playingMs = _playingMs(record);
+function _bufferedEndTrace(record, mediaType, streamId) {
+    const originMs = _levelOriginMs(record);
     // From a seek of the viewer's until the element plays again, the playhead the level is measured against stands
-    // at the target, so the end follows the wall clock there and says nothing about when the plan's media came.
-    const windows = _seekWindows(record);
+    // at the target, so the end follows the wall clock there and says nothing about when the plan's media came; so
+    // too at a switch to another period that resets the element (_heldWindows).
+    const windows = _heldWindows(record);
     const isHeld = (ms) => windows.some((w) => ms >= w.ms && ms <= w.resumedMs);
     const reports = record.levels
-        .filter((l) => l.mediaType === mediaType && l.ms > playingMs && typeof l.level === 'number' && !isHeld(l.ms))
-        .map((l) => ({ ms: l.ms - playingMs, level: l.level, end: l.level + (l.ms - playingMs) / 1000 }));
+        .filter((l) => l.mediaType === mediaType && l.streamId === streamId && l.ms > originMs &&
+            typeof l.level === 'number' && !isHeld(l.ms))
+        .map((l) => ({ ms: l.ms - originMs, level: l.level, end: l.level + (l.ms - originMs) / 1000 }));
     return reports.filter((r, i) => i === reports.length - 1 || reports[i + 1].ms - r.ms >= SUPERSEDED_MS);
 }
 
@@ -529,18 +747,20 @@ function _bufferedEndTrace(record, mediaType) {
  * in an instant, and the reports come at most a few hundred milliseconds apart, so a rise of more than
  * RELEASE_STEP_S from one report to the next starts a new plateau, and so does a seek of the viewer's, which moves
  * the playhead the level is measured against. Reports with almost nothing buffered are left out: the reported level
- * cannot fall below zero, so there the end follows the wall clock, not the media.
+ * cannot fall below zero, so there the end follows the wall clock, not the media. In a session of more than one
+ * period each period's stream reports a level of its own, and the plateaus are those of `streamId`'s reports, by
+ * default the first stream that reported one.
  */
-export function bufferedEndPlateaus(record, mediaType) {
+export function bufferedEndPlateaus(record, mediaType, streamId = _streamIds(record, record, mediaType)[0]) {
     // A report made while a release is being appended can catch part of the segment in the buffer; the
     // next report, a millisecond later, has all of it. Such a plateau is not a level anything acts on.
-    return _allPlateaus(record, mediaType).filter((p) => p.endMs - p.startMs >= MIN_PLATEAU_MS);
+    return _allPlateaus(record, mediaType, streamId).filter((p) => p.endMs - p.startMs >= MIN_PLATEAU_MS);
 }
 
 // bufferedEndPlateaus, short plateaus included.
-function _allPlateaus(record, mediaType) {
-    const trace = _bufferedEndTrace(record, mediaType).filter((p) => p.level > 0.1);
-    const seeksMs = _seekWindows(record).map((w) => w.ms - _playingMs(record));
+function _allPlateaus(record, mediaType, streamId) {
+    const trace = _bufferedEndTrace(record, mediaType, streamId).filter((p) => p.level > 0.1);
+    const seeksMs = _heldWindows(record).map((w) => w.fromMs - _levelOriginMs(record));
     const plateaus = [];
     let current = [];
     const close = () => {
@@ -572,18 +792,20 @@ function _allPlateaus(record, mediaType) {
  * session and further apart in another, where the network delayed a response, and the level between them is a
  * plateau in one session only; left out there, every plateau after it would be compared with the wrong one.
  */
-function _comparablePlateaus(record, other, mediaType) {
-    const others = bufferedEndPlateaus(other, mediaType);
-    return _allPlateaus(record, mediaType).filter((p) => p.endMs - p.startMs >= MIN_PLATEAU_MS ||
+function _comparablePlateaus(record, other, mediaType, streamId) {
+    const others = bufferedEndPlateaus(other, mediaType, streamId);
+    return _allPlateaus(record, mediaType, streamId).filter((p) => p.endMs - p.startMs >= MIN_PLATEAU_MS ||
         others.some((q) => Math.abs(q.value - p.value) < RELEASE_STEP_S &&
             Math.abs(q.startMs - p.startMs) < SAME_PLATEAU_MS));
 }
 
 /**
- * Two sessions' plateaus compared one by one. Returns the largest difference between their values, before a seek
- * of the viewer's and after it (`afterSeekValueMs`), and the largest spread within a plateau in either, all in
- * milliseconds. After a seek, values are measured from the seek: when the viewer asks for it is the test's,
- * not the member's.
+ * Two sessions' plateaus compared one by one, stretch by stretch: from playback's start to a seek of the viewer's,
+ * and from each seek to the next, the first plateau of a stretch with the other session's first, as far as both go.
+ * Returns the largest difference between their values, before a seek of the viewer's and after it
+ * (`afterSeekValueMs`), and the largest spread within a plateau in either, all in milliseconds. After a seek, values
+ * are measured from the seek: when the viewer asks for it is the test's, not the member's. So too after a switch to
+ * another period that resets the element, measured from when the next period's stream exists (_heldWindows).
  *
  * This is the quantity the scheduler decides on. A defended stream's level is measured against a playhead
  * that runs on the wall clock, so its buffered end against the wall clock holds still between releases and
@@ -593,6 +815,42 @@ function _comparablePlateaus(record, other, mediaType) {
  * all of them.
  */
 export function plateauParity(a, b, mediaType) {
+    // In a source of more than one period, each period's stream reports a level of its own, the next one's from when
+    // it starts loading while the one before still plays: their plateaus are compared stream by stream.
+    const streamIds = _streamIds(a, b, mediaType);
+    const parities = (streamIds.length ? streamIds : [undefined])
+        .map((streamId) => Object.assign(_streamPlateauParity(a, b, mediaType, streamId), { streamId }));
+    if (parities.length === 1) {
+        return parities[0];
+    }
+    const worst = parities.reduce((x, y) => (y.valueMs > x.valueMs ? y : x));
+    const sum = (f) => parities.reduce((total, p) => total + f(p), 0);
+    return {
+        n: sum((p) => p.n),
+        counts: [sum((p) => p.counts[0]), sum((p) => p.counts[1])],
+        valueMs: worst.valueMs,
+        afterSeekValueMs: Math.max(...parities.map((p) => p.afterSeekValueMs)),
+        spreadMs: Math.max(...parities.map((p) => p.spreadMs)),
+        at: worst.at,
+        streamId: worst.streamId,
+        untilMs: worst.untilMs
+    };
+}
+
+// The streams that reported a level for `mediaType` in either session: `a`'s in the order it first reported them,
+// then any only `b` reported.
+function _streamIds(a, b, mediaType) {
+    const ids = [];
+    a.levels.concat(b.levels).filter((l) => l.mediaType === mediaType).forEach((l) => {
+        if (ids.indexOf(l.streamId) < 0) {
+            ids.push(l.streamId);
+        }
+    });
+    return ids;
+}
+
+// plateauParity within one stream.
+function _streamPlateauParity(a, b, mediaType, streamId) {
     // The last plateau runs past the end of the defended stream, where the level only drains and the sessions
     // end at different points of it, and so does anything after either session's last media request: no request
     // is left to read the level. A stall stops the playhead the level is measured against while the wall 
@@ -600,53 +858,87 @@ export function plateauParity(a, b, mediaType) {
     // each stall lasted, which differs between two sessions of one member by tens of milliseconds;
     // plateaus from then on are left out.
     const untilMs = Math.min(_firstStallMs(a), _firstStallMs(b), _lastMediaRequestMs(a), _lastMediaRequestMs(b));
-    const pa = _comparablePlateaus(a, b, mediaType).slice(0, -1).filter((p) => p.endMs < untilMs);
-    const pb = _comparablePlateaus(b, a, mediaType).slice(0, -1).filter((p) => p.endMs < untilMs);
-    const n = Math.min(pa.length, pb.length);
-    const seeksA = _seekWindows(a).map((w) => w.ms - _playingMs(a));
-    const seeksB = _seekWindows(b).map((w) => w.ms - _playingMs(b));
-    // The latest seek before `ms`, undefined before the first.
-    const seekBefore = (seeks, ms) => seeks.filter((seekMs) => seekMs <= ms).pop();
+    const pa = _comparablePlateaus(a, b, mediaType, streamId).slice(0, -1).filter((p) => p.endMs < untilMs);
+    const pb = _comparablePlateaus(b, a, mediaType, streamId).slice(0, -1).filter((p) => p.endMs < untilMs);
+    const seeksA = _heldWindows(a).map((w) => w.fromMs - _levelOriginMs(a));
+    const seeksB = _heldWindows(b).map((w) => w.fromMs - _levelOriginMs(b));
+    // The seeks before `ms`.
+    const seeksBefore = (seeks, ms) => seeks.filter((seekMs) => seekMs <= ms);
+    // A stretch can end with a plateau one session has and the other does not: once its plan has gone out, a period
+    // other than the last whose media runs on without a hole into the next period's, loaded ahead into the same
+    // SourceBuffers, reports the next period's releases in its own level, while a set-mate whose period is shorter
+    // than its set's, a hole after its media, does not. Paired across the seek after it, every plateau from there on
+    // went with the wrong one.
+    //
+    // And a stretch after a seek can begin with a plateau one session has and the other does not. Each session leaves
+    // out its reports from a seek until its element plays again (_bufferedEndTrace), and an element can play again
+    // later in one session than in another while the levels the plan's requests follow are alike: in Chrome a member's
+    // element played again a segment after the reference's, its first plateau after the seek left out; and a member
+    // sought into the trailing padding of an earlier period shorter than its set's plays again only at the next
+    // period's start. There a session drops its first plateau, the lower measured from the seek, where it began while
+    // the other session's element was still held after the seek; a plateau begun after both played again stays, and
+    // so does a difference in where they stand.
+    const windowsA = _heldWindows(a);
+    const windowsB = _heldWindows(b);
+    const heldForMs = (windows, k) => (windows[k] ? windows[k].resumedMs - windows[k].fromMs : 0);
+    const paired = [];
+    for (let k = 0; k <= Math.max(seeksA.length, seeksB.length); k++) {
+        const qa = pa.filter((p) => seeksBefore(seeksA, p.startMs).length === k);
+        const qb = pb.filter((p) => seeksBefore(seeksB, p.startMs).length === k);
+        while (k > 0 && qa.length && qb.length) {
+            const d = (qa[0].value * 1000 - seeksA[k - 1]) - (qb[0].value * 1000 - seeksB[k - 1]);
+            if (d <= -RELEASE_STEP_S * 1000 && qa[0].startMs - seeksA[k - 1] < heldForMs(windowsB, k - 1)) {
+                qa.shift();
+            } else if (d >= RELEASE_STEP_S * 1000 && qb[0].startMs - seeksB[k - 1] < heldForMs(windowsA, k - 1)) {
+                qb.shift();
+            } else {
+                break;
+            }
+        }
+        for (let i = 0; i < Math.min(qa.length, qb.length); i++) {
+            paired.push([qa[i], qb[i]]);
+        }
+    }
     let valueMs = 0;
     let afterSeekValueMs = 0;
     let spreadMs = 0;
     let at = -1;
-    for (let i = 0; i < n; i++) {
-        const seekA = seekBefore(seeksA, pa[i].startMs);
-        const seekB = seekBefore(seeksB, pb[i].startMs);
+    paired.forEach(([p, q], i) => {
+        spreadMs = Math.max(spreadMs, p.spreadMs, q.spreadMs);
+        const seekA = seeksBefore(seeksA, p.startMs).pop();
+        const seekB = seeksBefore(seeksB, q.startMs).pop();
         if (seekA !== undefined || seekB !== undefined) {
-            const d = Math.abs((pa[i].value * 1000 - (seekA || 0)) - (pb[i].value * 1000 - (seekB || 0)));
-            afterSeekValueMs = Math.max(afterSeekValueMs, d);
-            spreadMs = Math.max(spreadMs, pa[i].spreadMs, pb[i].spreadMs);
-            continue;
+            afterSeekValueMs = Math.max(afterSeekValueMs,
+                Math.abs((p.value * 1000 - (seekA || 0)) - (q.value * 1000 - (seekB || 0))));
+            return;
         }
-        const d = Math.abs(pa[i].value - pb[i].value) * 1000;
+        const d = Math.abs(p.value - q.value) * 1000;
         if (d > valueMs) {
             valueMs = d;
             at = i;
         }
-        spreadMs = Math.max(spreadMs, pa[i].spreadMs, pb[i].spreadMs);
-    }
-    return { n, counts: [pa.length, pb.length], valueMs, afterSeekValueMs, spreadMs, at, untilMs };
+    });
+    return { n: paired.length, counts: [pa.length, pb.length], valueMs, afterSeekValueMs, spreadMs, at, untilMs };
 }
 
-// When the session's last media request went out, after playback began.
+// When the session's last media request went out, from where the level is measured (_levelOriginMs).
 function _lastMediaRequestMs(record) {
     const media = record.requests.filter((r) => _mediaType(r.path));
-    return media.length ? Math.max(...media.map((r) => r.sendMs)) - _playingMs(record) : Infinity;
+    return media.length ? Math.max(...media.map((r) => r.sendMs)) - _levelOriginMs(record) : Infinity;
 }
 
 /**
  * When, after playback began, the playhead first waited for media for more than STALL_MS short of the
- * presentation's end; Infinity if it never did. Shorter waits are the playhead crossing a hole, which the
- * level does not see; waiting at the end, while a member whose content has ended sends its trailing
- * padding, is what the trailing phase is for.
+ * presentation's end, from where the level is measured (_levelOriginMs); Infinity if it never did. Shorter
+ * waits are the playhead crossing a hole, which the level does not see; waiting at the end, while a member
+ * whose content has ended sends its trailing padding, is what the trailing phase is for.
  */
 function _firstStallMs(record) {
     const playingMs = _playingMs(record);
     const duration = record.frames.length ? record.frames[record.frames.length - 1].duration : NaN;
-    // A seek of the viewer's waits for the target's media; that is not a stall.
-    const windows = _seekWindows(record);
+    // A seek of the viewer's waits for the target's media, and a switch that resets the element for the next
+    // period's; that is not a stall.
+    const windows = _heldWindows(record);
     for (let i = 0; i < record.events.length; i++) {
         const e = record.events[i];
         if (e.name !== 'PLAYBACK_WAITING' || e.ms <= playingMs || e.time >= duration - 0.25) {
@@ -657,7 +949,7 @@ function _firstStallMs(record) {
         }
         const resumed = record.events.slice(i + 1).find((later) => later.name === 'PLAYBACK_PLAYING');
         if (!resumed || resumed.ms - e.ms > STALL_MS) {
-            return e.ms - playingMs;
+            return e.ms - _levelOriginMs(record);
         }
     }
     return Infinity;
@@ -675,7 +967,7 @@ export function longestStillMs(record, { whilePlaying = false } = {}) {
     let lastFrames = null;
     let lastTime = null;
     for (const sample of record.frames) {
-        const atEnd = !isNaN(sample.duration) && sample.time >= sample.duration - 0.25;
+        const atEnd = !isNaN(sample.duration) && sample.time >= sample.duration - DURATION_PAST_MEDIA_S - END_S;
         const isStalled = whilePlaying && lastTime !== null && Math.abs(sample.time - lastTime) < 0.001;
         lastTime = sample.time;
         if (sample.paused || atEnd || isNaN(sample.frames)) {

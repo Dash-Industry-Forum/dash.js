@@ -82,13 +82,27 @@ function holes(type, length = SEGMENTS) {
     return { [type]: shifts };
 }
 
+// A member's last audio segment PAST_END_SECONDS later, as in media whose timestamps run ahead of its segments'
+// declared durations. With dash.js's append window off (`useAppendWindow: false`; on, it cuts media off at the
+// period's end), its audio then ends PAST_END_SECONDS past where its plan's does, and once that segment is in, the end
+// of the seek bar lies further past the plan's nominal end than the half second within which a seek resumes for the
+// plan's last segment (END-14, SW-11).
+const PAST_END_SECONDS = 0.4;
+
+function pastEnd(shifts = {}) {
+    return Object.assign({}, shifts, { audio: Object.assign({}, shifts.audio, { [SEGMENTS - 1]: PAST_END_SECONDS }) });
+}
+
 /**
  * Sets of members that share a plan. A set's `representations` are the ones every member's MPD declares and
  * every member's extended manifest defends. Per member, `home` is the representation it plays (the others are
  * there for quality overrides and padding), `plan` names the cycles of each segment (buildStreams), `shifts`
  * the member's own decode times, and `segments` its length. A member's own `representations`, where given, are
  * what its MPD declares instead of the set's: members that are different titles declare only their own. A set's
- * `planSegments` is its plan's length, SEGMENTS unless given.
+ * `planSegments` is its plan's length, SEGMENTS unless given. In a set of several periods (`periods`), a member's
+ * `periodSegments`, where given, is its length in each period, and the set's `periodRepresentations`, where given,
+ * what each period declares and defends in place of the set's `representations`, which then name every file a member
+ * serves.
  */
 const SETS = {
     // One video representation and audio, two pieces and a padding cycle per segment.
@@ -104,6 +118,17 @@ const SETS = {
             // with its playhead at the end of its content the trailing credit is the whole level, within a segment
             // of the target.
             shorter: { home: VIDEO_HIGH, plan: 'split-decoy', segments: SEGMENTS - 8 }
+        }
+    },
+    // The base set with every member's last audio segment PAST_END_SECONDS late, so that with the append window off a
+    // seek of the viewer's to the end of the seek bar once that segment is in, while the video's plan still goes out,
+    // lies past the plan.
+    'past-end': {
+        representations: [VIDEO_HIGH, AUDIO],
+        members: {
+            reference: { home: VIDEO_HIGH, plan: 'split-decoy', shifts: pastEnd() },
+            'video-holes': { home: VIDEO_HIGH, plan: 'split-decoy', shifts: pastEnd(holes('video')) },
+            'audio-holes': { home: VIDEO_HIGH, plan: 'split-decoy', shifts: pastEnd(holes('audio')) }
         }
     },
     // Two video representations whose segments differ about threefold in size, so a member can play either
@@ -135,6 +160,18 @@ const SETS = {
             'video-holes': { home: VIDEO_LOW, plan: 'split-decoy', shifts: holes('video') },
             // Its content ends four segments early, so it trails while the reference still switches.
             short: { home: VIDEO_LOW, plan: 'split-decoy', segments: SEGMENTS - 4 }
+        }
+    },
+    // The abr set's reference and video-holes at twice the length, for the rate that dips and recovers: with the
+    // throughput averaged arithmetically, ABR switches back up about 20 s after the rate does, past where 16 segments
+    // end.
+    'abr-dip': {
+        representations: [VIDEO_LOW, VIDEO_TOP, AUDIO],
+        prefetchBursts: 2,
+        planSegments: 2 * SEGMENTS,
+        members: {
+            reference: { home: VIDEO_LOW, plan: 'split-decoy' },
+            'video-holes': { home: VIDEO_LOW, plan: 'split-decoy', shifts: holes('video', 2 * SEGMENTS) }
         }
     },
     // The abr set with quality overrides: at every other segment, the top representation's plan plays the
@@ -170,6 +207,75 @@ const SETS = {
             tos: { home: TOS_VIDEO, plan: 'pair', representations: [TOS_VIDEO] }
         }
     },
+    // Two periods of eight segments each, over the same files: dash.js loads the second while the first plays, and
+    // each member's extended manifest has an entry per representation and period.
+    periods: {
+        representations: [VIDEO_HIGH, AUDIO],
+        planSegments: 8,
+        periods: 2,
+        members: {
+            reference: { home: VIDEO_HIGH, plan: 'split-decoy' },
+            'video-holes': { home: VIDEO_HIGH, plan: 'split-decoy', shifts: holes('video', 8) },
+            'audio-holes': { home: VIDEO_HIGH, plan: 'split-decoy', shifts: holes('audio', 8) }
+        }
+    },
+    // The periods set with its second period from the second title, another encoder's: the video's codec string
+    // (avc1.640028 against avc1.64001e), resolution, frame rate and init segment change at the period switch, where
+    // dash.js keeps the SourceBuffer. Both codecs are of one family, so dash.js does not call changeType there.
+    'periods-codec': {
+        representations: [VIDEO_HIGH, TOS_VIDEO, AUDIO],
+        periodRepresentations: [[VIDEO_HIGH, AUDIO], [TOS_VIDEO, AUDIO]],
+        planSegments: 8,
+        periods: 2,
+        members: {
+            reference: { home: VIDEO_HIGH, plan: 'split-decoy' },
+            'video-holes': { home: VIDEO_HIGH, plan: 'split-decoy', shifts: holes('video', 8) },
+            'audio-holes': { home: VIDEO_HIGH, plan: 'split-decoy', shifts: holes('audio', 8) }
+        }
+    },
+    // The periods set with members whose first period is two segments short: declared at the set's length, so the
+    // second period's media sits where the reference's does, and carried to its end by trailing padding, through
+    // which the member's element stands at the end of its media.
+    'periods-short': {
+        representations: [VIDEO_HIGH, AUDIO],
+        planSegments: 8,
+        periods: 2,
+        members: {
+            reference: { home: VIDEO_HIGH, plan: 'split-decoy' },
+            'short-first': { home: VIDEO_HIGH, plan: 'split-decoy', periodSegments: [6, 8] },
+            'short-first-audio-holes': {
+                home: VIDEO_HIGH, plan: 'split-decoy', periodSegments: [6, 8], shifts: holes('audio', 8)
+            }
+        }
+    },
+    // The periods-short set at sixteen segments a period, its shorter members' first period six short: long enough
+    // that a seek of the viewer's into that period's trailing padding leaves some of the period's plan to go out.
+    'periods-long-short': {
+        representations: [VIDEO_HIGH, AUDIO],
+        planSegments: 16,
+        periods: 2,
+        members: {
+            reference: { home: VIDEO_HIGH, plan: 'split-decoy' },
+            'short-first': { home: VIDEO_HIGH, plan: 'split-decoy', periodSegments: [10, 16] },
+            'short-first-audio-holes': {
+                home: VIDEO_HIGH, plan: 'split-decoy', periodSegments: [10, 16], shifts: holes('audio', 16)
+            }
+        }
+    },
+    // The periods set with members whose last period is two segments short, declared at their own length as a single
+    // period's shorter member is, and carried to the set's by trailing padding after the end of their content.
+    'periods-short-last': {
+        representations: [VIDEO_HIGH, AUDIO],
+        planSegments: 8,
+        periods: 2,
+        members: {
+            reference: { home: VIDEO_HIGH, plan: 'split-decoy' },
+            'short-last': { home: VIDEO_HIGH, plan: 'split-decoy', periodSegments: [8, 6] },
+            'short-last-audio-holes': {
+                home: VIDEO_HIGH, plan: 'split-decoy', periodSegments: [8, 6], shifts: holes('audio', 8)
+            }
+        }
+    },
     // The base set at 25 minutes, past dash.js's long-form threshold, for a run outside the default one
     // (streams/dodge-timing-long.json). Its other member has holes in its video and ends four minutes early,
     // so it trails through the last four.
@@ -189,12 +295,21 @@ const SETS = {
 const RATES = {
     // A fast link, as on a testbed: transfer time is short.
     c100: { latencyMs: 5, steps: [[0, 100e6]] },
+    // A slower link, on which a video piece is under way for about 200 ms, long enough for a seek to land in it.
+    c10: { latencyMs: 5, steps: [[0, 10e6]] },
     // A rate that falls and recovers while the buffer fills and drains.
     step: { latencyMs: 20, steps: [[0, 20e6], [15, 2.5e6], [35, 40e6], [50, 4e6]] },
     // A rate that falls once a shorter member has released all its segments and the reference has not, far
     // enough for ABR to switch down (to 3 Mbit/s, the top representation declares 3.1) and not so far that
     // the refetch outlasts the buffer.
     'late-drop': { latencyMs: 20, steps: [[0, 40e6], [40, 3e6]] },
+    // Enough for the top representation, then from 20 s for the low one only, then the top again from 40 s: the
+    // buffer stays at its target through the dip, so the switch back up refetches segments buffered at the low
+    // representation ahead of the playhead, and better copies go in with the level at the target. The vector that
+    // plays it averages the throughput samples arithmetically: dash.js's default average weights each sample by its
+    // download time, so the dip's slow downloads outweigh the short ones after it, and with that average no switch
+    // back up came before the plan ended.
+    dip: { latencyMs: 20, steps: [[0, 20e6], [20, 2.2e6], [40, 20e6]] },
     // A rate that falls below the video's while a shorter member stands at the end of its content and recovers
     // later: 300 kbit/s carries a segment of the 1000k representation's pieces in about 22 s and of audio in about
     // 1.2 s, and none of the pieces takes as long as dash.js's fragment request timeout. The reference's playhead
@@ -338,9 +453,23 @@ function memberBytes(m, representationId, number, sourceBytes) {
         pass * SEGMENTS * representation.segmentTicks + Math.round(seconds * representation.timescale));
 }
 
-function _duration(m) {
+function _segmentSeconds(m) {
     const video = REPRESENTATIONS[m.representations.find((id) => REPRESENTATIONS[id].type === 'video')];
-    return m.segments * video.segmentTicks / video.timescale;
+    return video.segmentTicks / video.timescale;
+}
+
+function _duration(m) {
+    return m.segments * _segmentSeconds(m);
+}
+
+// A member's length in each period of its set: its `periodSegments`, or its length in every one.
+function _periodSegments(m) {
+    return m.periodSegments || Array.from({ length: m.set.periods || 1 }, () => m.segments);
+}
+
+// The representations each period of a member's set declares and defends.
+function _periodRepresentations(m) {
+    return m.set.periodRepresentations || Array.from({ length: m.set.periods || 1 }, () => m.representations);
 }
 
 function _adaptationSet(type, ids) {
@@ -365,14 +494,30 @@ function _adaptationSet(type, ids) {
         template + '\n' + representations.join('\n') + '\n  </AdaptationSet>';
 }
 
+function _adaptationSets(ids) {
+    return ['video', 'audio'].map((type) => ids.filter((id) => REPRESENTATIONS[id].type === type))
+        .map((typeIds, k) => typeIds.length ? _adaptationSet(k === 0 ? 'video' : 'audio', typeIds) + '\n' : '')
+        .join('');
+}
+
 function buildMpd(m, baseUrl) {
-    const ids = m.representations;
-    const sets = ['video', 'audio'].map((type) => ids.filter((id) => REPRESENTATIONS[id].type === type))
-        .map((typeIds, k) => typeIds.length ? _adaptationSet(k === 0 ? 'video' : 'audio', typeIds) + '\n' : '');
+    const periodCount = m.set.periods || 1;
+    const periodRepresentations = _periodRepresentations(m);
+    // A set of several periods plays the member's files again in each, from the period's start. Every period but the
+    // last is declared at the set's length: a member whose period is shorter carries it to its end with trailing
+    // padding, and where a period ends is where the next one's media sits.
+    const periodSegments = _periodSegments(m);
+    const durations = periodSegments.map((n, p) =>
+        (p < periodCount - 1 ? (m.set.planSegments || SEGMENTS) : n) * _segmentSeconds(m));
+    const starts = durations.map((_, p) => durations.slice(0, p).reduce((a, b) => a + b, 0));
+    const periods = periodCount === 1 ? ' <Period>\n' + _adaptationSets(m.representations) + ' </Period>\n'
+        : durations.map((duration, p) => ' <Period id="p' + p + '" start="PT' + starts[p] + 'S" duration="PT' +
+            duration + 'S">\n' + _adaptationSets(periodRepresentations[p]) + ' </Period>\n').join('');
+    const total = periodCount === 1 ? _duration(m) : durations.reduce((a, b) => a + b, 0);
     return '<?xml version="1.0" encoding="utf-8"?>\n' +
-        '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT' + _duration(m) +
-        'S" minBufferTime="PT2S" profiles="urn:mpeg:dash:profile:isoff-live:2011">\n' +
-        ' <BaseURL>' + baseUrl + '</BaseURL>\n <Period>\n' + sets.join('') + ' </Period>\n</MPD>\n';
+        '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT' +
+        total + 'S" minBufferTime="PT2S" profiles="urn:mpeg:dash:profile:isoff-live:2011">\n' +
+        ' <BaseURL>' + baseUrl + '</BaseURL>\n' + periods + '</MPD>\n';
 }
 
 function _range(start, endExclusive) {
@@ -555,9 +700,16 @@ function buildStreams(m, sizes, initSizes) {
 }
 
 function buildExtendedManifest(m, baseUrl, sizes, initSizes) {
+    const periodCount = m.set.periods || 1;
+    const periodSegments = _periodSegments(m);
+    const periodRepresentations = _periodRepresentations(m);
     return {
         start: { mpd: buildMpd(m, baseUrl), base_uri: baseUrl },
-        streams: buildStreams(m, sizes, initSizes)
+        // Several periods: one entry per representation and period, each period's plan over the member's length in
+        // it, with trailing padding to the set's.
+        streams: periodCount === 1 ? buildStreams(m, sizes, initSizes) : [].concat(...periodSegments.map((n, p) =>
+            buildStreams(Object.assign({}, m, { segments: n, representations: periodRepresentations[p] }), sizes,
+                initSizes).map((stream) => Object.assign({}, stream, { period: p }))))
     };
 }
 

@@ -16,21 +16,33 @@ const TESTCASE = Constants.TESTCASES.DODGE.DEFENSE_STALL;
 
 // When a defense can no longer run its cycles, it has to stop rather than carry
 // on: requests that are no longer under cycle control are the traffic pattern
-// the whole system exists to suppress. DodgeHandler stalls the stream and
+// the whole system exists to suppress. An origin that ignores the Range header
+// is such a case (STALL-4): DodgeHandler stalls the stream and
 // DodgeScheduleControllerOverride declines to schedule it again.
 //
-// That invariant is about what reaches the network, so it is asserted against
-// the XHR log rather than against the request objects dash.js builds. The
-// checks are that the stalled media type goes quiet, that a seek does not
-// restart it, and that the other media type is still able to request after
-// that seek.
+// A download that fails is not (STALL-3): the cycle is requested again, built
+// from the plan at the same place, after dash.js's retry interval, and the
+// stream does not move on without it; once the origin serves it, the
+// stream goes on.
+//
+// Both invariants are about what reaches the network, so they are asserted
+// against the XHR log rather than against the request objects dash.js builds.
+// For the stall, the checks are that the stalled media type goes quiet, that a
+// seek does not restart it, and that the other media type is still able to
+// request after that seek.
 
 // Let the defense get going before breaking it, so the stall lands mid-stream.
 const REQUESTS_BEFORE_FAULT = 4;
 
 // Long enough for the retry policy to run out (3 attempts) and for several
-// schedule ticks to have passed afterwards.
+// schedule ticks to have passed afterwards, counted from the first request the
+// fault reached.
 const STALL_SETTLE_MS = 15000;
+
+// The fault lands on the request after the first REQUESTS_BEFORE_FAULT, which a
+// plan of whole segments makes only once its buffer wants more: up to this long
+// after the fault is armed.
+const FAULT_WITHIN_MS = 30000;
 
 // A stalled stream must stay quiet across this window, even across a seek.
 const QUIET_WINDOW_MS = 8000;
@@ -42,11 +54,78 @@ function requestsMatching(log, mark) {
     return log.filter((entry) => entry.url.indexOf(mark) !== -1);
 }
 
+// What identifies a cycle on the wire: the path, without the query the padding
+// extends and without the mark the fault injection adds, and the Range header.
+function cycleOf(entry) {
+    return entry.url.split('?')[0].replace('.dodge-missing', '') + ' ' + entry.range;
+}
+
+Utils.getTestvectorsForTestcase(TESTCASE).forEach((item) => {
+    const mpd = item.url;
+
+    describe(`${TESTCASE} - a segment the origin does not serve - ${item.name} - ${mpd}`, () => {
+        let playerAdapter;
+        let faulted = [];
+
+        before(async () => {
+            playerAdapter = initializeDashJsAdapter(item, mpd, defendedSettings());
+            playerAdapter.startWireRequestLog();
+            await checkDodgeActive(playerAdapter);
+            playerAdapter.startWireFaultInjection({
+                kind: 'notFound',
+                urlMatch: VIDEO_URL_MARK,
+                skip: REQUESTS_BEFORE_FAULT
+            });
+            const deadline = Date.now() + FAULT_WITHIN_MS;
+            while (playerAdapter.getWireFaultAppliedCount() === 0 && Date.now() < deadline) {
+                await playerAdapter.sleep(250);
+            }
+            await playForDuration(STALL_SETTLE_MS);
+            faulted = requestsMatching(playerAdapter.getWireRequestLog(), VIDEO_URL_MARK)
+                .filter((entry) => entry.url.indexOf('.dodge-missing') !== -1);
+        })
+
+        after(() => {
+            if (playerAdapter) {
+                playerAdapter.destroy();
+            }
+        })
+
+        it(`The fault was actually injected`, () => {
+            expect(playerAdapter.getWireFaultAppliedCount()).to.be.above(0,
+                'Expected the fault to have been carried out on at least one request');
+        })
+
+        it(`The failed cycle is requested again, and nothing after it`, () => {
+            // HTTPLoader's own retries and the runtime's requests of the cycle
+            // after them: well over one request, and every one of them the same
+            // cycle.
+            expect(faulted.length, 'Expected the failed cycle to be requested again').to.be.above(4);
+            const cycles = new Set(faulted.map(cycleOf));
+            expect([...cycles], 'Expected every request since the fault to be the failed cycle').to.have.lengthOf(1);
+        })
+
+        it(`The stream goes on once the origin serves the cycle`, async () => {
+            const failedCycle = cycleOf(faulted[0]);
+            const before = requestsMatching(playerAdapter.getWireRequestLog(), VIDEO_URL_MARK).length;
+            playerAdapter.stopWireFaultInjection();
+            await playForDuration(QUIET_WINDOW_MS);
+            const after = requestsMatching(playerAdapter.getWireRequestLog(), VIDEO_URL_MARK).slice(before);
+            expect(after.length, 'Expected video requests once the cycle was served').to.be.above(1);
+            expect(cycleOf(after[0]), 'Expected the failed cycle to be the first served').to.equal(failedCycle);
+            expect(after.some((entry) => cycleOf(entry) !== failedCycle),
+                'Expected the stream to move on past the failed cycle').to.be.true;
+        })
+
+        it(`The failure is reported in the log`, () => {
+            const warnings = playerAdapter.getLogEvents()[dashjs.Debug.LOG_LEVEL_WARNING] || []; // jshint ignore:line
+            expect(warnings.some((message) => message.indexOf('requesting the same cycle again') !== -1),
+                'Expected the failure to be explained in the log, saw ' + JSON.stringify(warnings)).to.be.true;
+        })
+    })
+});
+
 [
-    {
-        kind: 'notFound',
-        label: 'a segment the origin does not serve'
-    },
     {
         kind: 'ignoreRange',
         label: 'an origin that ignores the Range header',

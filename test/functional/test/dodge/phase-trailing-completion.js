@@ -135,8 +135,9 @@ Utils.getTestvectorsForTestcase(TESTCASE).forEach((item) => {
 
         it(`Consecutive trailing cycles are spaced by the mock buffer, not by the schedule wait alone`, async () => {
             // Each buffered trailing cycle credits the mock buffer with one
-            // segment's worth of time, and that credit drains in real time,
-            // so the next cycle cannot go out until it has. The steady state
+            // segment's worth of time, and the playhead clock plays through
+            // that credit in real time, so the next cycle cannot go out until
+            // it has. The steady state
             // spacing is therefore the segment duration plus the random walk
             // delay the schedule controller adds on top, independent of the
             // buffer target.
@@ -149,7 +150,8 @@ Utils.getTestvectorsForTestcase(TESTCASE).forEach((item) => {
             const expectedGap = SEGMENT_DURATION_MS + waitBase;
             const minExpectedGap = expectedGap * GAP_TOLERANCE;
             // Upper bound catches the opposite failure, a phase that drags
-            // because the mock buffer over-accumulates or drains too slowly.
+            // because the mock buffer over-accumulates or the clock plays
+            // through it too slowly.
             // Generous: the scheduler only re-evaluates on its own tick, so a
             // cycle can be held past its due time by a whole schedule timeout.
             const maxExpectedGap = (SEGMENT_DURATION_MS + waitBase + waitRandom) * 2;

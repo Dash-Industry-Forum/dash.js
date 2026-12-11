@@ -918,6 +918,9 @@ class DashJsAdapter {
             // applyRequestPadding skips falsy header values, so this must too.
             if (this.dodgeWireRecord && value) {
                 this.dodgeWireRecord.headerBytes += key.length + String(value).length + 4;
+                if (String(key).toLowerCase() === 'range') {
+                    this.dodgeWireRecord.range = String(value);
+                }
             }
             return original.setRequestHeader.call(this, key, value);
         };
@@ -930,6 +933,7 @@ class DashJsAdapter {
                     urlLength: record.url.length,
                     headerBytes: record.headerBytes,
                     size: record.url.length + record.headerBytes,
+                    range: record.range || null,
                     timestamp: Date.now(),
                     responseBytes: NaN,
                     mediaType: (typeByPath.get(record.url.split('?')[0]) || {}).mediaType || null,
