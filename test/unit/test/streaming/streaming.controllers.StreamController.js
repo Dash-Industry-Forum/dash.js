@@ -548,6 +548,25 @@ describe('StreamController', () => {
                         expect(errHandlerMock.errorValue).toContain('ended');
                     });
 
+                    it('raises an error if the presentation ended while content was pending and its final static MPD is ignored', async () => {
+                        settings.update({ streaming: { ignoreFinalStaticManifestOnDynamicToStaticTransition: true } });
+                        await updateManifest(PENDING_MANIFEST);
+
+                        // The ManifestUpdater stops refreshing and does not trigger MANIFEST_UPDATED for the static MPD
+                        eventBus.trigger(MediaPlayerEvents.DYNAMIC_TO_STATIC);
+
+                        expect(errHandlerMock.errorCode).toBe(Errors.MANIFEST_ERROR_ID_NOSTREAMS_CODE);
+                        expect(errHandlerMock.errorValue).toContain('ended');
+                    });
+
+                    it('leaves the end of a presentation whose content was pending to its final static MPD if it is applied', async () => {
+                        await updateManifest(PENDING_MANIFEST);
+
+                        eventBus.trigger(MediaPlayerEvents.DYNAMIC_TO_STATIC);
+
+                        expect(errHandlerMock.errorCode).toBeUndefined();
+                    });
+
                     it('starts the stream once the content is no longer pending', async () => {
                         vi.useRealTimers();
                         await updateManifest(PENDING_MANIFEST);

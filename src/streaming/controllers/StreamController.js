@@ -389,6 +389,11 @@ function StreamController() {
      */
     function _onDynamicToStatic() {
         if (settings.get().streaming.ignoreFinalStaticManifestOnDynamicToStaticTransition) {
+            // The MPD is not updated anymore, so content that is still pending is never listed
+            if (!activeStream && isWaitingForContent) {
+                _raiseNoStreamsError(new Error('The presentation ended before its MPD listed content'));
+                return;
+            }
             // Legacy behavior: the final static manifest is not applied, no update required
             return;
         }
