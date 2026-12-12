@@ -1575,6 +1575,8 @@ function StreamController() {
             const manifest = e.manifest;
             const isInitialUpdate = !activeStream;
             const updateSessionId = sessionId;
+            // Checked before the capabilities are filtered, to tell unsupported content from content not published yet
+            const hadMediaRepresentations = isInitialUpdate && adapter.getHasMediaRepresentations(manifest);
             adapter.updatePeriods(manifest);
 
             // It is important to filter before initializing the baseUrlController. Otherwise we might end up with wrong
@@ -1590,14 +1592,18 @@ function StreamController() {
                     // Also the MPD requests of a pending MPD need the query parameters of ExtUrlQueryInfo
                     extUrlQueryInfoController.createFinalQueryStrings(manifest);
 
+                    // The filtering removed all media Representations: the MPD lists content, but the platform does not
+                    // support it. Do not wait for it, the composition of the streams reports the error.
+                    const isUnsupported = hadMediaRepresentations && !adapter.getHasMediaRepresentations(manifest);
+
                     // Only before playback started, and after filtering, so that unsupported and empty AdaptationSets
                     // do not keep it waiting.
-                    if (!activeStream && adapter.getIsContentPending(manifest)) {
+                    if (!activeStream && !isUnsupported && adapter.getIsContentPending(manifest)) {
                         _handleContentPending(manifest);
                         return;
                     }
                     // The presentation ended, its final static MPD does not list content either
-                    if (!activeStream && isWaitingForContent && !adapter.getListsContent(manifest)) {
+                    if (!activeStream && !isUnsupported && isWaitingForContent && !adapter.getListsContent(manifest)) {
                         _raiseNoStreamsError(new Error('The presentation ended before its MPD listed content'));
                         return;
                     }

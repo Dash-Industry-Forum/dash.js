@@ -726,6 +726,20 @@ function DashAdapter() {
     }
 
     /**
+     * Checks if an MPD has a media AdaptationSet with a Representation.
+     * See DashManifestModel.getHasMediaRepresentations.
+     * @param {object} externalManifest Optional manifest, the current one is used if omitted
+     * @returns {boolean}
+     * @memberOf module:DashAdapter
+     * @instance
+     * @ignore
+     */
+    function getHasMediaRepresentations(externalManifest) {
+        const manifest = getManifest(externalManifest);
+        return dashManifestModel.getHasMediaRepresentations(manifest);
+    }
+
+    /**
      * Returns the duration of the MPD
      * @param {object} externalManifest Omit this value if no external manifest should be used
      * @returns {number} duration
@@ -1479,6 +1493,7 @@ function DashAdapter() {
         getFramerate,
         getIndexForRepresentation,
         getIsDVB,
+        getHasMediaRepresentations,
         getIsContentPending,
         getIsDynamic,
         getListsContent,

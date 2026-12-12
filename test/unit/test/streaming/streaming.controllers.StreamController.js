@@ -548,6 +548,40 @@ describe('StreamController', () => {
                         expect(errHandlerMock.errorValue).toContain('ended');
                     });
 
+                    it('does not wait for content that the capability filtering removed completely', async () => {
+                        // Media Representations before filtering, none after: the platform does not support them
+                        vi.spyOn(adapterMock, 'getHasMediaRepresentations')
+                            .mockReturnValueOnce(true)
+                            .mockReturnValue(false);
+
+                        await updateManifest(PENDING_MANIFEST);
+
+                        expect(onContentPending).not.toHaveBeenCalled();
+                    });
+
+                    it('waits for content of an MPD that had no media Representation before filtering either', async () => {
+                        vi.spyOn(adapterMock, 'getHasMediaRepresentations').mockReturnValue(false);
+
+                        await updateManifest(PENDING_MANIFEST);
+
+                        expect(onContentPending).toHaveBeenCalledOnce();
+                    });
+
+                    it('stops waiting for content once an MPD update lists only unsupported content', async () => {
+                        settings.update({ streaming: { liveContentPendingTimeoutInSeconds: 10 } });
+                        await updateManifest(PENDING_MANIFEST);
+                        vi.spyOn(adapterMock, 'getHasMediaRepresentations')
+                            .mockReturnValueOnce(true)
+                            .mockReturnValue(false);
+
+                        await updateManifest(PENDING_MANIFEST);
+                        vi.advanceTimersByTime(10000);
+
+                        expect(onContentPending).toHaveBeenCalledOnce();
+                        expect(errHandlerMock.errorValue ?? '').not.toContain('ended');
+                        expect(errHandlerMock.errorValue ?? '').not.toContain('within 10 seconds');
+                    });
+
                     it('raises an error if the presentation ended while content was pending and its final static MPD is ignored', async () => {
                         settings.update({ streaming: { ignoreFinalStaticManifestOnDynamicToStaticTransition: true } });
                         await updateManifest(PENDING_MANIFEST);
@@ -1013,7 +1047,8 @@ describe('StreamController', () => {
                 getFragmentDurationForLiveDelayCalculation: vi.fn().mockReturnValue(2),
                 updatePeriods: vi.fn(),
                 getUTCTimingSources: vi.fn().mockReturnValue([{ scheme: 'manifest' }]),
-                getIsContentPending: vi.fn().mockReturnValue(false)
+                getIsContentPending: vi.fn().mockReturnValue(false),
+                getHasMediaRepresentations: vi.fn().mockReturnValue(true)
             };
             dvrRange = { start: 0, end: 30 };
             dashMetrics = {

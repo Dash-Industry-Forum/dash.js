@@ -143,6 +143,10 @@ function AdapterMock() {
         return true;
     };
 
+    this.getHasMediaRepresentations = function () {
+        return true;
+    };
+
     this.getIsDVB = function () {
         return false;
     };

@@ -562,6 +562,24 @@ function DashManifestModel() {
         return periods.some(_hasContentForEachMediaType);
     }
 
+    /**
+     * Checks if an MPD has a video, audio or other media AdaptationSet with at least one Representation, whether or not
+     * its SegmentTimeline lists segments yet. Called before and after the capabilities are filtered, it tells content
+     * that is not published yet from content that the platform does not support.
+     * @param {object} manifest
+     * @returns {boolean}
+     */
+    function getHasMediaRepresentations(manifest) {
+        const periods = (manifest && manifest[DashConstants.PERIOD]) || [];
+        return periods.some((period) => {
+            const adaptationSets = period[DashConstants.ADAPTATION_SET] || [];
+            return adaptationSets.some((adaptationSet) => {
+                const representations = adaptationSet[DashConstants.REPRESENTATION] || [];
+                return representations.length > 0 && !getIsText(adaptationSet) && !getIsImage(adaptationSet);
+            });
+        });
+    }
+
     function _hasContentForEachMediaType(period) {
         const adaptationSets = period[DashConstants.ADAPTATION_SET] || [];
         const hasContent = (adaptationSet) => _adaptationSetHasContent(period, adaptationSet);
@@ -1884,6 +1902,7 @@ function DashManifestModel() {
         getFramerate,
         getId,
         getIndexForAdaptation,
+        getHasMediaRepresentations,
         getIsContentPending,
         getIsDynamic,
         getListsContent,
