@@ -8,7 +8,7 @@ import Events from '../../../../src/core/events/Events.js';
 import DashParser from '../../../../src/dash/parser/DashParser.js';
 import DebugMock from '../../mocks/DebugMock.js';
 
-import {expect} from 'chai';
+import { expect } from 'vite-plus/test';
 
 let adapterMock;
 let capabilitiesFilter;
@@ -56,10 +56,9 @@ describe('CapabilitiesFilter', function () {
 
     describe('filterUnsupportedFeatures', function () {
 
-        describe('Periods and AdaptationSets without children', function () {
-
+        describe('Periods and AdaptationSets without children', () => {
             [false, true].forEach((filterUnsupportedEssentialProperties) => {
-                it(`should keep Periods without AdaptationSet and AdaptationSets without Representation, filterUnsupportedEssentialProperties=${filterUnsupportedEssentialProperties}`, function () {
+                it(`keeps the supported Representations and a Period without AdaptationSet when filterUnsupportedEssentialProperties is ${filterUnsupportedEssentialProperties}`, async () => {
                     settings.update({ streaming: { capabilities: { filterUnsupportedEssentialProperties } } });
                     const manifest = {
                         Period: [
@@ -76,12 +75,11 @@ describe('CapabilitiesFilter', function () {
                         ]
                     };
 
-                    return capabilitiesFilter.filterUnsupportedFeatures(manifest)
-                        .then(() => {
-                            expect(manifest.Period).to.have.lengthOf(2);
-                            expect(manifest.Period[0].AdaptationSet[0].Representation).to.have.lengthOf(1);
-                            expect(manifest.Period[1].AdaptationSet).to.be.undefined;
-                        });
+                    await capabilitiesFilter.filterUnsupportedFeatures(manifest);
+
+                    expect(manifest.Period).toHaveLength(2);
+                    expect(manifest.Period[0].AdaptationSet[0].Representation).toHaveLength(1);
+                    expect(manifest.Period[1].AdaptationSet).toBeUndefined();
                 });
             });
         });

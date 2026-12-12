@@ -3,7 +3,7 @@ import SpecHelper from '../../helpers/SpecHelper.js';
 import VoHelper from '../../helpers/VOHelper.js';
 import Settings from '../../../../src/core/Settings.js';
 import StreamMock from '../../mocks/StreamMock.js';
-import {expect} from 'chai';
+import { expect, vi } from 'vite-plus/test';
 import sinon from 'sinon';
 
 describe('TimelineConverter', function () {
@@ -475,8 +475,8 @@ describe('TimelineConverter', function () {
                     clock.restore();
                 });
 
-                it('with single period and a SegmentTimeline that has no S element yet', function () {
-                    const clock = sinon.useFakeTimers(new Date().getTime());
+                it('falls back to the wall clock window when the SegmentTimeline has no S element yet', () => {
+                    vi.useFakeTimers();
                     const tsbd = 30;
                     const emptyTimelineRep = voHelper.getDummyTimelineRepresentation(testType);
                     emptyTimelineRep.adaptation.period.mpd.manifest.Period[0].AdaptationSet[0]
@@ -493,11 +493,9 @@ describe('TimelineConverter', function () {
                     try {
                         const range = timelineConverter.calcTimeShiftBufferWindow(streams, true);
 
-                        // The SegmentTimeline does not restrict the window, the one derived from the wall clock applies
-                        expect(range.start).to.be.equal(0);
-                        expect(range.end).to.be.equal(30);
+                        expect(range).toEqual({ start: 0, end: 30 });
                     } finally {
-                        clock.restore();
+                        vi.useRealTimers();
                     }
                 });
 
