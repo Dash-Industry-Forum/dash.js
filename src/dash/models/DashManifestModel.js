@@ -306,9 +306,9 @@ function DashManifestModel() {
     }
 
     function getRealAdaptations(manifest, periodIndex) {
-        return manifest && manifest.Period && isInteger(periodIndex)
-            ? manifest.Period[periodIndex] ? manifest.Period[periodIndex].AdaptationSet : []
-            : [];
+        const period = manifest && manifest.Period && isInteger(periodIndex) ? manifest.Period[periodIndex] : null;
+        // A Period of a live MPD may have no AdaptationSet yet, e.g. one announced for the future
+        return (period && period.AdaptationSet) || [];
     }
 
     function getRealPeriods(manifest) {
