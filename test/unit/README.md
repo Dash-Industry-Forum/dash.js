@@ -139,5 +139,8 @@ Converting a file means removing it from these lists; nothing is added to them.
   unless they hold a default parameter value.
 - No source file is excluded from coverage. If one has to be, list it in `COVERAGE_EXCLUDE` in
   `test/unit/config/coverage-files.mjs` with the reason. Use `/* istanbul ignore next */` only with a comment that explains why.
+- Every file in `src/` must be reachable through imports from a bundle entry point. `npm run test:scripts` fails for
+  a file that none reaches, because tests and lint accept dead code. Remove it, or list it in `ALLOWED_UNREACHABLE` in
+  `test/unit/config/unused-modules.mjs` with the reason.
 - Tests must not start real network requests: they finish at a random time and make coverage differ between runs.
   Fake XHR (`fakeXhr` from `nise`) or mock the loader.

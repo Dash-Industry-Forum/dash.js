@@ -205,10 +205,6 @@
                                 <input class="form-check-input" type="radio" name="download-estimation" value="lowLatencyDownloadTimeCalculationModeMoofParsing" id="abrFetchThroughputCalculationMoofParsing" checked>
                                 <label class="form-check-label" for="abrFetchThroughputCalculationMoofParsing">moof parsing</label>
                             </div>
-                            <div class="form-check">
-                                <input class="form-check-input" type="radio" name="download-estimation" value="abrFetchThroughputCalculationAAST" id="abrFetchThroughputCalculationAAST">
-                                <label class="form-check-label" for="abrFetchThroughputCalculationAAST">AAST decisioning</label>
-                            </div>
 
                             <h6 class="mt-4">Throughput estimation mode</h6>
                             <div class="form-check">
@@ -507,16 +503,23 @@
             domElements.settings.catchupEnabled.checked = params.catchupEnabled === 'true';
         }
         if (params.catchupMechanism !== undefined) {
-            document.getElementById(params.catchupMechanism).checked = true;
+            checkRadioByValue('catchup', params.catchupMechanism);
         }
         if (params.throughputEstimation !== undefined) {
-            document.getElementById(params.throughputEstimation).checked = true;
+            checkRadioByValue('throughput-estimation', params.throughputEstimation);
         }
         if (params.downloadTimeEstimation !== undefined) {
-            document.getElementById(params.downloadTimeEstimation).checked = true;
+            checkRadioByValue('download-estimation', params.downloadTimeEstimation);
         }
         if (params.additionalApisNetworkInformation !== undefined) {
             domElements.settings.additionalApisNetworkInformation.checked = params.additionalApisNetworkInformation === 'true';
+        }
+    }
+
+    function checkRadioByValue(name, value) {
+        const radio = Array.from(document.querySelectorAll(`input[name="${name}"]`)).find((input) => input.value === value);
+        if (radio) {
+            radio.checked = true;
         }
     }
 
