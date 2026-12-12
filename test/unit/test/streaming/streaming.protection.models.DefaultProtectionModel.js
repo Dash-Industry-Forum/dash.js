@@ -859,10 +859,8 @@ describe('DefaultProtectionModel', () => {
             { description: 'no token', token: undefined },
             { description: 'a token without a session', token: {} }
         ].forEach(({ description, token }) => {
-            it(`throws a TypeError when called with ${description}`, () => {
-                // Current behaviour, not the intended one (#5252): _closeKeySessionInternal returns the function
-                // Promise.resolve instead of a promise, so closeKeySession() fails on .catch()
-                expect(() => model.closeKeySession(token)).toThrow(TypeError);
+            it(`does not throw when called with ${description}`, () => {
+                expect(() => model.closeKeySession(token)).not.toThrow();
             });
         });
     });
