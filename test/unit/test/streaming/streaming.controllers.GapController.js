@@ -502,8 +502,8 @@ describe('GapController', () => {
             gapController.initialize();
             tickWallclock(10);
 
-            // Current behaviour, not the intended one: reset() does not clear the last playback time, so the first
-            // check after it compares with the time of the previous session and treats it as a stall
+            // Current behaviour, not the intended one (#5314): reset() does not clear the last playback time, so the
+            // first check after it compares with the time of the previous session and treats it as a stall
             expect(videoModel.getBufferRange).toHaveBeenCalledOnce();
         });
 
@@ -512,8 +512,8 @@ describe('GapController', () => {
             videoModel.getBufferRange.mockReturnValue(null);
             tickWallclock(19);
 
-            // Current behaviour, not the intended one: _isTimeBuffered() reads length of the null buffer range that
-            // VideoModel returns without a video element; the error escapes to the code that triggered the event
+            // Current behaviour, not the intended one (#5314): _isTimeBuffered() reads length of the null buffer range
+            // that VideoModel returns without a video element; the error escapes to the code that triggered the event
             expect(() => tickWallclock(1)).toThrow(TypeError);
         });
 
