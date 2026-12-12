@@ -314,16 +314,22 @@ describe('GapController', () => {
             expect(playbackController.seek).toHaveBeenCalledExactlyOnceWith(expect.closeTo(11.45, 9), true, true);
         });
 
-        it('cancels a scheduled jump when the user seeks', () => {
+        it('cancels a scheduled jump when the user seeks and jumps later gaps again', () => {
             playbackController.getIsDynamic.mockReturnValue(true);
             playbackController.getTime.mockReturnValue(9.9);
-            videoModel.getBufferRange.mockReturnValue(bufferedRanges([0, 10], [11.4, 20]));
+            videoModel.getBufferRange.mockReturnValue(bufferedRanges([0, 10], [11.4, 20], [20.3, 30]));
             vi.advanceTimersByTime(251);
 
             eventBus.trigger(Events.PLAYBACK_SEEKING);
             vi.advanceTimersByTime(2000);
-
             expect(playbackController.seek).not.toHaveBeenCalled();
+
+            // Playback continues to the next gap after the seek
+            playbackController.getIsDynamic.mockReturnValue(false);
+            playbackController.getTime.mockReturnValue(19.9);
+            vi.advanceTimersByTime(250);
+
+            expect(playbackController.seek).toHaveBeenCalledExactlyOnceWith(expect.closeTo(20.35, 9), true, true);
         });
 
         it('still jumps when the active stream is gone at the time of the jump', () => {
@@ -521,7 +527,10 @@ describe('GapController', () => {
             playbackController.getTime.mockReturnValue(5);
             videoModel.getBufferRange.mockReturnValue(bufferedRanges([0, 10]));
 
-            tickWallclock(40);
+            // Let the first jump fire before the next stalled check, so only the last jump position can block it
+            tickWallclock(20);
+            vi.runAllTimers();
+            tickWallclock(20);
             vi.runAllTimers();
 
             expect(playbackController.seek).toHaveBeenCalledOnce();
