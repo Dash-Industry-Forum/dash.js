@@ -475,6 +475,32 @@ describe('TimelineConverter', function () {
                     clock.restore();
                 });
 
+                it('with single period and a SegmentTimeline that has no S element yet', function () {
+                    const clock = sinon.useFakeTimers(new Date().getTime());
+                    const tsbd = 30;
+                    const emptyTimelineRep = voHelper.getDummyTimelineRepresentation(testType);
+                    emptyTimelineRep.adaptation.period.mpd.manifest.Period[0].AdaptationSet[0]
+                        .SegmentTemplate.SegmentTimeline.S = [];
+                    streamOneMock.setRepresentation(emptyTimelineRep);
+                    streamOneMock.setRegularPeriods([{
+                        mpd: {
+                            availabilityStartTime: new Date(new Date().getTime() - tsbd * 1000),
+                            timeShiftBufferDepth: tsbd
+                        }
+                    }]);
+                    streams.push(streamOneMock);
+
+                    try {
+                        const range = timelineConverter.calcTimeShiftBufferWindow(streams, true);
+
+                        // The SegmentTimeline does not restrict the window, the one derived from the wall clock applies
+                        expect(range.start).to.be.equal(0);
+                        expect(range.end).to.be.equal(30);
+                    } finally {
+                        clock.restore();
+                    }
+                });
+
                 it('with single period and period start larger than AST', function () {
                     const clock = sinon.useFakeTimers(new Date().getTime());
                     const tsbd = 30;
