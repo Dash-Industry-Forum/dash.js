@@ -1,143 +1,174 @@
+import { describe, it, beforeEach, afterEach, expect, vi } from 'vite-plus/test';
 import GapController from '../../../../src/streaming/controllers/GapController.js';
 import EventBus from '../../../../src/core/EventBus.js';
 import Events from '../../../../src/core/events/Events.js';
 import Settings from '../../../../src/core/Settings.js';
 
-import PlaybackControllerMock from '../../mocks/PlaybackControllerMock.js';
-import StreamControllerMock from '../../mocks/StreamControllerMock.js';
-import VideoModelMock from '../../mocks/VideoModelMock.js';
+describe('GapController', () => {
+    const STREAM_ID = 'stream-1';
 
-import chai from 'chai';
-import sinon from 'sinon';
-
-const expect = chai.expect;
-
-const context = {};
-const eventBus = EventBus(context).getInstance();
-
-describe('GapController', function () {
-    let gapController;
+    let context;
+    let eventBus;
     let settings;
-    let playbackControllerMock;
-    let streamControllerMock;
-    let videoModelMock;
+    let playbackController;
+    let streamController;
+    let videoModel;
+    let gapController;
 
-    beforeEach(function () {
-        settings = Settings(context).getInstance();
-        playbackControllerMock = new PlaybackControllerMock();
-        streamControllerMock = new StreamControllerMock();
-        videoModelMock = new VideoModelMock();
+    function createUnderTest(overrides = {}) {
+        const controller = GapController(context).getInstance();
+        controller.setConfig({ settings, playbackController, streamController, videoModel, ...overrides });
+        return controller;
+    }
 
-        gapController = GapController(context).getInstance();
-        gapController.setConfig({
-            settings: settings,
-            playbackController: playbackControllerMock,
-            streamController: streamControllerMock,
-            videoModel: videoModelMock
-        });
-    });
-
-    afterEach(function () {
-        gapController.reset();
-        gapController = null;
-        settings.reset();
-    });
-
-    describe('Method initialize', function () {
-        it('should initialize the controller', function () {
-            gapController.initialize();
-        });
-    });
-
-    describe('Method setConfig', function () {
-        it('should update config with provided settings', function () {
-            const newSettings = Settings(context).getInstance();
-            gapController.setConfig({
-                settings: newSettings
-            });
-        });
-
-        it('should handle null config', function () {
-            gapController.setConfig(null);
-        });
-
-        it('should handle empty config', function () {
-            gapController.setConfig({});
-        });
-    });
-
-    describe('Method reset', function () {
-        it('should reset the controller', function () {
-            gapController.initialize();
-            gapController.reset();
-        });
-    });
-
-    describe('Event handling', function () {
-        beforeEach(function () {
-            gapController.initialize();
-        });
-
-        it('should handle WALLCLOCK_TIME_UPDATED event', function () {
-            playbackControllerMock.getTime = sinon.stub().returns(10);
-            streamControllerMock.getActiveStream = sinon.stub().returns({
-                getStartTime: () => 0,
-                getDuration: () => 100
-            });
-            streamControllerMock.getActiveStreamProcessors = sinon.stub().returns([{}]);
-            playbackControllerMock.isSeeking = sinon.stub().returns(false);
-            playbackControllerMock.isPaused = sinon.stub().returns(false);
-            streamControllerMock.getIsStreamSwitchInProgress = sinon.stub().returns(false);
-            streamControllerMock.getHasMediaOrInitialisationError = sinon.stub().returns(false);
-
+    function tickWallclock(times) {
+        for (let i = 0; i < times; i++) {
             eventBus.trigger(Events.WALLCLOCK_TIME_UPDATED);
-        });
+        }
+    }
 
-        it('should handle INITIAL_STREAM_SWITCH event', function () {
-            eventBus.trigger(Events.INITIAL_STREAM_SWITCH);
-        });
+    beforeEach(() => {
+        vi.useFakeTimers();
+        context = {};
+        eventBus = EventBus(context).getInstance();
+        settings = Settings(context).getInstance();
+        playbackController = {
+            getTime: vi.fn().mockReturnValue(10),
+            isSeeking: vi.fn().mockReturnValue(false),
+            isPaused: vi.fn().mockReturnValue(false),
+            getTimeToStreamEnd: vi.fn().mockReturnValue(NaN),
+            seek: vi.fn()
+        };
+        streamController = {
+            getActiveStream: vi.fn().mockReturnValue({ getStartTime: () => 0, getDuration: () => 100 }),
+            getActiveStreamInfo: vi.fn().mockReturnValue({ id: STREAM_ID }),
+            getActiveStreamProcessors: vi.fn().mockReturnValue([{}]),
+            getIsStreamSwitchInProgress: vi.fn().mockReturnValue(false),
+            getHasMediaOrInitialisationError: vi.fn().mockReturnValue(false)
+        };
+        videoModel = { getBufferRange: vi.fn().mockReturnValue({ length: 0, start: vi.fn(), end: vi.fn() }) };
+        gapController = createUnderTest();
+    });
 
-        it('should handle PLAYBACK_SEEKING event', function () {
-            eventBus.trigger(Events.PLAYBACK_SEEKING);
-        });
+    afterEach(() => {
+        gapController.reset();
+        vi.useRealTimers();
+    });
 
-        it('should handle BUFFER_REPLACEMENT_STARTED event', function () {
-            const streamInfo = { id: 'stream-1' };
-            streamControllerMock.getActiveStreamInfo = sinon.stub().returns(streamInfo);
+    describe('initialize', () => {
+        it('listens to wallclock updates only after initialize', () => {
+            tickWallclock(1);
+            expect(streamController.getActiveStream).not.toHaveBeenCalled();
 
-            eventBus.trigger(Events.BUFFER_REPLACEMENT_STARTED, {
-                streamId: 'stream-1',
-                mediaType: 'video'
-            });
-        });
+            gapController.initialize();
+            tickWallclock(1);
 
-        it('should handle TRACK_CHANGE_RENDERED event', function () {
-            eventBus.trigger(Events.TRACK_CHANGE_RENDERED, {
-                mediaType: 'video'
-            });
-        });
-
-        it('should ignore BUFFER_REPLACEMENT_STARTED for different stream', function () {
-            const streamInfo = { id: 'stream-1' };
-            streamControllerMock.getActiveStreamInfo = sinon.stub().returns(streamInfo);
-
-            eventBus.trigger(Events.BUFFER_REPLACEMENT_STARTED, {
-                streamId: 'stream-2',
-                mediaType: 'video'
-            });
-        });
-
-        it('should handle TRACK_CHANGE_RENDERED with null event', function () {
-            eventBus.trigger(Events.TRACK_CHANGE_RENDERED, null);
-        });
-
-        it('should handle TRACK_CHANGE_RENDERED without mediaType', function () {
-            eventBus.trigger(Events.TRACK_CHANGE_RENDERED, {});
+            expect(streamController.getActiveStream).toHaveBeenCalled();
         });
     });
 
-    describe('Gap detection and jumping', function () {
-        beforeEach(function () {
+    describe('setConfig', () => {
+        it('uses the settings it is given', () => {
+            const otherSettings = Settings({}).getInstance();
+            otherSettings.update({ streaming: { gaps: { jumpGaps: false } } });
+            gapController.setConfig({ settings: otherSettings });
+            gapController.initialize();
+
+            tickWallclock(1);
+
+            expect(streamController.getActiveStreamProcessors).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ['null', null],
+            ['an empty object', {}]
+        ])('keeps the previous collaborators for %s', (_, config) => {
+            gapController.setConfig(config);
+            gapController.initialize();
+
+            tickWallclock(1);
+
+            expect(streamController.getActiveStream).toHaveBeenCalled();
+            expect(streamController.getActiveStreamProcessors).toHaveBeenCalledOnce();
+        });
+    });
+
+    describe('reset', () => {
+        it('stops listening to events', () => {
+            gapController.initialize();
+
+            gapController.reset();
+            tickWallclock(1);
+
+            expect(streamController.getActiveStream).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('event handling', () => {
+        beforeEach(() => {
+            gapController.initialize();
+        });
+
+        it('does not look at the buffer on a single wallclock update', () => {
+            tickWallclock(1);
+
+            expect(videoModel.getBufferRange).not.toHaveBeenCalled();
+            expect(playbackController.seek).not.toHaveBeenCalled();
+        });
+
+        it('starts the gap check interval on the initial stream switch', () => {
+            eventBus.trigger(Events.INITIAL_STREAM_SWITCH);
+
+            expect(vi.getTimerCount()).toBe(1);
+        });
+
+        it('does nothing on seeking when no gap jump is scheduled', () => {
+            eventBus.trigger(Events.PLAYBACK_SEEKING);
+
+            expect(vi.getTimerCount()).toBe(0);
+            expect(playbackController.seek).not.toHaveBeenCalled();
+        });
+
+        it('pauses gap checks while the active stream replaces the buffer of a track', () => {
+            eventBus.trigger(Events.BUFFER_REPLACEMENT_STARTED, { streamId: STREAM_ID, mediaType: 'video' });
+
+            tickWallclock(1);
+
+            expect(streamController.getActiveStreamProcessors).not.toHaveBeenCalled();
+        });
+
+        it('resumes gap checks once the track change was rendered', () => {
+            eventBus.trigger(Events.BUFFER_REPLACEMENT_STARTED, { streamId: STREAM_ID, mediaType: 'video' });
+
+            eventBus.trigger(Events.TRACK_CHANGE_RENDERED, { mediaType: 'video' });
+            tickWallclock(1);
+
+            expect(streamController.getActiveStreamProcessors).toHaveBeenCalledOnce();
+        });
+
+        it('ignores a buffer replacement of another stream', () => {
+            eventBus.trigger(Events.BUFFER_REPLACEMENT_STARTED, { streamId: 'stream-2', mediaType: 'video' });
+
+            tickWallclock(1);
+
+            expect(streamController.getActiveStreamProcessors).toHaveBeenCalledOnce();
+        });
+
+        it.each([
+            ['no event', null],
+            ['an event without media type', {}]
+        ])('keeps gap checks paused for a rendered track change with %s', (_, event) => {
+            eventBus.trigger(Events.BUFFER_REPLACEMENT_STARTED, { streamId: STREAM_ID, mediaType: 'video' });
+
+            eventBus.trigger(Events.TRACK_CHANGE_RENDERED, event);
+            tickWallclock(1);
+
+            expect(streamController.getActiveStreamProcessors).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('gap checks on wallclock updates', () => {
+        beforeEach(() => {
             gapController.initialize();
             settings.update({
                 streaming: {
@@ -154,152 +185,27 @@ describe('GapController', function () {
             });
         });
 
-        it('should not check for gaps when no active stream', function () {
-            streamControllerMock.getActiveStream = sinon.stub().returns(null);
-            const getTimeSpy = sinon.spy(playbackControllerMock, 'getTime');
+        // The playback time stays at 10, so the second check after 10 updates each sees a stall and looks at the buffer
+        it('looks at the buffer when playback has not moved for two checks', () => {
+            tickWallclock(20);
 
-            // Trigger enough wallclock updates that, if gap checks were enabled,
-            // we would reach the THRESHOLD_TO_STALLS branch and call getTime().
-            for (let i = 0; i < 15; i++) {
-                eventBus.trigger(Events.WALLCLOCK_TIME_UPDATED);
-            }
-
-            expect(getTimeSpy.notCalled).to.be.true;
+            expect(videoModel.getBufferRange).toHaveBeenCalledOnce();
         });
 
-        it('should not check for gaps when paused', function () {
-            streamControllerMock.getActiveStream = sinon.stub().returns({
-                getStartTime: () => 0,
-                getDuration: () => 100
-            });
-            streamControllerMock.getActiveStreamProcessors = sinon.stub().returns([{}]);
-            playbackControllerMock.isPaused = sinon.stub().returns(true);
-            const seekSpy = sinon.spy(playbackControllerMock, 'seek');
+        it.each([
+            ['there is no active stream', () => streamController.getActiveStream.mockReturnValue(null)],
+            ['playback is paused', () => playbackController.isPaused.mockReturnValue(true)],
+            ['the video element is seeking', () => playbackController.isSeeking.mockReturnValue(true)],
+            ['a stream switch is in progress', () => streamController.getIsStreamSwitchInProgress.mockReturnValue(true)],
+            ['a media error occurred', () => streamController.getHasMediaOrInitialisationError.mockReturnValue(true)],
+            ['jumpGaps is disabled', () => settings.update({ streaming: { gaps: { jumpGaps: false } } })]
+        ])('does not check for gaps when %s', (_, arrange) => {
+            arrange();
 
-            for (let i = 0; i < 15; i++) {
-                eventBus.trigger(Events.WALLCLOCK_TIME_UPDATED);
-            }
+            tickWallclock(20);
 
-            expect(seekSpy.notCalled).to.be.true;
-        });
-
-        it('should not check for gaps when seeking', function () {
-            streamControllerMock.getActiveStream = sinon.stub().returns({
-                getStartTime: () => 0,
-                getDuration: () => 100
-            });
-            streamControllerMock.getActiveStreamProcessors = sinon.stub().returns([{}]);
-            playbackControllerMock.isSeeking = sinon.stub().returns(true);
-            playbackControllerMock.isPaused = sinon.stub().returns(false);
-            const seekSpy = sinon.spy(playbackControllerMock, 'seek');
-
-            for (let i = 0; i < 15; i++) {
-                eventBus.trigger(Events.WALLCLOCK_TIME_UPDATED);
-            }
-
-            expect(seekSpy.notCalled).to.be.true;
-        });
-
-        it('should not check for gaps during stream switch', function () {
-            streamControllerMock.getActiveStream = sinon.stub().returns({
-                getStartTime: () => 0,
-                getDuration: () => 100
-            });
-            streamControllerMock.getActiveStreamProcessors = sinon.stub().returns([{}]);
-            streamControllerMock.getIsStreamSwitchInProgress = sinon.stub().returns(true);
-            playbackControllerMock.isSeeking = sinon.stub().returns(false);
-            playbackControllerMock.isPaused = sinon.stub().returns(false);
-            const seekSpy = sinon.spy(playbackControllerMock, 'seek');
-
-            for (let i = 0; i < 15; i++) {
-                eventBus.trigger(Events.WALLCLOCK_TIME_UPDATED);
-            }
-
-            expect(seekSpy.notCalled).to.be.true;
-        });
-
-        it('should not check for gaps when media error occurred', function () {
-            streamControllerMock.getActiveStream = sinon.stub().returns({
-                getStartTime: () => 0,
-                getDuration: () => 100
-            });
-            streamControllerMock.getActiveStreamProcessors = sinon.stub().returns([{}]);
-            streamControllerMock.getHasMediaOrInitialisationError = sinon.stub().returns(true);
-            playbackControllerMock.isSeeking = sinon.stub().returns(false);
-            playbackControllerMock.isPaused = sinon.stub().returns(false);
-            const seekSpy = sinon.spy(playbackControllerMock, 'seek');
-
-            for (let i = 0; i < 15; i++) {
-                eventBus.trigger(Events.WALLCLOCK_TIME_UPDATED);
-            }
-
-            expect(seekSpy.notCalled).to.be.true;
-        });
-
-        it('should not check for gaps when jumpGaps is disabled', function () {
-            settings.update({
-                streaming: {
-                    gaps: {
-                        jumpGaps: false
-                    }
-                }
-            });
-
-            streamControllerMock.getActiveStream = sinon.stub().returns({
-                getStartTime: () => 0,
-                getDuration: () => 100
-            });
-            streamControllerMock.getActiveStreamProcessors = sinon.stub().returns([{}]);
-            playbackControllerMock.isSeeking = sinon.stub().returns(false);
-            playbackControllerMock.isPaused = sinon.stub().returns(false);
-            const seekSpy = sinon.spy(playbackControllerMock, 'seek');
-
-            for (let i = 0; i < 15; i++) {
-                eventBus.trigger(Events.WALLCLOCK_TIME_UPDATED);
-            }
-
-            expect(seekSpy.notCalled).to.be.true;
-        });
-    });
-
-    describe('Configuration', function () {
-        it('should respect gap settings', function () {
-            const customSettings = {
-                streaming: {
-                    gaps: {
-                        jumpGaps: false,
-                        smallGapLimit: 2.0,
-                        threshold: 0.5,
-                        enableStallFix: false,
-                        stallSeek: 0.2,
-                        jumpLargeGaps: true,
-                        enableSeekFix: false
-                    }
-                }
-            };
-
-            settings.update(customSettings);
-            const currentSettings = settings.get();
-            expect(currentSettings.streaming.gaps.jumpGaps).to.equal(false);
-            expect(currentSettings.streaming.gaps.smallGapLimit).to.equal(2.0);
-            expect(currentSettings.streaming.gaps.threshold).to.equal(0.5);
-        });
-
-        it('should use default checkInterval of 250ms', function () {
-            const currentSettings = settings.get();
-            expect(currentSettings.streaming.gaps.checkInterval).to.equal(250);
-        });
-
-        it('should allow overriding checkInterval via settings', function () {
-            settings.update({
-                streaming: {
-                    gaps: {
-                        checkInterval: 100
-                    }
-                }
-            });
-            const currentSettings = settings.get();
-            expect(currentSettings.streaming.gaps.checkInterval).to.equal(100);
+            expect(videoModel.getBufferRange).not.toHaveBeenCalled();
+            expect(playbackController.seek).not.toHaveBeenCalled();
         });
     });
 });
