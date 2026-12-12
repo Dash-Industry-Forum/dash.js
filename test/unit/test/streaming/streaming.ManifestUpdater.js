@@ -1,6 +1,7 @@
 import ManifestUpdater from './../../../../src/streaming/ManifestUpdater.js';
 import Events from '../../../../src/core/events/Events.js';
 import EventBus from '../../../../src/core/EventBus.js';
+import MediaPlayerEvents from '../../../../src/streaming/MediaPlayerEvents.js';
 import Errors from '../../../../src/core/errors/Errors.js';
 import Settings from '../../../../src/core/Settings.js';
 import DashConstants from '../../../../src/dash/constants/DashConstants.js';
@@ -9,6 +10,7 @@ import ManifestModelMock from '../../mocks/ManifestModelMock.js';
 import ManifestLoaderMock from '../../mocks/ManifestLoaderMock.js';
 import ErrorHandlerMock from '../../mocks/ErrorHandlerMock.js';
 import ContentSteeringControllerMock from '../../mocks/ContentSteeringControllerMock.js';
+import CustomParametersModel from '../../../../src/streaming/models/CustomParametersModel.js';
 
 import { expect, vi } from 'vite-plus/test';
 import sinon from 'sinon';
@@ -324,6 +326,181 @@ describe('ManifestUpdater', function () {
             manifestUpdater.refreshManifest();
 
             expect(loadStub.calledWith(location[0].url)).to.be.true;
+        });
+    });
+
+    describe('content pending before playback started', () => {
+        const REFRESH_DELAY_S = 2;
+        const MPD_URL = 'http://example.com/manifest.mpd';
+        let load;
+
+        function loadDynamicManifest() {
+            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {
+                manifest: { type: DashConstants.DYNAMIC, url: MPD_URL, loadedTime: new Date() }
+            });
+        }
+
+        function failRefresh(code, sender = manifestLoaderMock) {
+            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { sender, error: { code } });
+        }
+
+        beforeEach(() => {
+            vi.useFakeTimers();
+            manifestUpdater.reset();
+            manifestUpdater.initialize();
+            load = vi.spyOn(manifestLoaderMock, 'load').mockImplementation(() => {});
+            vi.spyOn(adapterMock, 'getLocation').mockReturnValue([]);
+            vi.spyOn(adapterMock, 'getManifestUpdatePeriod').mockReturnValue(REFRESH_DELAY_S);
+            loadDynamicManifest();
+        });
+
+        afterEach(() => {
+            manifestUpdater.reset();
+            manifestUpdater.initialize();
+            manifestModelMock.setValue(null);
+            errHandlerMock.reset();
+            settings.reset();
+            vi.useRealTimers();
+        });
+
+        it('does not refresh the MPD before playback started when the content is not pending', () => {
+            vi.advanceTimersByTime(REFRESH_DELAY_S * 1000 * 3);
+
+            expect(load).not.toHaveBeenCalled();
+        });
+
+        it('refreshes the MPD after its update period while the content is pending', () => {
+            eventBus.trigger(Events.MANIFEST_CONTENT_PENDING);
+
+            vi.advanceTimersByTime(REFRESH_DELAY_S * 1000 - 1);
+            expect(load).not.toHaveBeenCalled();
+
+            vi.advanceTimersByTime(1);
+            expect(load).toHaveBeenCalledOnce();
+            expect(load.mock.calls[0][0]).toBe(MPD_URL);
+        });
+
+        it('is no longer updating once the content is reported as pending', () => {
+            manifestUpdater.refreshManifest();
+            expect(manifestUpdater.getIsUpdating()).toBe(true);
+
+            eventBus.trigger(Events.MANIFEST_CONTENT_PENDING);
+
+            expect(manifestUpdater.getIsUpdating()).toBe(false);
+        });
+
+        it('keeps refreshing while the content stays pending', () => {
+            eventBus.trigger(Events.MANIFEST_CONTENT_PENDING);
+            vi.advanceTimersByTime(REFRESH_DELAY_S * 1000);
+            loadDynamicManifest();
+            eventBus.trigger(Events.MANIFEST_CONTENT_PENDING);
+
+            vi.advanceTimersByTime(REFRESH_DELAY_S * 1000);
+
+            expect(load).toHaveBeenCalledTimes(2);
+        });
+
+        it('keeps refreshing while the content is pending when an MPD refresh failed', () => {
+            eventBus.trigger(Events.MANIFEST_CONTENT_PENDING);
+            vi.advanceTimersByTime(REFRESH_DELAY_S * 1000);
+            expect(manifestUpdater.getIsUpdating()).toBe(true);
+
+            failRefresh(Errors.MANIFEST_LOADER_LOADING_FAILURE_ERROR_CODE);
+            expect(manifestUpdater.getIsUpdating()).toBe(false);
+
+            vi.advanceTimersByTime(REFRESH_DELAY_S * 1000);
+            expect(load).toHaveBeenCalledTimes(2);
+        });
+
+        it('reports a parsing failure and keeps refreshing while the content is pending', () => {
+            eventBus.trigger(Events.MANIFEST_CONTENT_PENDING);
+            vi.advanceTimersByTime(REFRESH_DELAY_S * 1000);
+
+            failRefresh(Errors.MANIFEST_LOADER_PARSING_FAILURE_ERROR_CODE);
+            expect(errHandlerMock.errorCode).toBe(Errors.MANIFEST_LOADER_PARSING_FAILURE_ERROR_CODE);
+            expect(manifestUpdater.getIsUpdating()).toBe(false);
+
+            vi.advanceTimersByTime(REFRESH_DELAY_S * 1000);
+            expect(load).toHaveBeenCalledTimes(2);
+        });
+
+        it('does not restart the refreshes while the content is pending when an MPD request of another loader failed', () => {
+            eventBus.trigger(Events.MANIFEST_CONTENT_PENDING);
+            vi.advanceTimersByTime(REFRESH_DELAY_S * 1000);
+            expect(manifestUpdater.getIsUpdating()).toBe(true);
+
+            // e.g. player.retrieveManifest(), which uses its own ManifestLoader
+            failRefresh(Errors.MANIFEST_LOADER_LOADING_FAILURE_ERROR_CODE, {});
+
+            expect(manifestUpdater.getIsUpdating()).toBe(true);
+            vi.advanceTimersByTime(REFRESH_DELAY_S * 1000);
+            expect(load).toHaveBeenCalledOnce();
+        });
+
+        [
+            { failure: 'a parsing failure', code: Errors.MANIFEST_LOADER_PARSING_FAILURE_ERROR_CODE },
+            { failure: 'a failed MPD refresh', code: Errors.MANIFEST_LOADER_LOADING_FAILURE_ERROR_CODE }
+        ].forEach(({ failure, code }) => {
+            it(`does not refresh before playback started after ${failure} when the content is not pending`, () => {
+                manifestUpdater.refreshManifest();
+                failRefresh(code);
+
+                vi.advanceTimersByTime(REFRESH_DELAY_S * 1000 * 3);
+
+                expect(load).toHaveBeenCalledOnce();
+            });
+        });
+
+        it('keeps refreshing before playback started once the streams have been composed', () => {
+            eventBus.trigger(Events.MANIFEST_CONTENT_PENDING);
+            vi.advanceTimersByTime(REFRESH_DELAY_S * 1000);
+            loadDynamicManifest();
+            eventBus.trigger(Events.STREAMS_COMPOSED);
+
+            vi.advanceTimersByTime(REFRESH_DELAY_S * 1000);
+
+            expect(load).toHaveBeenCalledTimes(2);
+        });
+
+        it('keeps refreshing on a pause before playback of a stream whose content was pending started', () => {
+            settings.update({ streaming: { scheduling: { scheduleWhilePaused: false } } });
+            eventBus.trigger(Events.MANIFEST_CONTENT_PENDING);
+            eventBus.trigger(MediaPlayerEvents.PLAYBACK_PAUSED);
+
+            vi.advanceTimersByTime(REFRESH_DELAY_S * 1000);
+
+            expect(load).toHaveBeenCalledOnce();
+        });
+
+        it('keeps the current MPD on a response without content when external subtitles are added', () => {
+            const onManifestUpdated = vi.fn();
+            eventBus.on(Events.MANIFEST_UPDATED, onManifestUpdated);
+            manifestUpdater.setConfig({
+                customParametersModel: { getExternalSubtitles: () => [{ id: 'sub', periodId: null }] }
+            });
+            eventBus.trigger(Events.MANIFEST_CONTENT_PENDING);
+            vi.advanceTimersByTime(REFRESH_DELAY_S * 1000);
+
+            try {
+                eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { manifest: null });
+
+                expect(onManifestUpdated).toHaveBeenCalledOnce();
+            } finally {
+                eventBus.off(Events.MANIFEST_UPDATED, onManifestUpdated);
+                manifestUpdater.setConfig({ customParametersModel: CustomParametersModel(context).getInstance() });
+            }
+        });
+
+        it('stops refreshing on a pause once playback of a stream whose content was pending started', () => {
+            settings.update({ streaming: { scheduling: { scheduleWhilePaused: false } } });
+            eventBus.trigger(Events.MANIFEST_CONTENT_PENDING);
+            eventBus.trigger(Events.STREAMS_COMPOSED);
+            eventBus.trigger(MediaPlayerEvents.PLAYBACK_STARTED);
+            eventBus.trigger(MediaPlayerEvents.PLAYBACK_PAUSED);
+
+            vi.advanceTimersByTime(REFRESH_DELAY_S * 1000 * 3);
+
+            expect(load).not.toHaveBeenCalled();
         });
     });
 });
