@@ -1,701 +1,419 @@
+import { describe, it, beforeEach, afterEach, expect, vi } from 'vite-plus/test';
 import ContentSteeringController from '../../../../src/dash/controllers/ContentSteeringController.js';
 import EventBus from '../../../../src/core/EventBus.js';
+import FactoryMaker from '../../../../src/core/FactoryMaker.js';
+import Errors from '../../../../src/core/errors/Errors.js';
 import MediaPlayerEvents from '../../../../src/streaming/MediaPlayerEvents.js';
 import DashConstants from '../../../../src/dash/constants/DashConstants.js';
-import SchemeLoaderFactory from '../../../../src/streaming/net/SchemeLoaderFactory.js';
 
-import AdapterMock from '../../mocks/AdapterMock.js';
-import DashMetricsMock from '../../mocks/DashMetricsMock.js';
-import ErrorHandlerMock from '../../mocks/ErrorHandlerMock.js';
-import MediaPlayerModelMock from '../../mocks/MediaPlayerModelMock.js';
-import ManifestModelMock from '../../mocks/ManifestModelMock.js';
-import ServiceDescriptionControllerMock from '../../mocks/ServiceDescriptionControllerMock.js';
-import ThroughputControllerMock from '../../mocks/ThroughputControllerMock.js';
+const RESPONSE = DashConstants.CONTENT_STEERING_RESPONSE;
+const SERVER_URL = 'https://steering.example.com';
+const PATHWAY_CLONE = {
+    [RESPONSE.BASE_ID]: 'cdn1',
+    [RESPONSE.ID]: 'clone1',
+    [RESPONSE.URI_REPLACEMENT]: {
+        [RESPONSE.HOST]: 'clone.example.com',
+        [RESPONSE.PARAMS]: { foo: 'bar' }
+    }
+};
 
-import chai from 'chai';
-import sinon from 'sinon';
-
-const expect = chai.expect;
-
-const context = {};
-const eventBus = EventBus(context).getInstance();
-
-describe('ContentSteeringController', function () {
+describe('ContentSteeringController', () => {
+    let context;
+    let eventBus;
+    let urlLoader;
+    let urlLoaderFactory;
+    let adapter;
+    let manifestModel;
+    let serviceDescriptionController;
+    let throughputController;
+    let collaborators;
     let contentSteeringController;
-    let adapterMock;
-    let dashMetricsMock;
-    let errorHandlerMock;
-    let mediaPlayerModelMock;
-    let manifestModelMock;
-    let serviceDescriptionControllerMock;
-    let throughputControllerMock;
 
-    beforeEach(function () {
-        adapterMock = new AdapterMock();
-        dashMetricsMock = new DashMetricsMock();
-        errorHandlerMock = new ErrorHandlerMock();
-        mediaPlayerModelMock = new MediaPlayerModelMock();
-        manifestModelMock = new ManifestModelMock();
-        serviceDescriptionControllerMock = new ServiceDescriptionControllerMock();
-        throughputControllerMock = new ThroughputControllerMock();
-
-        contentSteeringController = ContentSteeringController(context).getInstance();
-        contentSteeringController.setConfig({
-            adapter: adapterMock,
-            errHandler: errorHandlerMock,
-            dashMetrics: dashMetricsMock,
-            mediaPlayerModel: mediaPlayerModelMock,
-            manifestModel: manifestModelMock,
-            serviceDescriptionController: serviceDescriptionControllerMock,
-            throughputController: throughputControllerMock,
-            eventBus: eventBus
+    function createUnderTest(overrides = {}) {
+        const controller = ContentSteeringController(context).getInstance();
+        controller.setConfig({
+            adapter,
+            manifestModel,
+            serviceDescriptionController,
+            throughputController,
+            eventBus,
+            ...collaborators,
+            ...overrides
         });
+        return controller;
+    }
+
+    function createInitialized() {
+        const controller = createUnderTest();
+        controller.initialize();
+        return controller;
+    }
+
+    function answerWith(data) {
+        urlLoader.load.mockImplementation(({ success, complete }) => {
+            success(data);
+            complete();
+        });
+    }
+
+    function requestedUrls() {
+        return urlLoader.load.mock.calls.map(([config]) => config.request.url);
+    }
+
+    function queryParam(url, key) {
+        return new URL(url).searchParams.get(key);
+    }
+
+    function triggerServiceLocation(event, serviceLocation) {
+        eventBus.trigger(event, { request: { serviceLocation } });
+    }
+
+    function triggerThroughput(serviceLocation, value) {
+        eventBus.trigger(MediaPlayerEvents.THROUGHPUT_MEASUREMENT_STORED, {
+            throughputValues: { serviceLocation, value }
+        });
+    }
+
+    beforeEach(() => {
+        context = {};
+        eventBus = EventBus(context).getInstance();
+        urlLoader = { load: vi.fn(), abort: vi.fn() };
+        answerWith({ [RESPONSE.VERSION]: '1' });
+        urlLoaderFactory = vi.fn(() => urlLoader);
+        FactoryMaker.extend('URLLoader', urlLoaderFactory, false, context);
+        adapter = { getContentSteering: vi.fn(() => ({ serverUrl: SERVER_URL, queryBeforeStart: true })) };
+        manifestModel = { getValue: vi.fn(() => ({})) };
+        serviceDescriptionController = { getServiceDescriptionSettings: vi.fn(() => ({})) };
+        throughputController = {
+            getArithmeticMean: vi.fn((values) => values.reduce((sum, entry) => sum + entry.value, 0) / values.length)
+        };
+        collaborators = { errHandler: { error: vi.fn() }, dashMetrics: {}, mediaPlayerModel: {} };
     });
 
-    afterEach(function () {
+    afterEach(() => {
         contentSteeringController.reset();
-        contentSteeringController = null;
+        vi.useRealTimers();
     });
 
-    describe('Method initialize', function () {
-        it('should initialize the controller', function () {
+    describe('initialize', () => {
+        it('creates the URLLoader with its collaborators and listens to service location events', async () => {
+            contentSteeringController = createUnderTest();
+
             contentSteeringController.initialize();
+            triggerServiceLocation(MediaPlayerEvents.FRAGMENT_LOADING_STARTED, 'cdn1');
+            await contentSteeringController.loadSteeringData();
+
+            expect(urlLoaderFactory).toHaveBeenCalledWith({ ...collaborators, errors: Errors });
+            expect(queryParam(requestedUrls()[0], '_DASH_pathway')).toBe('"cdn1"');
         });
     });
 
-    describe('Method setConfig', function () {
-        it('should update config with provided settings', function () {
-            const newAdapter = new AdapterMock();
-            contentSteeringController.setConfig({
-                adapter: newAdapter
+    describe('setConfig', () => {
+        it('replaces the adapter with the provided one', () => {
+            const steeringData = { serverUrl: 'https://other-steering.example.com' };
+            const newAdapter = { getContentSteering: vi.fn(() => steeringData) };
+            contentSteeringController = createUnderTest();
+
+            contentSteeringController.setConfig({ adapter: newAdapter });
+
+            expect(contentSteeringController.getSteeringDataFromManifest()).toBe(steeringData);
+            expect(adapter.getContentSteering).not.toHaveBeenCalled();
+        });
+
+        [
+            { name: 'null', config: null },
+            { name: 'empty', config: {} }
+        ].forEach(({ name, config }) => {
+            it(`keeps the previous configuration when the config is ${name}`, () => {
+                contentSteeringController = createUnderTest();
+
+                contentSteeringController.setConfig(config);
+
+                expect(contentSteeringController.getSteeringDataFromManifest().serverUrl).toBe(SERVER_URL);
+                expect(adapter.getContentSteering).toHaveBeenCalledOnce();
             });
         });
-
-        it('should handle null config', function () {
-            contentSteeringController.setConfig(null);
-        });
-
-        it('should handle empty config', function () {
-            contentSteeringController.setConfig({});
-        });
     });
 
-    describe('Method reset', function () {
-        it('should reset the controller', function () {
-            contentSteeringController.initialize();
+    describe('reset', () => {
+        it('clears the steering response and stops listening to service location events', async () => {
+            answerWith({ [RESPONSE.VERSION]: '1' });
+            contentSteeringController = createInitialized();
+            await contentSteeringController.loadSteeringData();
+
             contentSteeringController.reset();
+            const responseAfterReset = contentSteeringController.getCurrentSteeringResponseData();
+            triggerServiceLocation(MediaPlayerEvents.FRAGMENT_LOADING_STARTED, 'cdn1');
+            await contentSteeringController.loadSteeringData();
+
+            expect(responseAfterReset).toBeNull();
+            expect(requestedUrls()[1]).toBe(SERVER_URL);
         });
     });
 
-    describe('Method getSteeringDataFromManifest', function () {
-        it('should return steering data from adapter', function () {
-            const steeringData = {
-                serverUrl: 'https://steering.example.com',
-                queryBeforeStart: true
-            };
-            manifestModelMock.getValue = sinon.stub().returns({});
-            adapterMock.getContentSteering = sinon.stub().returns(steeringData);
+    describe('getSteeringDataFromManifest', () => {
+        it('returns the steering data from the adapter', () => {
+            const steeringData = { serverUrl: SERVER_URL, queryBeforeStart: true };
+            adapter.getContentSteering.mockReturnValue(steeringData);
+            contentSteeringController = createUnderTest();
 
             const result = contentSteeringController.getSteeringDataFromManifest();
 
-            expect(result).to.deep.equal(steeringData);
+            expect(result).toEqual(steeringData);
         });
 
-        it('should return steering data from service description when adapter returns null', function () {
-            const steeringData = {
-                serverUrl: 'https://steering.example.com',
-                queryBeforeStart: false
-            };
-            manifestModelMock.getValue = sinon.stub().returns({});
-            adapterMock.getContentSteering = sinon.stub().returns(null);
-            serviceDescriptionControllerMock.getServiceDescriptionSettings = sinon.stub().returns({
-                contentSteering: steeringData
+        it('returns the steering data from the service description when the adapter returns null', () => {
+            const steeringData = { serverUrl: SERVER_URL, queryBeforeStart: false };
+            adapter.getContentSteering.mockReturnValue(null);
+            serviceDescriptionController.getServiceDescriptionSettings
+                .mockReturnValue({ contentSteering: steeringData });
+            contentSteeringController = createUnderTest();
+
+            const result = contentSteeringController.getSteeringDataFromManifest();
+
+            expect(result).toEqual(steeringData);
+        });
+    });
+
+    describe('shouldQueryBeforeStart', () => {
+        [
+            { name: 'queryBeforeStart is true', steeringData: { serverUrl: SERVER_URL, queryBeforeStart: true } },
+            { name: 'queryBeforeStart is false', steeringData: { serverUrl: SERVER_URL, queryBeforeStart: false } },
+            { name: 'no steering data exists', steeringData: null }
+        ].forEach(({ name, steeringData }) => {
+            const expected = !!steeringData && steeringData.queryBeforeStart;
+
+            it(`returns ${expected} when ${name}`, () => {
+                adapter.getContentSteering.mockReturnValue(steeringData);
+                contentSteeringController = createUnderTest();
+
+                const result = contentSteeringController.shouldQueryBeforeStart();
+
+                expect(result).toBe(expected);
             });
-
-            const result = contentSteeringController.getSteeringDataFromManifest();
-
-            expect(result).to.deep.equal(steeringData);
         });
     });
 
-    describe('Method shouldQueryBeforeStart', function () {
-        it('should return true when queryBeforeStart is true', function () {
-            const steeringData = {
-                serverUrl: 'https://steering.example.com',
-                queryBeforeStart: true
-            };
-            manifestModelMock.getValue = sinon.stub().returns({});
-            adapterMock.getContentSteering = sinon.stub().returns(steeringData);
+    describe('getCurrentSteeringResponseData', () => {
+        it('returns null initially', () => {
+            contentSteeringController = createUnderTest();
 
-            const result = contentSteeringController.shouldQueryBeforeStart();
-
-            expect(result).to.be.true;
-        });
-
-        it('should return false when queryBeforeStart is false', function () {
-            const steeringData = {
-                serverUrl: 'https://steering.example.com',
-                queryBeforeStart: false
-            };
-            manifestModelMock.getValue = sinon.stub().returns({});
-            adapterMock.getContentSteering = sinon.stub().returns(steeringData);
-
-            const result = contentSteeringController.shouldQueryBeforeStart();
-
-            expect(result).to.be.false;
-        });
-
-        it('should return false when no steering data exists', function () {
-            manifestModelMock.getValue = sinon.stub().returns({});
-            adapterMock.getContentSteering = sinon.stub().returns(null);
-            serviceDescriptionControllerMock.getServiceDescriptionSettings = sinon.stub().returns({});
-
-            const result = contentSteeringController.shouldQueryBeforeStart();
-
-            expect(result).to.be.false;
-        });
-    });
-
-    describe('Method getCurrentSteeringResponseData', function () {
-        it('should return null initially', function () {
             const result = contentSteeringController.getCurrentSteeringResponseData();
 
-            expect(result).to.be.null;
+            expect(result).toBeNull();
         });
     });
 
-    describe('Method stopSteeringRequestTimer', function () {
-        it('should stop the steering request timer', function () {
+    describe('stopSteeringRequestTimer', () => {
+        it('cancels the next steering request scheduled by the response TTL', async () => {
+            vi.useFakeTimers();
+            answerWith({ [RESPONSE.VERSION]: '1', [RESPONSE.TTL]: 10 });
+            contentSteeringController = createInitialized();
+            await contentSteeringController.loadSteeringData();
+
             contentSteeringController.stopSteeringRequestTimer();
-        });
-    });
+            vi.advanceTimersByTime(10000);
 
-    describe('Method getSynthesizedBaseUrlElements', function () {
-        it('should return empty array when no reference elements', function () {
-            const result = contentSteeringController.getSynthesizedBaseUrlElements([]);
-
-            expect(result).to.be.an('array').that.is.empty;
+            expect(urlLoader.load).toHaveBeenCalledOnce();
         });
 
-        it('should return empty array when no steering response data', function () {
-            const referenceElements = [
-                { url: 'https://example.com/path', serviceLocation: 'cdn1' }
-            ];
-
-            const result = contentSteeringController.getSynthesizedBaseUrlElements(referenceElements);
-
-            expect(result).to.be.an('array').that.is.empty;
-        });
-
-        it('should return synthesized elements when steering response data is present', async function () {
-            const referenceElements = [
-                {
-                    url: 'https://example.com/path',
-                    serviceLocation: 'cdn1',
-                    dvbPriority: 1,
-                    dvbWeight: 2,
-                    availabilityTimeOffset: 0,
-                    availabilityTimeComplete: true
-                }
-            ];
-
-            const mockLoaderInstance = {
-                load: ({ success, complete }) => {
-                    const responseData = {};
-                    responseData[DashConstants.CONTENT_STEERING_RESPONSE.VERSION] = '1';
-                    responseData[DashConstants.CONTENT_STEERING_RESPONSE.PATHWAY_CLONES] = [
-                        {
-                            [DashConstants.CONTENT_STEERING_RESPONSE.BASE_ID]: 'cdn1',
-                            [DashConstants.CONTENT_STEERING_RESPONSE.ID]: 'clone1',
-                            [DashConstants.CONTENT_STEERING_RESPONSE.URI_REPLACEMENT]: {
-                                [DashConstants.CONTENT_STEERING_RESPONSE.HOST]: 'clone.example.com',
-                                [DashConstants.CONTENT_STEERING_RESPONSE.PARAMS]: { foo: 'bar' }
-                            }
-                        }
-                    ];
-
-                    success(responseData);
-                    if (typeof complete === 'function') {
-                        complete();
-                    }
-                },
-                abort: () => {},
-                reset: () => {},
-                resetInitialSettings: () => {}
-            };
-
-            function MockLoader() {
-                return {
-                    create: () => mockLoaderInstance
-                };
-            }
-
-            const schemeLoaderFactory = SchemeLoaderFactory(context).getInstance();
-
-            schemeLoaderFactory.registerLoader('https://', MockLoader);
-
-            manifestModelMock.getValue = sinon.stub().returns({});
-            adapterMock.getContentSteering = sinon.stub().returns({
-                serverUrl: 'https://steering.example.com',
-                queryBeforeStart: true
-            });
-
-            contentSteeringController.initialize();
-
-            try {
-                await contentSteeringController.loadSteeringData();
-                const result = contentSteeringController.getSynthesizedBaseUrlElements(referenceElements);
-
-                expect(result).to.be.an('array').that.is.not.empty;
-                const synthesized = result[0];
-
-                expect(synthesized.url).to.equal('https://clone.example.com/path');
-                expect(synthesized.serviceLocation).to.equal('clone1');
-                expect(synthesized.queryParams).to.deep.equal({ foo: 'bar' });
-                expect(synthesized.dvbPriority).to.equal(1);
-                expect(synthesized.dvbWeight).to.equal(2);
-                expect(synthesized.availabilityTimeOffset).to.equal(0);
-                expect(synthesized.availabilityTimeComplete).to.be.true;
-            } finally {
-                schemeLoaderFactory.unregisterLoader('https://');
-            }
-        });
-    });
-
-    describe('Method getSynthesizedLocationElements', function () {
-        it('should return empty array when no reference elements', function () {
-            const result = contentSteeringController.getSynthesizedLocationElements([]);
-
-            expect(result).to.be.an('array').that.is.empty;
-        });
-
-        it('should return empty array when no steering response data', function () {
-            const referenceElements = [
-                { url: 'https://example.com/manifest.mpd', serviceLocation: 'cdn1' }
-            ];
-
-            const result = contentSteeringController.getSynthesizedLocationElements(referenceElements);
-
-            expect(result).to.be.an('array').that.is.empty;
-        });
-
-        it('should return synthesized location elements when steering response data is present', async function () {
-            const referenceElements = [
-                {
-                    url: 'https://example.com/manifest.mpd',
-                    serviceLocation: 'cdn1'
-                }
-            ];
-
-            const mockLoaderInstance = {
-                load: ({ success, complete }) => {
-                    const responseData = {};
-                    responseData[DashConstants.CONTENT_STEERING_RESPONSE.VERSION] = '1';
-                    responseData[DashConstants.CONTENT_STEERING_RESPONSE.PATHWAY_CLONES] = [
-                        {
-                            [DashConstants.CONTENT_STEERING_RESPONSE.BASE_ID]: 'cdn1',
-                            [DashConstants.CONTENT_STEERING_RESPONSE.ID]: 'clone1',
-                            [DashConstants.CONTENT_STEERING_RESPONSE.URI_REPLACEMENT]: {
-                                [DashConstants.CONTENT_STEERING_RESPONSE.HOST]: 'clone.example.com',
-                                [DashConstants.CONTENT_STEERING_RESPONSE.PARAMS]: { foo: 'bar' }
-                            }
-                        }
-                    ];
-
-                    success(responseData);
-                    if (typeof complete === 'function') {
-                        complete();
-                    }
-                },
-                abort: () => {},
-                reset: () => {},
-                resetInitialSettings: () => {}
-            };
-
-            function MockLoader() {
-                return {
-                    create: () => mockLoaderInstance
-                };
-            }
-
-            const schemeLoaderFactory = SchemeLoaderFactory(context).getInstance();
-
-            schemeLoaderFactory.registerLoader('https://', MockLoader);
-
-            manifestModelMock.getValue = sinon.stub().returns({});
-            adapterMock.getContentSteering = sinon.stub().returns({
-                serverUrl: 'https://steering.example.com',
-                queryBeforeStart: true
-            });
-
-            contentSteeringController.initialize();
-
-            try {
-                await contentSteeringController.loadSteeringData();
-                const result = contentSteeringController.getSynthesizedLocationElements(referenceElements);
-
-                expect(result).to.be.an('array').that.is.not.empty;
-                const synthesized = result[0];
-
-                expect(synthesized.url).to.equal('https://clone.example.com/manifest.mpd');
-                expect(synthesized.serviceLocation).to.equal('clone1');
-                expect(synthesized.queryParams).to.deep.equal({ foo: 'bar' });
-            } finally {
-                schemeLoaderFactory.unregisterLoader('https://');
-            }
-        });
-    });
-
-    describe('Event handling', function () {
-        beforeEach(function () {
-            contentSteeringController.initialize();
-        });
-
-        it('should handle FRAGMENT_LOADING_STARTED event', function () {
-            eventBus.trigger(MediaPlayerEvents.FRAGMENT_LOADING_STARTED, {
-                request: {
-                    serviceLocation: 'cdn1'
-                }
-            });
-        });
-
-        it('should handle MANIFEST_LOADING_STARTED event', function () {
-            eventBus.trigger(MediaPlayerEvents.MANIFEST_LOADING_STARTED, {
-                request: {
-                    serviceLocation: 'cdn1'
-                }
-            });
-        });
-
-        it('should handle THROUGHPUT_MEASUREMENT_STORED event', function () {
-            eventBus.trigger(MediaPlayerEvents.THROUGHPUT_MEASUREMENT_STORED, {
-                throughputValues: {
-                    serviceLocation: 'cdn1',
-                    value: 5000
-                }
-            });
-        });
-
-        it('should ignore THROUGHPUT_MEASUREMENT_STORED event without serviceLocation', function () {
-            eventBus.trigger(MediaPlayerEvents.THROUGHPUT_MEASUREMENT_STORED, {
-                throughputValues: {
-                    value: 5000
-                }
-            });
-        });
-
-        it('should ignore THROUGHPUT_MEASUREMENT_STORED event without throughputValues', function () {
-            eventBus.trigger(MediaPlayerEvents.THROUGHPUT_MEASUREMENT_STORED, {});
-        });
-
-        it('should handle FRAGMENT_LOADING_STARTED event without request', function () {
-            eventBus.trigger(MediaPlayerEvents.FRAGMENT_LOADING_STARTED, {});
-        });
-
-        it('should handle MANIFEST_LOADING_STARTED event without request', function () {
-            eventBus.trigger(MediaPlayerEvents.MANIFEST_LOADING_STARTED, {});
-        });
-    });
-
-    describe('Method loadSteeringData', function () {
-        it('should resolve immediately when no steering data in manifest', async function () {
-            manifestModelMock.getValue = sinon.stub().returns({});
-            adapterMock.getContentSteering = sinon.stub().returns(null);
-            serviceDescriptionControllerMock.getServiceDescriptionSettings = sinon.stub().returns({});
-
-            contentSteeringController.initialize();
+        it('leaves the next steering request scheduled when not called', async () => {
+            vi.useFakeTimers();
+            answerWith({ [RESPONSE.VERSION]: '1', [RESPONSE.TTL]: 10 });
+            contentSteeringController = createInitialized();
             await contentSteeringController.loadSteeringData();
-        });
 
-        it('should resolve immediately when no server URL', async function () {
-            manifestModelMock.getValue = sinon.stub().returns({});
-            adapterMock.getContentSteering = sinon.stub().returns({
-                queryBeforeStart: true
+            vi.advanceTimersByTime(10000);
+
+            expect(urlLoader.load).toHaveBeenCalledTimes(2);
+        });
+    });
+
+    [
+        {
+            method: 'getSynthesizedBaseUrlElements',
+            reference: {
+                url: 'https://example.com/path',
+                serviceLocation: 'cdn1',
+                dvbPriority: 1,
+                dvbWeight: 2,
+                availabilityTimeOffset: 0,
+                availabilityTimeComplete: true
+            },
+            expected: {
+                url: 'https://clone.example.com/path',
+                serviceLocation: 'clone1',
+                queryParams: { foo: 'bar' },
+                dvbPriority: 1,
+                dvbWeight: 2,
+                availabilityTimeOffset: 0,
+                availabilityTimeComplete: true
+            }
+        },
+        {
+            method: 'getSynthesizedLocationElements',
+            reference: { url: 'https://example.com/manifest.mpd', serviceLocation: 'cdn1' },
+            expected: {
+                url: 'https://clone.example.com/manifest.mpd',
+                serviceLocation: 'clone1',
+                queryParams: { foo: 'bar' }
+            }
+        }
+    ].forEach(({ method, reference, expected }) => {
+        describe(method, () => {
+            it('returns an empty array when there are no reference elements', () => {
+                contentSteeringController = createUnderTest();
+
+                const result = contentSteeringController[method]([]);
+
+                expect(result).toEqual([]);
             });
 
-            contentSteeringController.initialize();
+            it('returns an empty array when there is no steering response data', () => {
+                contentSteeringController = createUnderTest();
+
+                const result = contentSteeringController[method]([reference]);
+
+                expect(result).toEqual([]);
+            });
+
+            it('returns the elements synthesized from the pathway clones of the steering response', async () => {
+                answerWith({ [RESPONSE.VERSION]: '1', [RESPONSE.PATHWAY_CLONES]: [PATHWAY_CLONE] });
+                contentSteeringController = createInitialized();
+                await contentSteeringController.loadSteeringData();
+
+                const result = contentSteeringController[method]([reference]);
+
+                expect(result).toHaveLength(1);
+                expect(result[0]).toEqual(expect.objectContaining(expected));
+            });
+        });
+    });
+
+    describe('event handling', () => {
+        [
+            MediaPlayerEvents.FRAGMENT_LOADING_STARTED,
+            MediaPlayerEvents.MANIFEST_LOADING_STARTED
+        ].forEach((event) => {
+            it(`adds the service location of ${event} to the pathway parameter of the next request`, async () => {
+                contentSteeringController = createInitialized();
+
+                triggerServiceLocation(event, 'cdn1');
+                await contentSteeringController.loadSteeringData();
+
+                expect(queryParam(requestedUrls()[0], '_DASH_pathway')).toBe('"cdn1"');
+            });
+
+            it(`ignores ${event} without a request`, async () => {
+                contentSteeringController = createInitialized();
+
+                eventBus.trigger(event, {});
+                await contentSteeringController.loadSteeringData();
+
+                expect(requestedUrls()).toEqual([SERVER_URL]);
+            });
+        });
+
+        it('adds a stored THROUGHPUT_MEASUREMENT_STORED value to the throughput parameter', async () => {
+            contentSteeringController = createInitialized();
+            triggerServiceLocation(MediaPlayerEvents.FRAGMENT_LOADING_STARTED, 'cdn1');
+
+            triggerThroughput('cdn1', 5000);
             await contentSteeringController.loadSteeringData();
+
+            expect(queryParam(requestedUrls()[0], '_DASH_throughput')).toBe('5000000');
+        });
+
+        [
+            { name: 'without serviceLocation', payload: { throughputValues: { value: 5000 } } },
+            { name: 'without throughputValues', payload: {} }
+        ].forEach(({ name, payload }) => {
+            it(`ignores THROUGHPUT_MEASUREMENT_STORED ${name}`, async () => {
+                contentSteeringController = createInitialized();
+                triggerServiceLocation(MediaPlayerEvents.FRAGMENT_LOADING_STARTED, 'cdn1');
+
+                eventBus.trigger(MediaPlayerEvents.THROUGHPUT_MEASUREMENT_STORED, payload);
+                await contentSteeringController.loadSteeringData();
+
+                expect(throughputController.getArithmeticMean).not.toHaveBeenCalled();
+                expect(queryParam(requestedUrls()[0], '_DASH_throughput')).toBe('');
+            });
         });
     });
 
-    describe('Service location tracking', function () {
-        beforeEach(function () {
-            contentSteeringController.initialize();
-        });
+    describe('loadSteeringData', () => {
+        [
+            { name: 'there is no steering data in the manifest', steeringData: null },
+            { name: 'there is no server URL', steeringData: { queryBeforeStart: true } }
+        ].forEach(({ name, steeringData }) => {
+            it(`resolves without a request when ${name}`, async () => {
+                adapter.getContentSteering.mockReturnValue(steeringData);
+                contentSteeringController = createInitialized();
 
-        it('should track service locations from fragment loading', async function () {
-            let capturedUrl;
+                const result = await contentSteeringController.loadSteeringData();
 
-            const mockLoaderInstance = {
-                load: ({ request, success, complete }) => {
-                    capturedUrl = request.url;
-
-                    const responseData = {};
-                    responseData[DashConstants.CONTENT_STEERING_RESPONSE.VERSION] = '1';
-
-                    success(responseData);
-                    if (typeof complete === 'function') {
-                        complete();
-                    }
-                },
-                abort: () => {},
-                reset: () => {},
-                resetInitialSettings: () => {}
-            };
-
-            function MockLoader() {
-                return {
-                    create: () => mockLoaderInstance
-                };
-            }
-
-            const schemeLoaderFactory = SchemeLoaderFactory(context).getInstance();
-
-            schemeLoaderFactory.registerLoader('https://', MockLoader);
-
-            manifestModelMock.getValue = sinon.stub().returns({});
-            adapterMock.getContentSteering = sinon.stub().returns({
-                serverUrl: 'https://steering.example.com',
-                queryBeforeStart: true
+                expect(result).toBeUndefined();
+                expect(urlLoader.load).not.toHaveBeenCalled();
             });
-
-            eventBus.trigger(MediaPlayerEvents.FRAGMENT_LOADING_STARTED, {
-                request: {
-                    serviceLocation: 'cdn1'
-                }
-            });
-
-            eventBus.trigger(MediaPlayerEvents.FRAGMENT_LOADING_STARTED, {
-                request: {
-                    serviceLocation: 'cdn2'
-                }
-            });
-
-            try {
-                await contentSteeringController.loadSteeringData();
-
-                expect(capturedUrl).to.be.a('string');
-                const queryString = capturedUrl.split('?')[1];
-                const params = new URLSearchParams(queryString);
-                const pathway = params.get('_DASH_pathway');
-
-                expect(pathway).to.equal('"cdn1,cdn2"');
-            } finally {
-                schemeLoaderFactory.unregisterLoader('https://');
-            }
-        });
-
-        it('should track service locations from manifest loading', async function () {
-            let capturedUrl;
-
-            const mockLoaderInstance = {
-                load: ({ request, success, complete }) => {
-                    capturedUrl = request.url;
-
-                    const responseData = {};
-                    responseData[DashConstants.CONTENT_STEERING_RESPONSE.VERSION] = '1';
-
-                    success(responseData);
-                    if (typeof complete === 'function') {
-                        complete();
-                    }
-                },
-                abort: () => {},
-                reset: () => {},
-                resetInitialSettings: () => {}
-            };
-
-            function MockLoader() {
-                return {
-                    create: () => mockLoaderInstance
-                };
-            }
-
-            const schemeLoaderFactory = SchemeLoaderFactory(context).getInstance();
-
-            schemeLoaderFactory.registerLoader('https://', MockLoader);
-
-            manifestModelMock.getValue = sinon.stub().returns({});
-            adapterMock.getContentSteering = sinon.stub().returns({
-                serverUrl: 'https://steering.example.com',
-                queryBeforeStart: true
-            });
-
-            eventBus.trigger(MediaPlayerEvents.MANIFEST_LOADING_STARTED, {
-                request: {
-                    serviceLocation: 'cdn1'
-                }
-            });
-
-            eventBus.trigger(MediaPlayerEvents.MANIFEST_LOADING_STARTED, {
-                request: {
-                    serviceLocation: 'cdn2'
-                }
-            });
-
-            try {
-                await contentSteeringController.loadSteeringData();
-
-                expect(capturedUrl).to.be.a('string');
-                const queryString = capturedUrl.split('?')[1];
-                const params = new URLSearchParams(queryString);
-                const pathway = params.get('_DASH_pathway');
-
-                expect(pathway).to.equal('"cdn1,cdn2"');
-            } finally {
-                schemeLoaderFactory.unregisterLoader('https://');
-            }
-        });
-
-        it('should not duplicate service locations', async function () {
-            let capturedUrl;
-
-            const mockLoaderInstance = {
-                load: ({ request, success, complete }) => {
-                    capturedUrl = request.url;
-
-                    const responseData = {};
-                    responseData[DashConstants.CONTENT_STEERING_RESPONSE.VERSION] = '1';
-
-                    success(responseData);
-                    if (typeof complete === 'function') {
-                        complete();
-                    }
-                },
-                abort: () => {},
-                reset: () => {},
-                resetInitialSettings: () => {}
-            };
-
-            function MockLoader() {
-                return {
-                    create: () => mockLoaderInstance
-                };
-            }
-
-            const schemeLoaderFactory = SchemeLoaderFactory(context).getInstance();
-
-            schemeLoaderFactory.registerLoader('https://', MockLoader);
-
-            manifestModelMock.getValue = sinon.stub().returns({});
-            adapterMock.getContentSteering = sinon.stub().returns({
-                serverUrl: 'https://steering.example.com',
-                queryBeforeStart: true
-            });
-
-            eventBus.trigger(MediaPlayerEvents.FRAGMENT_LOADING_STARTED, {
-                request: {
-                    serviceLocation: 'cdn1'
-                }
-            });
-
-            eventBus.trigger(MediaPlayerEvents.FRAGMENT_LOADING_STARTED, {
-                request: {
-                    serviceLocation: 'cdn1'
-                }
-            });
-
-            try {
-                await contentSteeringController.loadSteeringData();
-
-                expect(capturedUrl).to.be.a('string');
-                const queryString = capturedUrl.split('?')[1];
-                const params = new URLSearchParams(queryString);
-                const pathway = params.get('_DASH_pathway');
-
-                expect(pathway).to.equal('"cdn1"');
-            } finally {
-                schemeLoaderFactory.unregisterLoader('https://');
-            }
         });
     });
 
-    describe('Throughput tracking', function () {
-        beforeEach(function () {
-            contentSteeringController.initialize();
-        });
-
-        it('should store throughput measurements for service locations', async function () {
-            let capturedUrl;
-
-            const mockLoaderInstance = {
-                load: ({ request, success, complete }) => {
-                    capturedUrl = request.url;
-
-                    const responseData = {};
-                    responseData[DashConstants.CONTENT_STEERING_RESPONSE.VERSION] = '1';
-
-                    success(responseData);
-                    if (typeof complete === 'function') {
-                        complete();
-                    }
-                },
-                abort: () => {},
-                reset: () => {},
-                resetInitialSettings: () => {}
-            };
-
-            function MockLoader() {
-                return {
-                    create: () => mockLoaderInstance
-                };
+    describe('service location tracking', () => {
+        [
+            {
+                name: 'fragment loading',
+                event: MediaPlayerEvents.FRAGMENT_LOADING_STARTED,
+                locations: ['cdn1', 'cdn2'],
+                pathway: '"cdn1,cdn2"'
+            },
+            {
+                name: 'manifest loading',
+                event: MediaPlayerEvents.MANIFEST_LOADING_STARTED,
+                locations: ['cdn1', 'cdn2'],
+                pathway: '"cdn1,cdn2"'
+            },
+            {
+                name: 'a repeated service location without duplicates',
+                event: MediaPlayerEvents.FRAGMENT_LOADING_STARTED,
+                locations: ['cdn1', 'cdn1'],
+                pathway: '"cdn1"'
             }
+        ].forEach(({ name, event, locations, pathway }) => {
+            it(`sends the service locations from ${name} as pathway parameter`, async () => {
+                answerWith({ [RESPONSE.VERSION]: '1' });
+                contentSteeringController = createInitialized();
 
-            const schemeLoaderFactory = SchemeLoaderFactory(context).getInstance();
-
-            schemeLoaderFactory.registerLoader('https://', MockLoader);
-
-            manifestModelMock.getValue = sinon.stub().returns({});
-            adapterMock.getContentSteering = sinon.stub().returns({
-                serverUrl: 'https://steering.example.com',
-                queryBeforeStart: true
-            });
-
-            // Add service location so throughput is included in the request URL
-            eventBus.trigger(MediaPlayerEvents.FRAGMENT_LOADING_STARTED, {
-                request: {
-                    serviceLocation: 'cdn1'
-                }
-            });
-
-            eventBus.trigger(MediaPlayerEvents.THROUGHPUT_MEASUREMENT_STORED, {
-                throughputValues: {
-                    serviceLocation: 'cdn1',
-                    value: 5000
-                }
-            });
-
-            eventBus.trigger(MediaPlayerEvents.THROUGHPUT_MEASUREMENT_STORED, {
-                throughputValues: {
-                    serviceLocation: 'cdn1',
-                    value: 6000
-                }
-            });
-
-            try {
+                locations.forEach((location) => triggerServiceLocation(event, location));
                 await contentSteeringController.loadSteeringData();
 
-                expect(capturedUrl).to.be.a('string');
-                expect(capturedUrl).to.contain('_DASH_throughput=5500000');
-            } finally {
-                schemeLoaderFactory.unregisterLoader('https://');
-            }
+                expect(queryParam(requestedUrls()[0], '_DASH_pathway')).toBe(pathway);
+            });
+        });
+    });
+
+    describe('throughput tracking', () => {
+        it('sends the mean of the stored throughput measurements in bit/s', async () => {
+            answerWith({ [RESPONSE.VERSION]: '1' });
+            contentSteeringController = createInitialized();
+            triggerServiceLocation(MediaPlayerEvents.FRAGMENT_LOADING_STARTED, 'cdn1');
+
+            triggerThroughput('cdn1', 5000);
+            triggerThroughput('cdn1', 6000);
+            await contentSteeringController.loadSteeringData();
+
+            expect(requestedUrls()[0]).toContain('_DASH_throughput=5500000');
         });
 
-        it('should store throughput for multiple service locations', function () {
-            eventBus.trigger(MediaPlayerEvents.THROUGHPUT_MEASUREMENT_STORED, {
-                throughputValues: {
-                    serviceLocation: 'cdn1',
-                    value: 5000
-                }
-            });
+        it('stores the throughput separately for each service location', async () => {
+            contentSteeringController = createInitialized();
+            triggerServiceLocation(MediaPlayerEvents.FRAGMENT_LOADING_STARTED, 'cdn1');
+            triggerServiceLocation(MediaPlayerEvents.FRAGMENT_LOADING_STARTED, 'cdn2');
 
-            eventBus.trigger(MediaPlayerEvents.THROUGHPUT_MEASUREMENT_STORED, {
-                throughputValues: {
-                    serviceLocation: 'cdn2',
-                    value: 7000
-                }
-            });
+            triggerThroughput('cdn1', 5000);
+            triggerThroughput('cdn2', 7000);
+            await contentSteeringController.loadSteeringData();
+
+            expect(queryParam(requestedUrls()[0], '_DASH_throughput')).toBe('5000000,7000000');
         });
     });
 });

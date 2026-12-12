@@ -5,18 +5,16 @@
  * read from and write to a real dash.js MediaPlayer instance.
  */
 
+import { describe, it, beforeEach, afterEach, expect, vi } from 'vite-plus/test';
 import MediaPlayer from '../../../../src/streaming/MediaPlayer.js';
 import Settings from '../../../../src/core/Settings.js';
 import { SettingsController } from '../../../../samples/dash-if-reference-player/app/js/SettingsController.js';
 import { SettingsPanel } from '../../../../samples/dash-if-reference-player/app/js/SettingsPanel.js';
 import SETTINGS_OVERRIDES from '../../../../samples/dash-if-reference-player/app/data/settingsOverrides.js';
 
-import { expect } from 'chai';
+describe('Reference Player - SettingsPanel', () => {
 
-describe('Reference Player - SettingsPanel', function () {
-
-    const context = {};
-    let player, settings, settingsController, settingsPanel, testContainer, originalConfirm, confirmAnswer;
+    let context, player, settings, settingsController, settingsPanel, testContainer, confirmAnswer;
 
     const LAYOUT_STORAGE_KEY = 'rp-settings-layout';
 
@@ -126,9 +124,19 @@ describe('Reference Player - SettingsPanel', function () {
         return [...testContainer.querySelectorAll('.setting-row[data-path]')].map((element) => element.dataset.path);
     }
 
-    beforeEach(function () {
+    function sorted(values) {
+        return [...values].sort();
+    }
+
+    function createUnderTest() {
+        const panel = new SettingsPanel(settingsController);
+        panel.init();
+        return panel;
+    }
+
+    beforeEach(() => {
+        context = {};
         settings = Settings(context).getInstance();
-        settings.reset();
         player = MediaPlayer().create();
         player.setConfig({ settings });
 
@@ -138,207 +146,201 @@ describe('Reference Player - SettingsPanel', function () {
         document.body.appendChild(testContainer);
 
         confirmAnswer = true;
-        originalConfirm = window.confirm;
-        window.confirm = () => confirmAnswer;
+        vi.spyOn(window, 'confirm').mockImplementation(() => confirmAnswer);
 
-        settingsController = new SettingsController({ player, setInitialMediaSettings: function () {} });
+        settingsController = new SettingsController({ player, setInitialMediaSettings: vi.fn() });
         settingsController.init();
-        settingsPanel = new SettingsPanel(settingsController);
-        settingsPanel.init();
+        settingsPanel = createUnderTest();
     });
 
-    afterEach(function () {
-        window.confirm = originalConfirm;
+    afterEach(() => {
         document.body.classList.remove('settings-open', 'settings-classic');
         localStorage.removeItem(LAYOUT_STORAGE_KEY);
         document.querySelector('.copy-notification')?.remove();
         testContainer.remove();
-        settings.reset();
     });
 
-    describe('drawer', function () {
+    describe('drawer', () => {
 
-        it('should open and close from the Options button', function () {
+        it('opens and closes from the Options button', () => {
             const drawer = document.getElementById('settings-drawer');
             const button = document.getElementById('btn-options');
 
             button.click();
-            expect(drawer.hidden).to.be.false;
-            expect(button.getAttribute('aria-expanded')).to.equal('true');
-            expect(document.body.classList.contains('settings-open')).to.be.true;
+
+            expect(drawer.hidden).toBe(false);
+            expect(button.getAttribute('aria-expanded')).toBe('true');
+            expect(document.body.classList.contains('settings-open')).toBe(true);
 
             button.click();
-            expect(drawer.hidden).to.be.true;
-            expect(button.getAttribute('aria-expanded')).to.equal('false');
-            expect(document.body.classList.contains('settings-open')).to.be.false;
+
+            expect(drawer.hidden).toBe(true);
+            expect(button.getAttribute('aria-expanded')).toBe('false');
+            expect(document.body.classList.contains('settings-open')).toBe(false);
         });
 
-        describe('Escape where the drawer covers the page', function () {
-
-            let originalMatchMedia;
+        describe('Escape where the drawer covers the page', () => {
 
             function pressEscape(target) {
                 target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
             }
 
-            beforeEach(function () {
-                originalMatchMedia = window.matchMedia;
-                window.matchMedia = () => ({ matches: true });
+            beforeEach(() => {
+                vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true });
                 settingsPanel.open();
             });
 
-            afterEach(function () {
-                window.matchMedia = originalMatchMedia;
-            });
-
-            it('should close the drawer', function () {
+            it('closes the drawer', () => {
                 pressEscape(document.getElementById('settings-close'));
-                expect(document.getElementById('settings-drawer').hidden).to.be.true;
+
+                expect(document.getElementById('settings-drawer').hidden).toBe(true);
             });
 
-            it('should leave the drawer open while a menu inside it is open', function () {
+            it('leaves the drawer open while a menu inside it is open', () => {
                 const menu = document.createElement('ul');
                 menu.className = 'dropdown-menu show';
                 const item = menu.appendChild(document.createElement('button'));
                 document.getElementById('settings-drawer').append(menu);
 
                 pressEscape(item);
-                expect(document.getElementById('settings-drawer').hidden).to.be.false;
+
+                expect(document.getElementById('settings-drawer').hidden).toBe(false);
             });
 
-            it('should clear the search first and close the drawer on the next press', function () {
+            it('clears the search first and closes the drawer on the next press', () => {
                 const field = document.getElementById('settings-search');
                 search('jumpGaps');
 
                 pressEscape(field);
-                expect(document.getElementById('settings-drawer').hidden).to.be.false;
-                expect(field.value).to.equal('');
-                expect(document.getElementById('settings-status').hidden).to.be.true;
+
+                expect(document.getElementById('settings-drawer').hidden).toBe(false);
+                expect(field.value).toBe('');
+                expect(document.getElementById('settings-status').hidden).toBe(true);
 
                 pressEscape(field);
-                expect(document.getElementById('settings-drawer').hidden).to.be.true;
+
+                expect(document.getElementById('settings-drawer').hidden).toBe(true);
             });
         });
     });
 
-    describe('layout', function () {
+    describe('layout', () => {
 
-        function createPanel() {
-            const panel = new SettingsPanel(settingsController);
-            panel.init();
-            return panel;
-        }
-
-        it('should start as a drawer with collapsed categories', function () {
+        it('starts as a drawer with collapsed categories', () => {
             const drawer = document.getElementById('settings-drawer');
 
-            expect(settingsPanel.layout).to.equal('drawer');
-            expect(drawer.classList.contains('is-classic')).to.be.false;
-            expect(drawer.parentNode.id).to.not.equal('settings-classic-slot');
+            expect(settingsPanel.layout).toBe('drawer');
+            expect(drawer.classList.contains('is-classic')).toBe(false);
+            expect(drawer.parentNode.id).not.toBe('settings-classic-slot');
         });
 
-        it('should move the panel under the URL bar and open every section in the classic layout', function () {
+        it('moves the panel under the URL bar and opens every section in the classic layout', () => {
             const drawer = document.getElementById('settings-drawer');
             const common = SETTINGS_OVERRIDES.common;
 
             document.getElementById('settings-layout-toggle').click();
 
-            expect(settingsPanel.layout).to.equal('classic');
-            expect(drawer.parentNode.id).to.equal('settings-classic-slot');
-            expect(drawer.classList.contains('is-classic')).to.be.true;
-            expect(document.body.classList.contains('settings-classic')).to.be.true;
-            expect(listedPaths()).to.have.members(common);
-            expect(pageSection('drm').querySelector('.settings-page-rows').hidden).to.be.false;
+            expect(settingsPanel.layout).toBe('classic');
+            expect(drawer.parentNode.id).toBe('settings-classic-slot');
+            expect(drawer.classList.contains('is-classic')).toBe(true);
+            expect(document.body.classList.contains('settings-classic')).toBe(true);
+            expect(sorted(listedPaths())).toEqual(sorted(common));
+            expect(pageSection('drm').querySelector('.settings-page-rows').hidden).toBe(false);
         });
 
-        it('should return to the drawer and collapse the categories again', function () {
+        it('returns to the drawer and collapses the categories again', () => {
             const toggle = document.getElementById('settings-layout-toggle');
             const drawer = document.getElementById('settings-drawer');
 
             toggle.click();
             toggle.click();
 
-            expect(settingsPanel.layout).to.equal('drawer');
-            expect(drawer.parentNode).to.equal(testContainer);
-            expect(document.body.classList.contains('settings-classic')).to.be.false;
-            expect(listedPaths()).to.deep.equal([]);
+            expect(settingsPanel.layout).toBe('drawer');
+            expect(drawer.parentNode).toBe(testContainer);
+            expect(document.body.classList.contains('settings-classic')).toBe(false);
+            expect(listedPaths()).toEqual([]);
         });
 
-        it('should keep the value of a page option when the layout changes', function () {
+        it('keeps the value of a page option when the layout changes', () => {
             document.getElementById('opt-muted').value = 'kept';
             settingsPanel.setLayout('classic');
 
-            expect(document.getElementById('opt-muted').value).to.equal('kept');
+            expect(document.getElementById('opt-muted').value).toBe('kept');
         });
 
-        it('should apply settings in the classic layout', function () {
+        it('applies settings in the classic layout', () => {
             settingsPanel.setLayout('classic');
             change('streaming.buffer.fastSwitchEnabled', 'false');
 
-            expect(player.getSettings().streaming.buffer.fastSwitchEnabled).to.be.false;
-            expect(row('streaming.buffer.fastSwitchEnabled').classList.contains('is-modified')).to.be.true;
+            expect(player.getSettings().streaming.buffer.fastSwitchEnabled).toBe(false);
+            expect(row('streaming.buffer.fastSwitchEnabled').classList.contains('is-modified')).toBe(true);
         });
 
-        it('should remember the layout', function () {
+        it('remembers the layout', () => {
             settingsPanel.setLayout('classic');
-            expect(localStorage.getItem(LAYOUT_STORAGE_KEY)).to.equal('classic');
+
+            expect(localStorage.getItem(LAYOUT_STORAGE_KEY)).toBe('classic');
 
             // A second panel on the same markup stands in for a page reload
-            expect(createPanel().layout).to.equal('classic');
+            expect(createUnderTest().layout).toBe('classic');
         });
     });
 
-    describe('categories and filters', function () {
+    describe('categories and filters', () => {
 
-        it('should start in the Common view with every dash.js category collapsed', function () {
-            expect(testContainer.querySelectorAll('#settings-generated .settings-category').length).to.be.greaterThan(5);
-            expect(listedPaths()).to.deep.equal([]);
-            expect(filterCount('common')).to.equal(String(SETTINGS_OVERRIDES.common.length));
-            expect(filterCount('all')).to.equal(String(settingsController.schema.length));
-            expect(filterCount('modified')).to.equal('0');
+        it('starts in the Common view with every dash.js category collapsed', () => {
+            expect(testContainer.querySelectorAll('#settings-generated .settings-category').length).toBeGreaterThan(5);
+            expect(listedPaths()).toEqual([]);
+            expect(filterCount('common')).toBe(String(SETTINGS_OVERRIDES.common.length));
+            expect(filterCount('all')).toBe(String(settingsController.schema.length));
+            expect(filterCount('modified')).toBe('0');
         });
 
-        it('should list only the common settings of a category in the Common view', function () {
+        it('lists only the common settings of a category in the Common view', () => {
             categoryHeader('buffer').click();
-            expect(listedPaths()).to.have.members([
+
+            expect(sorted(listedPaths())).toEqual(sorted([
                 'streaming.buffer.fastSwitchEnabled',
                 'streaming.buffer.reuseExistingSourceBuffers',
                 'streaming.buffer.mediaSourceDurationInfinity',
                 'streaming.buffer.resetSourceBuffersForTrackSwitch',
                 'streaming.buffer.stallThreshold',
                 'streaming.buffer.lowLatencyStallThreshold'
-            ]);
-            expect(categoryHeader('buffer').getAttribute('aria-expanded')).to.equal('true');
+            ]));
+
+            expect(categoryHeader('buffer').getAttribute('aria-expanded')).toBe('true');
         });
 
-        it('should list every setting of a category in the All view', function () {
+        it('lists every setting of a category in the All view', () => {
             selectFilter('all');
             categoryHeader('buffer').click();
             const expected = settingsController.schema
                 .filter((descriptor) => descriptor.categoryId === 'buffer')
                 .map((descriptor) => descriptor.path);
-            expect(listedPaths()).to.deep.equal(expected);
-            expect(testContainer.querySelector('.settings-group').textContent).to.equal('syntheticStallEvents');
+
+            expect(listedPaths()).toEqual(expected);
+            expect(testContainer.querySelector('.settings-group').textContent).toBe('syntheticStallEvents');
         });
 
-        it('should collapse a category again', function () {
+        it('collapses a category again', () => {
             categoryHeader('buffer').click();
             categoryHeader('buffer').click();
-            expect(listedPaths()).to.deep.equal([]);
+
+            expect(listedPaths()).toEqual([]);
         });
 
-        it('should show the Modified view expanded, with only modified settings', function () {
+        it('shows the Modified view expanded, with only modified settings', () => {
             settingsController.setValue('streaming.buffer.stallThreshold', 0.5);
             settingsController.setValue('streaming.abr.rules.bolaRule.active', false);
             selectFilter('modified');
 
-            expect(listedPaths()).to.have.members([
+            expect(sorted(listedPaths())).toEqual(sorted([
                 'streaming.buffer.stallThreshold', 'streaming.abr.rules.bolaRule.active'
-            ]);
-            expect(filterCount('modified')).to.equal('2');
+            ]));
+            expect(filterCount('modified')).toBe('2');
         });
 
-        it('should keep the focused control when a row changes a setting in the Modified view', function () {
+        it('keeps the focused control when a row changes a setting in the Modified view', () => {
             settingsController.setValue('streaming.buffer.stallThreshold', 0.5);
             settingsController.setValue('streaming.gaps.jumpGaps', false);
             selectFilter('modified');
@@ -346,65 +348,72 @@ describe('Reference Player - SettingsPanel', function () {
 
             const field = input('streaming.buffer.stallThreshold');
             field.focus();
-            expect(document.activeElement).to.equal(field);
+
+            expect(document.activeElement).toBe(field);
+
             change('streaming.buffer.stallThreshold', '0.7');
 
-            expect(player.getSettings().streaming.buffer.stallThreshold).to.equal(0.7);
-            expect(input('streaming.buffer.stallThreshold')).to.equal(field);
-            expect(document.activeElement).to.equal(field);
+            expect(player.getSettings().streaming.buffer.stallThreshold).toBe(0.7);
+            expect(input('streaming.buffer.stallThreshold')).toBe(field);
+            expect(document.activeElement).toBe(field);
         });
 
-        it('should keep a row set back to its default listed until the next render', function () {
+        it('keeps a row set back to its default listed until the next render', () => {
             settingsController.setValue('streaming.gaps.jumpGaps', false);
             selectFilter('modified');
 
             change('streaming.gaps.jumpGaps', true);
-            expect(listedPaths()).to.deep.equal(['streaming.gaps.jumpGaps']);
-            expect(row('streaming.gaps.jumpGaps').classList.contains('is-modified')).to.be.false;
-            expect(filterCount('modified')).to.equal('0');
+
+            expect(listedPaths()).toEqual(['streaming.gaps.jumpGaps']);
+            expect(row('streaming.gaps.jumpGaps').classList.contains('is-modified')).toBe(false);
+            expect(filterCount('modified')).toBe('0');
 
             selectFilter('modified');
-            expect(listedPaths()).to.deep.equal([]);
+
+            expect(listedPaths()).toEqual([]);
         });
 
-        it('should list settings changed outside the rows in the Modified view', function () {
+        it('lists settings changed outside the rows in the Modified view', () => {
             selectFilter('modified');
             settingsController.setValue('streaming.buffer.stallThreshold', 0.5);
-            expect(listedPaths()).to.deep.equal(['streaming.buffer.stallThreshold']);
+
+            expect(listedPaths()).toEqual(['streaming.buffer.stallThreshold']);
         });
 
-        it('should say so when nothing is modified', function () {
+        it('says so when nothing is modified', () => {
             selectFilter('modified');
-            expect(testContainer.querySelector('.settings-empty').textContent).to.contain('No setting differs');
+
+            expect(testContainer.querySelector('.settings-empty').textContent).toContain('No setting differs');
         });
     });
 
-    describe('controls', function () {
+    describe('controls', () => {
 
-        beforeEach(function () {
+        beforeEach(() => {
             selectFilter('all');
             for (const id of ['buffer', 'delay', 'cmcd', 'debug', 'capabilities']) {
                 categoryHeader(id).click();
             }
         });
 
-        it('should show the current value of each control type', function () {
-            expect(input('streaming.buffer.reuseExistingSourceBuffers').checked).to.be.true;
-            expect(input('streaming.buffer.fastSwitchEnabled').value).to.equal('null');
-            expect(input('streaming.buffer.bufferTimeDefault').value).to.equal('18');
-            expect(input('streaming.delay.liveDelay').value).to.equal('');
-            expect(input('streaming.cmcd.includeInRequests').value).to.equal('segment, mpd, license');
-            expect(input('streaming.cmcd.eventTargets').value).to.equal('[]');
-            expect(input('debug.logLevel').value).to.equal('3');
-            expect(input('streaming.capabilities.supportedEssentialProperties')).to.be.null;
+        it('shows the current value of each control type', () => {
+            expect(input('streaming.buffer.reuseExistingSourceBuffers').checked).toBe(true);
+            expect(input('streaming.buffer.fastSwitchEnabled').value).toBe('null');
+            expect(input('streaming.buffer.bufferTimeDefault').value).toBe('18');
+            expect(input('streaming.delay.liveDelay').value).toBe('');
+            expect(input('streaming.cmcd.includeInRequests').value).toBe('segment, mpd, license');
+            expect(input('streaming.cmcd.eventTargets').value).toBe('[]');
+            expect(input('debug.logLevel').value).toBe('3');
+            expect(input('streaming.capabilities.supportedEssentialProperties')).toBeNull();
         });
 
-        it('should apply a switch to the player', function () {
+        it('applies a switch to the player', () => {
             change('streaming.buffer.reuseExistingSourceBuffers', false);
-            expect(player.getSettings().streaming.buffer.reuseExistingSourceBuffers).to.be.false;
+
+            expect(player.getSettings().streaming.buffer.reuseExistingSourceBuffers).toBe(false);
         });
 
-        it('should apply number, select, list and JSON controls to the player', function () {
+        it('applies number, select, list and JSON controls to the player', () => {
             change('streaming.buffer.bufferTimeDefault', '25');
             change('streaming.buffer.fastSwitchEnabled', 'true');
             change('debug.logLevel', '5');
@@ -412,22 +421,26 @@ describe('Reference Player - SettingsPanel', function () {
             change('streaming.cmcd.eventTargets', '[{"url": "https://example.com/cmcd"}]');
 
             const s = player.getSettings();
-            expect(s.streaming.buffer.bufferTimeDefault).to.equal(25);
-            expect(s.streaming.buffer.fastSwitchEnabled).to.be.true;
-            expect(s.debug.logLevel).to.equal(5);
-            expect(s.streaming.cmcd.includeInRequests).to.deep.equal(['segment', 'mpd']);
-            expect(s.streaming.cmcd.eventTargets).to.deep.equal([{ url: 'https://example.com/cmcd' }]);
+
+            expect(s.streaming.buffer.bufferTimeDefault).toBe(25);
+            expect(s.streaming.buffer.fastSwitchEnabled).toBe(true);
+            expect(s.debug.logLevel).toBe(5);
+            expect(s.streaming.cmcd.includeInRequests).toEqual(['segment', 'mpd']);
+            expect(s.streaming.cmcd.eventTargets).toEqual([{ url: 'https://example.com/cmcd' }]);
         });
 
-        it('should treat an emptied number field as the default when the default is NaN', function () {
+        it('treats an emptied number field as the default when the default is NaN', () => {
             change('streaming.delay.liveDelay', '4');
-            expect(player.getSettings().streaming.delay.liveDelay).to.equal(4);
+
+            expect(player.getSettings().streaming.delay.liveDelay).toBe(4);
+
             change('streaming.delay.liveDelay', '');
-            expect(player.getSettings().streaming.delay.liveDelay).to.be.NaN;
-            expect(row('streaming.delay.liveDelay').classList.contains('is-modified')).to.be.false;
+
+            expect(player.getSettings().streaming.delay.liveDelay).toBeNaN();
+            expect(row('streaming.delay.liveDelay').classList.contains('is-modified')).toBe(false);
         });
 
-        it('should not apply number text the browser cannot parse', function () {
+        it('does not apply number text the browser cannot parse', () => {
             change('streaming.delay.liveDelay', '5');
             const field = input('streaming.delay.liveDelay');
             // An <input type="number"> reports unparseable text such as "3e" as '' with validity.badInput set
@@ -435,301 +448,329 @@ describe('Reference Player - SettingsPanel', function () {
             Object.defineProperty(field, 'validity', { value: { badInput: true } });
             field.dispatchEvent(new Event('change', { bubbles: true }));
 
-            expect(player.getSettings().streaming.delay.liveDelay).to.equal(5);
-            expect(row('streaming.delay.liveDelay').classList.contains('has-error')).to.be.true;
+            expect(player.getSettings().streaming.delay.liveDelay).toBe(5);
+            expect(row('streaming.delay.liveDelay').classList.contains('has-error')).toBe(true);
             expect(row('streaming.delay.liveDelay').querySelector('.setting-error').textContent)
-                .to.contain('Enter a number.');
+                .toContain('Enter a number.');
         });
 
-        it('should mark a changed setting as modified and count it', function () {
+        it('marks a changed setting as modified and counts it', () => {
             change('streaming.buffer.bufferTimeDefault', '25');
 
-            expect(row('streaming.buffer.bufferTimeDefault').classList.contains('is-modified')).to.be.true;
-            expect(row('streaming.buffer.bufferToKeep').classList.contains('is-modified')).to.be.false;
-            expect(filterCount('modified')).to.equal('1');
+            expect(row('streaming.buffer.bufferTimeDefault').classList.contains('is-modified')).toBe(true);
+            expect(row('streaming.buffer.bufferToKeep').classList.contains('is-modified')).toBe(false);
+            expect(filterCount('modified')).toBe('1');
             expect(categoryHeader('buffer').querySelector('.settings-category-badge').textContent)
-                .to.equal('1 modified');
+                .toBe('1 modified');
 
             const badge = document.getElementById('settings-modified-badge');
-            expect(badge.hidden).to.be.false;
-            expect(badge.textContent).to.equal('1');
-            expect(document.getElementById('settings-modified-chip').textContent).to.equal('1 modified');
+
+            expect(badge.hidden).toBe(false);
+            expect(badge.textContent).toBe('1');
+            expect(document.getElementById('settings-modified-chip').textContent).toBe('1 modified');
         });
 
-        it('should reset a setting from its row', function () {
+        it('resets a setting from its row', () => {
             change('streaming.buffer.bufferTimeDefault', '25');
             row('streaming.buffer.bufferTimeDefault').querySelector('.setting-reset').click();
 
-            expect(player.getSettings().streaming.buffer.bufferTimeDefault).to.equal(18);
-            expect(input('streaming.buffer.bufferTimeDefault').value).to.equal('18');
-            expect(row('streaming.buffer.bufferTimeDefault').classList.contains('is-modified')).to.be.false;
-            expect(document.getElementById('settings-modified-badge').hidden).to.be.true;
+            expect(player.getSettings().streaming.buffer.bufferTimeDefault).toBe(18);
+            expect(input('streaming.buffer.bufferTimeDefault').value).toBe('18');
+            expect(row('streaming.buffer.bufferTimeDefault').classList.contains('is-modified')).toBe(false);
+            expect(document.getElementById('settings-modified-badge').hidden).toBe(true);
         });
 
-        it('should not apply invalid JSON and should say why', function () {
+        it('does not apply invalid JSON and says why', () => {
             change('streaming.cmcd.eventTargets', '[{"url": "x",}]');
 
             const targetRow = row('streaming.cmcd.eventTargets');
-            expect(player.getSettings().streaming.cmcd.eventTargets).to.deep.equal([]);
-            expect(targetRow.classList.contains('has-error')).to.be.true;
-            expect(targetRow.querySelector('.setting-error').textContent).to.contain('Invalid JSON');
-            expect(input('streaming.cmcd.eventTargets').getAttribute('aria-invalid')).to.equal('true');
+
+            expect(player.getSettings().streaming.cmcd.eventTargets).toEqual([]);
+            expect(targetRow.classList.contains('has-error')).toBe(true);
+            expect(targetRow.querySelector('.setting-error').textContent).toContain('Invalid JSON');
+            expect(input('streaming.cmcd.eventTargets').getAttribute('aria-invalid')).toBe('true');
 
             change('streaming.cmcd.eventTargets', '[]');
-            expect(targetRow.classList.contains('has-error')).to.be.false;
-            expect(targetRow.querySelector('.setting-error').textContent).to.equal('');
+
+            expect(targetRow.classList.contains('has-error')).toBe(false);
+            expect(targetRow.querySelector('.setting-error').textContent).toBe('');
         });
 
-        it('should not apply an emptied number that has a real default', function () {
+        it('does not apply an emptied number that has a real default', () => {
             change('streaming.buffer.bufferTimeDefault', '');
-            expect(player.getSettings().streaming.buffer.bufferTimeDefault).to.equal(18);
-            expect(row('streaming.buffer.bufferTimeDefault').classList.contains('has-error')).to.be.true;
+
+            expect(player.getSettings().streaming.buffer.bufferTimeDefault).toBe(18);
+            expect(row('streaming.buffer.bufferTimeDefault').classList.contains('has-error')).toBe(true);
         });
 
-        it('should follow settings that change on the player, without the controller', function () {
+        it('follows settings that change on the player, without the controller', () => {
             player.updateSettings({ streaming: { buffer: { bufferTimeDefault: 30 } } });
             settingsController.syncWithPlayer();
 
-            expect(input('streaming.buffer.bufferTimeDefault').value).to.equal('30');
-            expect(row('streaming.buffer.bufferTimeDefault').classList.contains('is-modified')).to.be.true;
-            expect(document.getElementById('settings-modified-badge').textContent).to.equal('1');
+            expect(input('streaming.buffer.bufferTimeDefault').value).toBe('30');
+            expect(row('streaming.buffer.bufferTimeDefault').classList.contains('is-modified')).toBe(true);
+            expect(document.getElementById('settings-modified-badge').textContent).toBe('1');
         });
 
-        it('should follow settings that change outside the panel', function () {
+        it('follows settings that change outside the panel', () => {
             settingsController.setValue('streaming.buffer.bufferTimeDefault', 30);
-            expect(input('streaming.buffer.bufferTimeDefault').value).to.equal('30');
-            expect(row('streaming.buffer.bufferTimeDefault').classList.contains('is-modified')).to.be.true;
+
+            expect(input('streaming.buffer.bufferTimeDefault').value).toBe('30');
+            expect(row('streaming.buffer.bufferTimeDefault').classList.contains('is-modified')).toBe(true);
         });
 
-        it('should keep each setting to one line until its name is clicked', function () {
+        it('keeps each setting to one line until its name is clicked', () => {
             const targetRow = row('streaming.buffer.stallThreshold');
             const name = targetRow.querySelector('.setting-name');
             const details = targetRow.querySelector('.setting-details');
 
-            expect(details.hidden).to.be.true;
-            name.click();
-            expect(details.hidden).to.be.false;
-            expect(name.getAttribute('aria-expanded')).to.equal('true');
-            expect(details.textContent).to.contain('Stall threshold used in BufferController');
-            expect(details.textContent).to.contain('Default 0.3');
-            expect(details.textContent).to.contain('streaming.buffer.stallThreshold');
+            expect(details.hidden).toBe(true);
 
             name.click();
-            expect(details.hidden).to.be.true;
+
+            expect(details.hidden).toBe(false);
+            expect(name.getAttribute('aria-expanded')).toBe('true');
+            expect(details.textContent).toContain('Stall threshold used in BufferController');
+            expect(details.textContent).toContain('Default 0.3');
+            expect(details.textContent).toContain('streaming.buffer.stallThreshold');
+
+            name.click();
+
+            expect(details.hidden).toBe(true);
         });
 
-        it('should keep the details of a setting open when the list is rendered again', function () {
+        it('keeps the details of a setting open when the list is rendered again', () => {
             row('streaming.buffer.stallThreshold').querySelector('.setting-name').click();
             categoryHeader('gaps').click();
-            expect(row('streaming.buffer.stallThreshold').querySelector('.setting-details').hidden).to.be.false;
+
+            expect(row('streaming.buffer.stallThreshold').querySelector('.setting-details').hidden).toBe(false);
         });
     });
 
-    describe('search', function () {
+    describe('search', () => {
 
-        it('should search all settings, whichever filter is selected', function () {
+        it('searches all settings, whichever filter is selected', () => {
             search('stall');
 
-            expect(listedPaths()).to.include.members([
+            expect(listedPaths()).toEqual(expect.arrayContaining([
                 'streaming.buffer.stallThreshold',
                 'streaming.buffer.setStallState',
                 'streaming.buffer.syntheticStallEvents.enabled',
                 'streaming.gaps.enableStallFix',
                 'streaming.gaps.stallSeek'
-            ]);
-            expect(document.getElementById('settings-status').textContent).to.match(/^\d+ results$/);
-            expect(document.getElementById('settings-filter').disabled).to.be.true;
+            ]));
+
+            expect(document.getElementById('settings-status').textContent).toMatch(/^\d+ results$/);
+            expect(document.getElementById('settings-filter').disabled).toBe(true);
         });
 
-        it('should highlight the match in the setting name', function () {
+        it('highlights the match in the setting name', () => {
             search('stall');
             const mark = row('streaming.gaps.enableStallFix').querySelector('.setting-name mark');
-            expect(mark.textContent).to.equal('Stall');
+
+            expect(mark.textContent).toBe('Stall');
         });
 
-        it('should find a setting by its full path', function () {
+        it('finds a setting by its full path', () => {
             search('streaming.delay.liveDelayFragmentCount');
-            expect(listedPaths()).to.deep.equal(['streaming.delay.liveDelayFragmentCount']);
+
+            expect(listedPaths()).toEqual(['streaming.delay.liveDelayFragmentCount']);
         });
 
-        it('should say so when nothing matches, and return to the filter when cleared', function () {
+        it('says so when nothing matches, and returns to the filter when cleared', () => {
             search('no-such-setting');
-            expect(testContainer.querySelector('.settings-empty').textContent).to.contain('Nothing matches');
+
+            expect(testContainer.querySelector('.settings-empty').textContent).toContain('Nothing matches');
 
             search('');
-            expect(testContainer.querySelector('.settings-empty')).to.be.null;
-            expect(document.getElementById('settings-status').hidden).to.be.true;
-            expect(document.getElementById('settings-filter').disabled).to.be.false;
+
+            expect(testContainer.querySelector('.settings-empty')).toBeNull();
+            expect(document.getElementById('settings-status').hidden).toBe(true);
+            expect(document.getElementById('settings-filter').disabled).toBe(false);
         });
     });
 
-    describe('page option sections', function () {
+    describe('page option sections', () => {
 
-        it('should show the Playback section open and the others collapsed', function () {
-            expect(pageSection('playback').querySelector('.settings-page-rows').hidden).to.be.false;
-            expect(pageSection('drm').querySelector('.settings-page-rows').hidden).to.be.true;
-            expect(pageSection('playback').querySelector('.settings-category-count').textContent).to.equal('2');
+        it('shows the Playback section open and the others collapsed', () => {
+            expect(pageSection('playback').querySelector('.settings-page-rows').hidden).toBe(false);
+            expect(pageSection('drm').querySelector('.settings-page-rows').hidden).toBe(true);
+            expect(pageSection('playback').querySelector('.settings-category-count').textContent).toBe('2');
         });
 
-        it('should expand and collapse a page section without rendering the dash.js settings again', function () {
+        it('expands and collapses a page section without rendering the dash.js settings again', () => {
             categoryHeader('buffer').click();
             const bufferRow = row('streaming.buffer.stallThreshold');
 
             pageSection('drm').querySelector('.settings-category-header').click();
-            expect(pageSection('drm').querySelector('.settings-page-rows').hidden).to.be.false;
-            expect(row('streaming.buffer.stallThreshold')).to.equal(bufferRow);
+
+            expect(pageSection('drm').querySelector('.settings-page-rows').hidden).toBe(false);
+            expect(row('streaming.buffer.stallThreshold')).toBe(bufferRow);
 
             pageSection('drm').querySelector('.settings-category-header').click();
-            expect(pageSection('drm').querySelector('.settings-page-rows').hidden).to.be.true;
+
+            expect(pageSection('drm').querySelector('.settings-page-rows').hidden).toBe(true);
         });
 
-        it('should include page options in a search', function () {
+        it('includes page options in a search', () => {
             search('muted');
-            expect(pageSection('playback').hidden).to.be.false;
-            expect(visiblePageRows('playback')).to.deep.equal(['Muted']);
-            expect(pageSection('drm').hidden).to.be.true;
-            expect(document.getElementById('settings-status').textContent).to.equal('1 result');
+
+            expect(pageSection('playback').hidden).toBe(false);
+            expect(visiblePageRows('playback')).toEqual(['Muted']);
+            expect(pageSection('drm').hidden).toBe(true);
+            expect(document.getElementById('settings-status').textContent).toBe('1 result');
         });
 
-        it('should find every option of a section by the section name', function () {
+        it('finds every option of a section by the section name', () => {
             search('drm');
-            expect(pageSection('drm').hidden).to.be.false;
-            expect(pageSection('drm').querySelector('.settings-page-rows').hidden).to.be.false;
-            expect(visiblePageRows('drm')).to.deep.equal(['Widevine license URL']);
+
+            expect(pageSection('drm').hidden).toBe(false);
+            expect(pageSection('drm').querySelector('.settings-page-rows').hidden).toBe(false);
+            expect(visiblePageRows('drm')).toEqual(['Widevine license URL']);
         });
 
-        it('should keep the page option inputs in the document while they are filtered out', function () {
+        it('keeps the page option inputs in the document while they are filtered out', () => {
             search('no-such-setting');
-            expect(document.getElementById('opt-muted')).to.not.be.null;
-            expect(document.getElementById('drm-wv-url')).to.not.be.null;
+
+            expect(document.getElementById('opt-muted')).not.toBeNull();
+            expect(document.getElementById('drm-wv-url')).not.toBeNull();
         });
 
-        it('should leave page options out of the Modified view', function () {
+        it('leaves page options out of the Modified view', () => {
             selectFilter('modified');
-            expect(pageSection('playback').hidden).to.be.true;
-            expect(pageSection('drm').hidden).to.be.true;
+
+            expect(pageSection('playback').hidden).toBe(true);
+            expect(pageSection('drm').hidden).toBe(true);
 
             selectFilter('common');
-            expect(pageSection('playback').hidden).to.be.false;
+
+            expect(pageSection('playback').hidden).toBe(false);
         });
     });
 
-    describe('export', function () {
+    describe('export', () => {
 
-        let downloads, originalClick;
+        let downloads;
 
-        beforeEach(function () {
+        beforeEach(() => {
             downloads = [];
-            originalClick = HTMLAnchorElement.prototype.click;
-            HTMLAnchorElement.prototype.click = function () {
+            vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function () {
                 downloads.push({ name: this.download, href: this.href });
-            };
+            });
         });
 
-        afterEach(function () {
-            HTMLAnchorElement.prototype.click = originalClick;
-        });
-
-        it('should not download a file while nothing is modified, and say why', function () {
+        it('does not download a file while nothing is modified, and says why', () => {
             document.getElementById('settings-export').click();
 
-            expect(downloads).to.deep.equal([]);
-            expect(document.querySelector('.copy-notification').textContent).to.contain('Nothing to export');
+            expect(downloads).toEqual([]);
+            expect(document.querySelector('.copy-notification').textContent).toContain('Nothing to export');
         });
 
-        it('should download the modified settings as a JSON file', async function () {
+        it('downloads the modified settings as a JSON file', async () => {
             settingsController.setValue('streaming.buffer.stallThreshold', 0.5);
             document.getElementById('settings-export').click();
 
-            expect(downloads.length).to.equal(1);
-            expect(downloads[0].name).to.equal('dashjs-settings.json');
+            expect(downloads.length).toBe(1);
+            expect(downloads[0].name).toBe('dashjs-settings.json');
             // The URL has to outlive the click, or the browser saves an empty file
             const text = await (await fetch(downloads[0].href)).text();
-            expect(JSON.parse(text)).to.deep.equal({ streaming: { buffer: { stallThreshold: 0.5 } } });
+
+            expect(JSON.parse(text)).toEqual({ streaming: { buffer: { stallThreshold: 0.5 } } });
         });
     });
 
-    describe('presets and reset all', function () {
+    describe('presets and reset all', () => {
 
         function leaveInvalid(path) {
             selectFilter('all');
             categoryHeader('buffer').click();
             change(path, '25');
             change(path, '');
-            expect(row(path).classList.contains('has-error')).to.be.true;
+
+            expect(row(path).classList.contains('has-error')).toBe(true);
         }
 
-        function expectInSync(path, text) {
-            expect(input(path).value).to.equal(text);
-            expect(row(path).classList.contains('has-error')).to.be.false;
-            expect(row(path).querySelector('.setting-error').textContent).to.equal('');
-            expect(input(path).hasAttribute('aria-invalid')).to.be.false;
+        function fieldState(path) {
+            return {
+                value: input(path).value,
+                hasError: row(path).classList.contains('has-error'),
+                errorText: row(path).querySelector('.setting-error').textContent,
+                ariaInvalid: input(path).hasAttribute('aria-invalid')
+            };
         }
 
-        it('should show the default again in a field that held invalid text when all is reset', function () {
+        function inSync(value) {
+            return { value, hasError: false, errorText: '', ariaInvalid: false };
+        }
+
+        it('shows the default again in a field that held invalid text when all is reset', () => {
             const path = 'streaming.buffer.bufferTimeDefault';
             leaveInvalid(path);
             document.getElementById('settings-reset-all').click();
 
-            expect(player.getSettings().streaming.buffer.bufferTimeDefault).to.equal(18);
-            expectInSync(path, '18');
-            expect(row(path).classList.contains('is-modified')).to.be.false;
+            expect(player.getSettings().streaming.buffer.bufferTimeDefault).toBe(18);
+            expect(fieldState(path)).toEqual(inSync('18'));
+            expect(row(path).classList.contains('is-modified')).toBe(false);
         });
 
-        it('should clear invalid text when a preset is applied', function () {
+        it('clears invalid text when a preset is applied', () => {
             const path = 'streaming.buffer.bufferTimeDefault';
             leaveInvalid(path);
             testContainer.querySelector('[data-preset="low-latency-live"]').click();
 
-            expectInSync(path, '18');
+            expect(fieldState(path)).toEqual(inSync('18'));
         });
 
-        it('should keep the settings and say so when a file holds nothing that can be applied', function () {
+        it('keeps the settings and says so when a file holds nothing that can be applied', () => {
             settingsController.setValue('streaming.gaps.jumpGaps', false);
             settingsPanel._import('{"items":[{"name":"A stream"}],"note":"not settings"}');
 
             const status = document.getElementById('settings-status');
-            expect(player.getSettings().streaming.gaps.jumpGaps).to.be.false;
-            expect(status.textContent).to.contain('Import failed').and.to.contain('note');
-            expect(status.classList.contains('is-error')).to.be.true;
+
+            expect(player.getSettings().streaming.gaps.jumpGaps).toBe(false);
+            expect(status.textContent).toContain('Import failed');
+            expect(status.textContent).toContain('note');
+            expect(status.classList.contains('is-error')).toBe(true);
         });
 
-        it('should clear invalid text when a file is imported', function () {
+        it('clears invalid text when a file is imported', () => {
             const path = 'streaming.buffer.bufferTimeDefault';
             leaveInvalid(path);
             settingsPanel._import('{"streaming":{"buffer":{"bufferTimeDefault":30}}}');
 
-            expectInSync(path, '30');
+            expect(fieldState(path)).toEqual(inSync('30'));
         });
 
-        it('should list the presets and apply one', function () {
+        it('lists the presets and applies one', () => {
             const item = testContainer.querySelector('[data-preset="low-latency-live"]');
-            expect(item.textContent).to.contain('Low latency live');
+
+            expect(item.textContent).toContain('Low latency live');
 
             item.click();
-            expect(player.getSettings().streaming.delay.liveDelay).to.equal(3);
-            expect(Number(filterCount('modified'))).to.be.greaterThan(0);
+
+            expect(player.getSettings().streaming.delay.liveDelay).toBe(3);
+            expect(Number(filterCount('modified'))).toBeGreaterThan(0);
         });
 
-        it('should keep the current changes when the confirmation is declined', function () {
+        it('keeps the current changes when the confirmation is declined', () => {
             settingsController.setValue('streaming.gaps.jumpGaps', false);
             confirmAnswer = false;
 
             testContainer.querySelector('[data-preset="low-latency-live"]').click();
             document.getElementById('settings-reset-all').click();
 
-            expect(player.getSettings().streaming.gaps.jumpGaps).to.be.false;
-            expect(player.getSettings().streaming.delay.liveDelay).to.be.NaN;
+            expect(player.getSettings().streaming.gaps.jumpGaps).toBe(false);
+            expect(player.getSettings().streaming.delay.liveDelay).toBeNaN();
         });
 
-        it('should reset all settings', function () {
+        it('resets all settings', () => {
             settingsController.setValue('streaming.gaps.jumpGaps', false);
             settingsController.setValue('streaming.delay.liveDelay', 4);
             document.getElementById('settings-reset-all').click();
 
-            expect(settingsController.getModifiedPaths()).to.deep.equal([]);
-            expect(filterCount('modified')).to.equal('0');
-            expect(document.getElementById('settings-reset-all').disabled).to.be.true;
+            expect(settingsController.getModifiedPaths()).toEqual([]);
+            expect(filterCount('modified')).toBe('0');
+            expect(document.getElementById('settings-reset-all').disabled).toBe(true);
         });
     });
 });
