@@ -25,7 +25,6 @@ const NO_EXPECT_FILES = [
     'test/unit/test/reference-player/refplayer.SettingsPanel.js',
     'test/unit/test/streaming/streaming.controllers.CatchupController.js',
     'test/unit/test/streaming/streaming.controllers.FragmentController.js',
-    'test/unit/test/streaming/streaming.controllers.GapController.js',
     'test/unit/test/streaming/streaming.controllers.MediaController.js',
     'test/unit/test/streaming/streaming.controllers.MediaSourceController.js',
     'test/unit/test/streaming/streaming.controllers.PlaybackControllers.js',
