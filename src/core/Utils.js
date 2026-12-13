@@ -151,8 +151,9 @@ class Utils {
     static parseQueryParams(queryParamString) {
         const params = [];
         const searchParams = new URLSearchParams(queryParamString);
+        // URLSearchParams already decodes keys and values. Decoding again breaks values containing "%".
         for (const [key, value] of searchParams.entries()) {
-            params.push({ key: decodeURIComponent(key), value: decodeURIComponent(value) });
+            params.push({ key, value });
         }
         return params;
     }
@@ -199,14 +200,17 @@ class Utils {
                 return targetUrl;
             }
 
-            // Use the relative path implementation of the path library. We need to cut off the actual filename in the end to get the relative path
+            // Use the relative path implementation of the path library. We need to cut off the actual filename in the
+            // end to get the relative path
             let relativePath = path.relative(original.pathname.substr(0, original.pathname.lastIndexOf('/')), target.pathname.substr(0, target.pathname.lastIndexOf('/')));
 
-            // In case the relative path is empty (both path are equal) return the filename only. Otherwise add a slash in front of the filename
+            // In case the relative path is empty (both path are equal) return the filename only. Otherwise add a slash
+            // in front of the filename
             const startIndexOffset = relativePath.length === 0 ? 1 : 0;
             relativePath += target.pathname.substr(target.pathname.lastIndexOf('/') + startIndexOffset, target.pathname.length - 1);
 
-            // Build the other candidate, e.g. the 'host relative' path that starts with "/", and return the shortest of the two candidates.
+            // Build the other candidate, e.g. the 'host relative' path that starts with "/", and return the shortest of
+            // the two candidates.
             if (target.pathname.length < relativePath.length) {
                 return target.pathname;
             }
@@ -304,11 +308,35 @@ class Utils {
     }
 
     static getArrayBuffer(view) {
-        if (view instanceof ArrayBuffer) {
+        if (Utils.isArrayBuffer(view)) {
             return view;
         } else {
             return view.buffer;
         }
+    }
+
+    /**
+     * Returns whether the value is an ArrayBuffer, also one created in another window, such as the init data of a
+     * video element in a same-origin iframe. `instanceof ArrayBuffer` is false for such a buffer.
+     * @param {*} value
+     * @returns {boolean}
+     */
+    static isArrayBuffer(value) {
+        return Object.prototype.toString.call(value) === '[object ArrayBuffer]';
+    }
+
+    /**
+     * Returns the bytes of a BufferSource as an ArrayBuffer. A typed array or DataView may be a view on a part of
+     * its buffer, so only the bytes of the view are copied; an ArrayBuffer is returned unchanged.
+     * @param {ArrayBuffer|ArrayBufferView} bufferSource
+     * @returns {ArrayBuffer}
+     */
+    static bufferSourceToArrayBuffer(bufferSource) {
+        if (ArrayBuffer.isView(bufferSource)) {
+            const { buffer, byteOffset, byteLength } = bufferSource;
+            return buffer.slice(byteOffset, byteOffset + byteLength);
+        }
+        return bufferSource;
     }
 
     static getCodecFamily(codecString) {

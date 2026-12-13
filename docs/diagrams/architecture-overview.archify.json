@@ -1,0 +1,403 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "dash.js architecture overview",
+    "output": ".archify/architecture-overview-20261201-085310/architecture-overview.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/Dash-Industry-Forum/dash.js.git",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "d95b0192a2dbd5d6a1b168706fce07d4877e8590"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "app",
+      "type": "external",
+      "label": "Web app",
+      "sublabel": "dashjs.MediaPlayer()",
+      "explanation": "The embedding page imports dashjs (index.js re-exports MediaPlayer, Protection and MediaPlayerFactory) and drives playback through the public MediaPlayer API.",
+      "sources": [
+        {
+          "path": "index.js",
+          "line": 32,
+          "end_line": 55
+        }
+      ],
+      "pos": [
+        303,
+        40
+      ]
+    },
+    {
+      "id": "player",
+      "type": "frontend",
+      "label": "MediaPlayer",
+      "sublabel": "public API",
+      "explanation": "MediaPlayer composes API sub-modules over a shared state object. attachSource() makes MediaPlayerWiring create and wire all controllers via setConfig, then calls StreamController.load(url) or loadWithManifest().",
+      "sources": [
+        {
+          "path": "src/streaming/MediaPlayer.js",
+          "line": 56,
+          "end_line": 163
+        },
+        {
+          "path": "src/streaming/mediaplayer/LifecycleApi.js",
+          "line": 360,
+          "end_line": 410
+        },
+        {
+          "path": "src/streaming/mediaplayer/MediaPlayerWiring.js",
+          "line": 354,
+          "end_line": 485
+        }
+      ],
+      "pos": [
+        306,
+        168
+      ]
+    },
+    {
+      "id": "streamctl",
+      "type": "backend",
+      "label": "StreamController",
+      "sublabel": "periods, MediaSource",
+      "explanation": "Loads the manifest, reacts to MANIFEST_UPDATED (updatePeriods, capability filtering, BaseURL init), composes one Stream per Period, creates the MediaSource via MediaSourceController and attaches it to the video element, then activates, switches and preloads streams.",
+      "sources": [
+        {
+          "path": "src/streaming/controllers/StreamController.js",
+          "line": 194,
+          "end_line": 198
+        },
+        {
+          "path": "src/streaming/controllers/StreamController.js",
+          "line": 461,
+          "end_line": 595
+        },
+        {
+          "path": "src/streaming/controllers/StreamController.js",
+          "line": 1460,
+          "end_line": 1480
+        }
+      ],
+      "pos": [
+        288,
+        296
+      ]
+    },
+    {
+      "id": "manifest",
+      "type": "backend",
+      "label": "ManifestLoader",
+      "sublabel": "DashParser, refresh",
+      "explanation": "ManifestLoader fetches the MPD through URLLoader, picks DashParser (or the MSS parser) and emits INTERNAL_MANIFEST_LOADED. ManifestUpdater stores the result in ManifestModel, fires MANIFEST_UPDATED and runs the refresh timer for dynamic manifests.",
+      "sources": [
+        {
+          "path": "src/streaming/ManifestLoader.js",
+          "line": 91,
+          "end_line": 200
+        },
+        {
+          "path": "src/streaming/ManifestUpdater.js",
+          "line": 162,
+          "end_line": 274
+        },
+        {
+          "path": "src/dash/parser/DashParser.js",
+          "line": 107,
+          "end_line": 134
+        }
+      ],
+      "pos": [
+        534,
+        296
+      ]
+    },
+    {
+      "id": "adapter",
+      "type": "backend",
+      "label": "DashAdapter",
+      "sublabel": "manifest facade",
+      "explanation": "The streaming layer queries the parsed MPD only through DashAdapter (periods, media infos, UTC timing sources).",
+      "sources": [
+        {
+          "path": "src/dash/DashAdapter.js",
+          "line": 292,
+          "end_line": 360
+        }
+      ],
+      "pos": [
+        56,
+        296
+      ]
+    },
+    {
+      "id": "stream",
+      "type": "backend",
+      "label": "Stream",
+      "sublabel": "one per Period",
+      "explanation": "activate() creates one StreamProcessor per media type and their buffer sinks. When a ProtectionController exists it calls initializeForMedia for audio, video and fragmented text.",
+      "sources": [
+        {
+          "path": "src/streaming/Stream.js",
+          "line": 204,
+          "end_line": 306
+        },
+        {
+          "path": "src/streaming/Stream.js",
+          "line": 519,
+          "end_line": 549
+        },
+        {
+          "path": "src/streaming/Stream.js",
+          "line": 1095,
+          "end_line": 1112
+        }
+      ],
+      "pos": [
+        310,
+        424
+      ]
+    },
+    {
+      "id": "sp",
+      "type": "backend",
+      "label": "StreamProcessor",
+      "sublabel": "one per media type",
+      "explanation": "Owns the schedule → load → append loop for one media type. ScheduleController asks AbrController for the quality and fires MEDIA_FRAGMENT_NEEDED; DashHandler builds the request; FragmentModel loads it through HTTPLoader; BufferController appends the result through SourceBufferSink into the MSE SourceBuffer.",
+      "sources": [
+        {
+          "path": "src/streaming/StreamProcessor.js",
+          "line": 135,
+          "end_line": 189
+        },
+        {
+          "path": "src/streaming/StreamProcessor.js",
+          "line": 453,
+          "end_line": 488
+        },
+        {
+          "path": "src/streaming/controllers/BufferController.js",
+          "line": 342,
+          "end_line": 356
+        }
+      ],
+      "pos": [
+        292,
+        552
+      ]
+    },
+    {
+      "id": "abr",
+      "type": "backend",
+      "label": "AbrController",
+      "sublabel": "ABR rules",
+      "explanation": "checkPlaybackQuality builds a rules context and asks ABRRulesCollection (Throughput, BOLA, L2A, LoL+ and the supporting rules) for the best switch request.",
+      "sources": [
+        {
+          "path": "src/streaming/controllers/ScheduleController.js",
+          "line": 155,
+          "end_line": 165
+        },
+        {
+          "path": "src/streaming/controllers/AbrController.js",
+          "line": 824,
+          "end_line": 845
+        },
+        {
+          "path": "src/streaming/rules/abr"
+        }
+      ],
+      "pos": [
+        298,
+        680
+      ]
+    },
+    {
+      "id": "http",
+      "type": "backend",
+      "label": "HTTPLoader",
+      "sublabel": "XHR / fetch",
+      "explanation": "Applies request interceptors and Common Access Token headers, then uses FetchLoader for low-latency media segments that are not yet complete and XHRLoader otherwise.",
+      "sources": [
+        {
+          "path": "src/streaming/net/HTTPLoader.js",
+          "line": 501,
+          "end_line": 510
+        },
+        {
+          "path": "src/streaming/net/HTTPLoader.js",
+          "line": 613,
+          "end_line": 635
+        }
+      ],
+      "pos": [
+        550,
+        552
+      ]
+    },
+    {
+      "id": "cdn",
+      "type": "cloud",
+      "label": "CDN",
+      "sublabel": "MPD, segments",
+      "pos": [
+        550,
+        680
+      ]
+    },
+    {
+      "id": "browser",
+      "type": "external",
+      "label": "Browser",
+      "sublabel": "MSE, EME, video",
+      "explanation": "MediaSourceController creates a ManagedMediaSource when available, otherwise a MediaSource, and attaches it to the video element through an object URL. SourceBufferSink appends segment data with SourceBuffer.appendBuffer.",
+      "sources": [
+        {
+          "path": "src/streaming/controllers/MediaSourceController.js",
+          "line": 51,
+          "end_line": 76
+        },
+        {
+          "path": "src/streaming/SourceBufferSink.js",
+          "line": 405,
+          "end_line": 415
+        }
+      ],
+      "pos": [
+        56,
+        552
+      ]
+    },
+    {
+      "id": "drm",
+      "type": "security",
+      "label": "Protection",
+      "sublabel": "EME, license requests",
+      "explanation": "Only present when dashjs.Protection is loaded. ProtectionController requests key system access, creates key sessions through the ProtectionModel and sends license requests with its own XMLHttpRequest and retries.",
+      "sources": [
+        {
+          "path": "src/streaming/mediaplayer/MediaPlayerWiring.js",
+          "line": 498,
+          "end_line": 528
+        },
+        {
+          "path": "src/streaming/protection/controllers/ProtectionController.js",
+          "line": 132,
+          "end_line": 235
+        },
+        {
+          "path": "src/streaming/protection/controllers/ProtectionController.js",
+          "line": 1148,
+          "end_line": 1302
+        }
+      ],
+      "pos": [
+        54,
+        424
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "app-player",
+      "from": "app",
+      "to": "player",
+      "label": "attachSource",
+      "variant": "emphasis"
+    },
+    {
+      "id": "player-sc",
+      "from": "player",
+      "to": "streamctl",
+      "label": "load",
+      "variant": "emphasis"
+    },
+    {
+      "id": "sc-manifest",
+      "from": "streamctl",
+      "to": "manifest",
+      "label": "load MPD"
+    },
+    {
+      "id": "manifest-sc",
+      "from": "manifest",
+      "to": "streamctl",
+      "label": "updated",
+      "variant": "dashed"
+    },
+    {
+      "id": "manifest-http",
+      "from": "manifest",
+      "to": "http",
+      "label": "GET MPD"
+    },
+    {
+      "id": "sc-adapter",
+      "from": "streamctl",
+      "to": "adapter",
+      "label": "periods"
+    },
+    {
+      "id": "sc-stream",
+      "from": "streamctl",
+      "to": "stream",
+      "label": "activate",
+      "variant": "emphasis"
+    },
+    {
+      "id": "stream-sp",
+      "from": "stream",
+      "to": "sp",
+      "label": "per type",
+      "variant": "emphasis"
+    },
+    {
+      "id": "stream-drm",
+      "from": "stream",
+      "to": "drm",
+      "label": "init DRM",
+      "variant": "security"
+    },
+    {
+      "id": "sp-abr",
+      "from": "sp",
+      "to": "abr",
+      "label": "quality"
+    },
+    {
+      "id": "sp-http",
+      "from": "sp",
+      "to": "http",
+      "label": "segments",
+      "variant": "emphasis"
+    },
+    {
+      "id": "http-cdn",
+      "from": "http",
+      "to": "cdn",
+      "label": "HTTP",
+      "variant": "emphasis"
+    },
+    {
+      "id": "sp-browser",
+      "from": "sp",
+      "to": "browser",
+      "label": "appendBuffer",
+      "variant": "emphasis"
+    },
+    {
+      "id": "drm-browser",
+      "from": "drm",
+      "to": "browser",
+      "label": "MediaKeys",
+      "variant": "security"
+    }
+  ]
+}

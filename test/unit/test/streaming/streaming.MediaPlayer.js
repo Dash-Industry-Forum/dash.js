@@ -16,6 +16,7 @@ import ABRRulesCollection from '../../../../src/streaming/rules/abr/ABRRulesColl
 import CustomParametersModel from '../../../../src/streaming/models/CustomParametersModel.js';
 
 import sinon from 'sinon';
+import { fakeXhr } from 'nise';
 import {expect} from 'chai';
 import EventBus from '../../../../src/core/EventBus.js';
 import Events from '../../../../src/core/events/Events.js';
@@ -546,7 +547,8 @@ describe('MediaPlayer', function () {
         });
 
         it('should configure usePixelRatioInLimitBitrateByPortal', function () {
-            let UsePixelRatioInLimitBitrateByPortal = player.getSettings().streaming.abr.usePixelRatioInLimitBitrateByPortal;
+            let UsePixelRatioInLimitBitrateByPortal =
+                player.getSettings().streaming.abr.usePixelRatioInLimitBitrateByPortal;
             expect(UsePixelRatioInLimitBitrateByPortal).to.be.false;
 
             player.updateSettings({
@@ -557,7 +559,8 @@ describe('MediaPlayer', function () {
                 }
             });
 
-            UsePixelRatioInLimitBitrateByPortal = player.getSettings().streaming.abr.usePixelRatioInLimitBitrateByPortal;
+            UsePixelRatioInLimitBitrateByPortal =
+                player.getSettings().streaming.abr.usePixelRatioInLimitBitrateByPortal;
             expect(UsePixelRatioInLimitBitrateByPortal).to.be.true;
         });
 
@@ -674,8 +677,10 @@ describe('MediaPlayer', function () {
             expect(player.addABRCustomRule.bind(player, 'unknownRuleType', 'newRuleName')).to.throw(Constants.BAD_ARGUMENT_ERROR);
             expect(player.addABRCustomRule.bind(player, true, 'newRuleName')).to.throw(Constants.BAD_ARGUMENT_ERROR);
             expect(player.addABRCustomRule.bind(player, 1, 'string')).to.throw(Constants.BAD_ARGUMENT_ERROR);
-            expect(player.addABRCustomRule.bind(player, ABRRulesCollection.ABANDON_FRAGMENT_RULES, 1)).to.throw(Constants.BAD_ARGUMENT_ERROR);
-            expect(player.addABRCustomRule.bind(player, ABRRulesCollection.ABANDON_FRAGMENT_RULES, true)).to.throw(Constants.BAD_ARGUMENT_ERROR);
+            expect(player.addABRCustomRule.bind(player, ABRRulesCollection.ABANDON_FRAGMENT_RULES, 1))
+                .to.throw(Constants.BAD_ARGUMENT_ERROR);
+            expect(player.addABRCustomRule.bind(player, ABRRulesCollection.ABANDON_FRAGMENT_RULES, true))
+                .to.throw(Constants.BAD_ARGUMENT_ERROR);
         });
 
         it('should manage custom ABR rules', function () {
@@ -729,12 +734,14 @@ describe('MediaPlayer', function () {
         });
 
         it('should configure useManifestDateHeaderTimeSource', function () {
-            let useManifestDateHeaderTimeSource = player.getSettings().streaming.utcSynchronization.useManifestDateHeaderTimeSource;
+            let useManifestDateHeaderTimeSource =
+                player.getSettings().streaming.utcSynchronization.useManifestDateHeaderTimeSource;
             expect(useManifestDateHeaderTimeSource).to.be.true;
 
             player.updateSettings({ 'streaming': { utcSynchronization: { 'useManifestDateHeaderTimeSource': false } } });
 
-            useManifestDateHeaderTimeSource = player.getSettings().streaming.utcSynchronization.useManifestDateHeaderTimeSource;
+            useManifestDateHeaderTimeSource =
+                player.getSettings().streaming.utcSynchronization.useManifestDateHeaderTimeSource;
             expect(useManifestDateHeaderTimeSource).to.be.false;
         });
 
@@ -784,7 +791,8 @@ describe('MediaPlayer', function () {
         });
 
         it('should configure LongFormContentDurationThreshold', function () {
-            let LongFormContentDurationThreshold = player.getSettings().streaming.buffer.longFormContentDurationThreshold;
+            let LongFormContentDurationThreshold =
+                player.getSettings().streaming.buffer.longFormContentDurationThreshold;
             expect(LongFormContentDurationThreshold).to.equal(600);
 
             player.updateSettings({ 'streaming': { 'buffer': { 'longFormContentDurationThreshold': 50 } } });
@@ -1029,9 +1037,6 @@ describe('MediaPlayer', function () {
                 expect(player.getCurrentLiveLatency).to.throw(MEDIA_PLAYER_NOT_INITIALIZED_ERROR);
             });
         });
-    });
-
-    describe('Stream and Track Management Functions', function () {
 
         describe('When it is initialized', function () {
             beforeEach(function () {
@@ -1253,9 +1258,6 @@ describe('MediaPlayer', function () {
         });
     });
 
-    describe('Protection Management Functions', function () {
-    });
-
     describe('Tools Functions', function () {
         describe('When it is not initialized', function () {
             it('Method attachSource should throw an exception', function () {
@@ -1403,6 +1405,16 @@ describe('MediaPlayer with context injected', () => {
     });
 
     describe('retrieveManifest', () => {
+        // retrieveManifest starts a real manifest request. Fake XHR keeps it from reaching the network and
+        // finishing at a random time after the test.
+        beforeEach(() => {
+            window.XMLHttpRequest = fakeXhr.useFakeXMLHttpRequest();
+        });
+
+        afterEach(() => {
+            window.XMLHttpRequest.restore();
+        });
+
         it('retrieveManifest callback should be invoked when INTERNAL_MANIFEST_LOADED is triggered', () => {
             player.initialize(videoElementMock, null, false);
 

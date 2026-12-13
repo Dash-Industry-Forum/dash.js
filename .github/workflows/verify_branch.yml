@@ -32,5 +32,9 @@ jobs:
                     persist-credentials: false
             -   name: Setup dash.js
                 uses: ./.github/actions/setup-dashjs
-            -   name: Build and run unit tests
+                with:
+                    install-browsers: 'true'
+            -   name: Run unit tests and lint
+                run: npm run ci:verify
+            -   name: Build
                 run: npm run build

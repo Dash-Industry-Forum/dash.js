@@ -1,64 +1,56 @@
+import { describe, it, beforeEach, expect } from 'vite-plus/test';
 import KeySystemFairPlay from '../../../../src/streaming/protection/drm/KeySystemFairPlay.js';
 import ProtectionConstants from '../../../../src/streaming/constants/ProtectionConstants.js';
-import {expect} from 'chai';
 
-describe('KeySystemFairPlay', function () {
-
-    let context = {};
+describe('KeySystemFairPlay', () => {
+    let context;
     let keySystem;
 
-    beforeEach(function () {
-        keySystem = KeySystemFairPlay(context).getInstance();
-    });
+    function createUnderTest() {
+        return KeySystemFairPlay(context).getInstance();
+    }
 
-    afterEach(function () {
-        keySystem = null;
+    beforeEach(() => {
         context = {};
+        keySystem = createUnderTest();
     });
 
-    it('should exist', () => {
-        expect(KeySystemFairPlay).to.exist;
+    it('returns the same instance for the same context', () => {
+        expect(KeySystemFairPlay(context).getInstance()).toBe(keySystem);
     });
 
-    it('should have the correct uuid', () => {
-        expect(keySystem.uuid).to.equal(ProtectionConstants.FAIRPLAY_UUID);
+    [
+        { property: 'uuid', value: ProtectionConstants.FAIRPLAY_UUID },
+        { property: 'systemString', value: ProtectionConstants.FAIRPLAY_KEYSTEM_STRING },
+        { property: 'schemeIdURI', value: 'urn:uuid:' + ProtectionConstants.FAIRPLAY_UUID }
+    ].forEach(({ property, value }) => {
+        it(`has ${value} as ${property}`, () => {
+            expect(keySystem[property]).toBe(value);
+        });
     });
 
-    it('should have the correct systemString', () => {
-        expect(keySystem.systemString).to.equal(ProtectionConstants.FAIRPLAY_KEYSTEM_STRING);
+    it('returns null from getInitData because FairPlay has no PSSH', () => {
+        expect(keySystem.getInitData({})).toBeNull();
     });
 
-    it('should have the correct schemeIdURI', () => {
-        expect(keySystem.schemeIdURI).to.equal('urn:uuid:' + ProtectionConstants.FAIRPLAY_UUID);
-    });
+    it('returns the message bytes from getLicenseRequestFromMessage', () => {
+        const message = new Uint8Array([1, 2, 3, 4]).buffer;
 
-    it('should return null from getInitData (no PSSH in FairPlay)', () => {
-        const initData = keySystem.getInitData({});
-        expect(initData).to.be.null;
-    });
-
-    it('should return Uint8Array from getLicenseRequestFromMessage', () => {
-        const message = new ArrayBuffer(4);
-        new Uint8Array(message).set([1, 2, 3, 4]);
         const result = keySystem.getLicenseRequestFromMessage(message);
-        expect(result).to.be.instanceOf(Uint8Array);
-        expect(result.length).to.equal(4);
-        expect(result[0]).to.equal(1);
-        expect(result[3]).to.equal(4);
+
+        expect(result).toBeInstanceOf(Uint8Array);
+        expect(result).toEqual(new Uint8Array([1, 2, 3, 4]));
     });
 
-    it('should return Content-Type: application/octet-stream from getRequestHeadersFromMessage', () => {
-        const headers = keySystem.getRequestHeadersFromMessage();
-        expect(headers).to.deep.equal({ 'Content-Type': 'application/octet-stream' });
+    it('returns an application/octet-stream Content-Type from getRequestHeadersFromMessage', () => {
+        expect(keySystem.getRequestHeadersFromMessage()).toEqual({ 'Content-Type': 'application/octet-stream' });
     });
 
-    it('should return null from getLicenseServerURLFromInitData', () => {
-        const url = keySystem.getLicenseServerURLFromInitData();
-        expect(url).to.be.null;
+    it('returns null from getLicenseServerURLFromInitData', () => {
+        expect(keySystem.getLicenseServerURLFromInitData()).toBeNull();
     });
 
-    it('should return null from getCDMData', () => {
-        const cdmData = keySystem.getCDMData();
-        expect(cdmData).to.be.null;
+    it('returns null from getCDMData', () => {
+        expect(keySystem.getCDMData()).toBeNull();
     });
 });

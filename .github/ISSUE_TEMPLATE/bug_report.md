@@ -2,7 +2,7 @@
 name: Bug report
 about: Create a report to help us improve
 title: ''
-labels: Bug
+labels: 'type: bug'
 assignees: ''
 
 ---
@@ -18,6 +18,9 @@ assignees: ''
 * Dash.js version:
 * Browser name/version:
 * OS name/version:
+* Player settings (`updateSettings` overrides, or defaults):
+* Link to a branch with a fix (optional):
+* Written by an AI agent? If so, which one (optional):
 
 ##### Steps to reproduce
 1. Please provide clear steps to reproduce your problem

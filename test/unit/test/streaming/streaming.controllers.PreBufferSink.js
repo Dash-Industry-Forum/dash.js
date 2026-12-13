@@ -146,4 +146,14 @@ describe('PreBufferSink', function () {
             expect(emptyChunkList).to.have.length(0);
         });
     });
+
+    describe('append', () => {
+        it('resolves with the appended chunk, like SourceBufferSink', async () => {
+            const chunk = makeChunk();
+
+            const result = await sink.append(chunk);
+
+            expect(result).to.deep.equal({ chunk });
+        });
+    });
 });

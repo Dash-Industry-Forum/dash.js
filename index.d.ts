@@ -348,6 +348,10 @@ export interface RepresentationController {
 
     getRepresentationForQuality(quality: number): object | null;
 
+    isSegmentListMissing(newRep: Representation): boolean;
+
+    loadSegmentList(newRep: Representation): Promise<Representation> | null;
+
     prepareQualityChange(newRep: Representation): void;
 
     reset(): void;
@@ -1659,8 +1663,7 @@ export type ThroughputCalculationModes =
     ;
 export type LowLatencyDownloadTimeCalculationModes =
     'lowLatencyDownloadTimeCalculationModeMoofParsing'
-    | 'lowLatencyDownloadTimeCalculationModeDownloadedData'
-    | 'lowLatencyDownloadTimeCalculationModeAast';
+    | 'lowLatencyDownloadTimeCalculationModeDownloadedData';
 
 export class ProtectionMediaInfo {
     codec: string | null;
@@ -1774,7 +1777,8 @@ export class MediaPlayerSettingClass {
         scheduling?: {
             defaultTimeout?: number,
             lowLatencyTimeout?: number,
-            scheduleWhilePaused?: boolean
+            scheduleWhilePaused?: boolean,
+            segmentListRetryDelay?: number
         },
         text?: {
             defaultEnabled?: boolean,
@@ -1962,6 +1966,7 @@ export class MediaPlayerSettingClass {
             cid?: string | null,
             rtp?: number | null,
             rtpSafetyFactor?: number,
+            maxBufferedErrorCodes?: number,
             mode?: 'query' | 'header',
             enabledKeys?: Array<string>,
             includeInRequests?: Array<string>,
@@ -1972,8 +1977,12 @@ export class MediaPlayerSettingClass {
                 events?: Array<string>,
                 interval?: number,
                 enabledKeys?: Array<string>,
-                includeInRequests?: Array<string>,
+                responseReceivedTypes?: Array<string>,
                 batchSize?: number
+            }>,
+            customKeys?: Array<{
+                key: string,
+                value: string | number | boolean
             }>
         },
         cmsd?: {
@@ -2890,7 +2899,7 @@ export interface MediaSettings {
     codec?: string;
     id?: string | number,
     index?: number;
-    lang?: string | RegExp;
+    lang?: string | string[] | RegExp;
     role?: { schemeIdUri?: string, value?: string } | string;
     viewpoint?: { schemeIdUri?: string, value?: string } | string;
 }
@@ -2970,7 +2979,7 @@ export interface Constants {
     CMCD_MODE_HEADERS: 'headers',
     CMCD_AVAILABLE_KEYS: ['br', 'd', 'ot', 'tb', 'bl', 'dl', 'mtp', 'nor', 'nrr', 'su', 'bs', 'rtp', 'cid', 'pr', 'sf', 'sid', 'st', 'v'],
     CMCD_V2_AVAILABLE_KEYS: ['msd', 'ltc'],
-    CMCD_AVAILABLE_REQUESTS: ['segment', 'mpd', 'xlink', 'steering', 'other'],
+    CMCD_AVAILABLE_REQUESTS: ['segment', 'mpd', 'xlink', 'steering', 'other', 'license'],
     INITIALIZE: 'initialize',
     TEXT_SHOWING: 'showing',
     TEXT_HIDDEN: 'hidden',
@@ -3048,7 +3057,6 @@ export interface Constants {
     LOW_LATENCY_DOWNLOAD_TIME_CALCULATION_MODE: {
         MOOF_PARSING: 'lowLatencyDownloadTimeCalculationModeMoofParsing',
         DOWNLOADED_DATA: 'lowLatencyDownloadTimeCalculationModeDownloadedData',
-        AAST: 'lowLatencyDownloadTimeCalculationModeAast',
     },
     RULES_TYPES: {
         QUALITY_SWITCH_RULES: 'qualitySwitchRules',
@@ -3114,6 +3122,7 @@ export interface ProtectionConstants {
     WIDEVINE_KEYSTEM_STRING: 'com.widevine.alpha',
     PLAYREADY_KEYSTEM_STRING: 'com.microsoft.playready',
     PLAYREADY_RECOMMENDATION_KEYSTEM_STRING: 'com.microsoft.playready.recommendation',
+    PLAYREADY_RECOMMENDATION_3000_KEYSTEM_STRING: 'com.microsoft.playready.recommendation.3000',
     WIDEVINE_UUID: 'edef8ba9-79d6-4ace-a3c8-27dcd51d21ed',
     PLAYREADY_UUID: '9a04f079-9840-4286-ab92-e65be0885f95',
     CLEARKEY_UUID: 'e2719d58-a985-b3c9-781a-b030af78d30e',
@@ -3158,6 +3167,8 @@ export interface AbrController {
     checkPlaybackQuality(type: string, streamId: string | number): boolean;
 
     clearDataForStream(streamId: string): void;
+
+    excludeRepresentation(representation: Representation, duration?: number): void;
 
     getAbandonmentStateFor(streamId: string, type: string): any | null;
 
@@ -3804,16 +3815,6 @@ export class MetricsReportingEvents extends EventsBase {
  * Streaming - Models
  **/
 
-export interface AastLowLatencyThroughputModel {
-    addMeasurement(request: HTTPRequest, chunkMeasurements: any[], requestTimeMs: number, throughputCapacityDelayMS: number): void;
-
-    getEstimatedDownloadDurationMS(request: HTTPRequest): number;
-
-    getThroughputCapacityDelayMS(request: HTTPRequest, currentBufferLevelMS: number): number;
-
-    setup(): void;
-}
-
 export interface BaseURLTreeModel {
     getBaseUrls(root: any): BaseURL[];
 
@@ -4266,6 +4267,8 @@ interface ProtectionController {
     getSupportedKeySystemMetadataFromContentProtection(cps: object[]): object[];
 
     handleKeySystemFromManifest(): void;
+
+    hasLicenseBeenApplied(): boolean;
 
     initializeForMedia(mediaInfo: MediaInfo): void;
 
@@ -5563,6 +5566,7 @@ export interface DVRInfo {
 }
 
 export interface HTTPRequest {
+    _cmsd: object | null;
     _fileLoaderType: string;
     _mediaduration: number | null;
     _quality: number | null;
@@ -5572,7 +5576,8 @@ export interface HTTPRequest {
     _stream: MediaType;
     _tfinish: Date | null;
     actualurl: string | null;
-    cmsd: object;
+    /** @deprecated since 5.3.0, use `_cmsd` instead. Will be removed in v6. */
+    readonly cmsd: object | null;
     interval: number | null;
     range: any[];
     responsecode: number | null;
@@ -5675,15 +5680,6 @@ export interface TCPConnection {
  * Streaming - Vo
  */
 
-export class BitrateInfo {
-    bitrate: number;
-    height: number;
-    mediaType: MediaType;
-    qualityIndex: number;
-    scanType: string;
-    width: number;
-}
-
 export class ExternalSubtitle {
     constructor(externalSubtitleObject: object);
 
@@ -5749,23 +5745,6 @@ export class HeadRequest extends FragmentRequest {
     constructor(url: string);
 
     checkforExistenceOnly: boolean;
-}
-
-export class HttpLoaderRequest {
-    headers: object;
-    loader: object;
-    method: string;
-    onerror: Function;
-    onload: Function;
-    onloadend: Function;
-    ontimeout: Function;
-    progress: Function;
-    reader: object;
-    request: FragmentRequest;
-    response: object;
-    timeout: number;
-    url: string;
-    withCredentials: boolean;
 }
 
 export class IsoBox {

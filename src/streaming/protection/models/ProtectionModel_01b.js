@@ -45,6 +45,7 @@ import KeySystemConfiguration from '../vo/KeySystemConfiguration.js';
 import KeySystemAccess from '../vo/KeySystemAccess.js';
 import ProtectionErrors from '../errors/ProtectionErrors.js';
 import FactoryMaker from '../../../core/FactoryMaker.js';
+import Utils from '../../../core/Utils.js';
 import ProtectionConstants from '../../constants/ProtectionConstants.js';
 
 function ProtectionModel_01b(config) {
@@ -311,8 +312,10 @@ function ProtectionModel_01b(config) {
                 let sessionToken = null;
                 switch (event.type) {
                     case api.needkey:
-                        let initData = ArrayBuffer.isView(event.initData) ? event.initData.buffer : event.initData;
-                        eventBus.trigger(events.NEED_KEY, { key: new NeedKey(initData, ProtectionConstants.INITIALIZATION_DATA_TYPE_CENC) });
+                        const initData = Utils.bufferSourceToArrayBuffer(event.initData);
+                        eventBus.trigger(events.NEED_KEY, {
+                            key: new NeedKey(initData, ProtectionConstants.INITIALIZATION_DATA_TYPE_CENC)
+                        });
                         break;
 
                     case api.keyerror:
@@ -366,7 +369,8 @@ function ProtectionModel_01b(config) {
 
                         if (sessionToken) {
                             logger.debug('DRM: Key added.');
-                            eventBus.trigger(events.KEY_ADDED, { data: sessionToken });//TODO not sure anything is using sessionToken? why there?
+                            //TODO not sure anything is using sessionToken? why there?
+                            eventBus.trigger(events.KEY_ADDED, { data: sessionToken });
                         } else {
                             logger.debug('No session token found for key added');
                         }
@@ -396,18 +400,23 @@ function ProtectionModel_01b(config) {
                             sessionTokens.push(sessionToken);
 
                             if (pendingSessions.length !== 0) {
-                                errHandler.error(new DashJSError(ProtectionErrors.MEDIA_KEY_MESSAGE_ERROR_CODE, ProtectionErrors.MEDIA_KEY_MESSAGE_ERROR_MESSAGE));
+                                errHandler.error(new DashJSError(
+                                    ProtectionErrors.MEDIA_KEY_MESSAGE_ERROR_CODE,
+                                    ProtectionErrors.MEDIA_KEY_MESSAGE_ERROR_MESSAGE
+                                ));
                             }
                         }
 
                         if (sessionToken) {
-                            let message = ArrayBuffer.isView(event.message) ? event.message.buffer : event.message;
+                            const message = Utils.bufferSourceToArrayBuffer(event.message);
 
                             // For ClearKey, the spec mandates that you pass this message to the
                             // addKey method, so we always save it to the token since there is no
                             // way to tell which key system is in use
                             sessionToken.keyMessage = message;
-                            eventBus.trigger(events.INTERNAL_KEY_MESSAGE, { data: new KeyMessage(sessionToken, message, event.defaultURL) });
+                            eventBus.trigger(events.INTERNAL_KEY_MESSAGE, {
+                                data: new KeyMessage(sessionToken, message, event.defaultURL)
+                            });
 
                         } else {
                             logger.warn('No session token found for key message');

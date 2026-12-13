@@ -5,8 +5,7 @@ import Settings from '../../../../src/core/Settings.js';
 import Constants from '../../../../src/streaming/constants/Constants.js';
 import MetricsConstants from '../../../../src/streaming/constants/MetricsConstants.js';
 
-import chai from 'chai';
-const expect = chai.expect;
+import { expect, vi } from 'vite-plus/test';
 
 describe('MetricsModel', function () {
     const context = {};
@@ -38,31 +37,31 @@ describe('MetricsModel', function () {
     });
 
     it('should not trigger METRIC_ADDED event when addDroppedFrames is called and quality is undefined', function () {
-        let spy = chai.spy();
+        let spy = vi.fn();
         eventBus.on(Events.METRIC_ADDED, spy);
 
         metricsModel.addDroppedFrames(Constants.VIDEO);
-        expect(spy).to.have.not.been.called;
+        expect(spy).not.toHaveBeenCalled();
 
         eventBus.off(Events.METRIC_ADDED, spy);
     });
 
     it('should trigger METRIC_ADDED event when addDroppedFrames is called and quality is defined', function () {
-        let spy = chai.spy();
+        let spy = vi.fn();
         eventBus.on(Events.METRIC_ADDED, spy);
 
         metricsModel.addDroppedFrames(Constants.VIDEO, {});
-        expect(spy).to.have.been.called.exactly(1);
+        expect(spy).toHaveBeenCalledTimes(1);
 
         eventBus.off(Events.METRIC_ADDED, spy);
     });
 
     it('should trigger METRIC_CHANGED event when clearCurrentMetricsForType is called and type is undefined', function () {
-        let spy = chai.spy();
+        let spy = vi.fn();
         eventBus.on(Events.METRIC_CHANGED, spy);
 
         metricsModel.clearCurrentMetricsForType();
-        expect(spy).to.have.been.called.exactly(1);
+        expect(spy).toHaveBeenCalledTimes(1);
 
         eventBus.off(Events.METRIC_CHANGED, spy);
     });
@@ -117,5 +116,41 @@ describe('MetricsModel', function () {
         };
         eventBus.on(Events.METRIC_ADDED, onMetricAdded, this);
         metricsModel.addRepresentationSwitch(Constants.VIDEO, '', '', '');
+    });
+
+    describe('addHttpRequest', function () {
+        const cmsd = { static: {}, dynamic: { etp: 5000 } };
+        const request = { mediaType: Constants.VIDEO, type: 'MediaSegment', url: 'http://a/seg.m4s' };
+
+        it('should store CMSD data in the private _cmsd field and not as part of the HttpList entry', function () {
+            metricsModel.addHttpRequest(request, { url: request.url, status: 200, headers: {} }, null, cmsd);
+            const entry = metricsModel.getMetricsFor(Constants.VIDEO).HttpList[0];
+
+            expect(entry._cmsd).to.equal(cmsd);
+            expect(entry).to.not.have.own.property('cmsd');
+        });
+
+        it('should set _cmsd to null if no CMSD data is provided', function () {
+            metricsModel.addHttpRequest(request, { url: request.url, status: 200, headers: {} }, null);
+            const entry = metricsModel.getMetricsFor(Constants.VIDEO).HttpList[0];
+
+            expect(entry._cmsd).to.be.null;
+        });
+
+        it('should expose CMSD data via the deprecated cmsd getter', function () {
+            metricsModel.addHttpRequest(request, { url: request.url, status: 200, headers: {} }, null, cmsd);
+            const entry = metricsModel.getMetricsFor(Constants.VIDEO).HttpList[0];
+
+            expect(entry.cmsd).to.equal(cmsd);
+        });
+
+        it('should not attach CMSD data to the redirect record', function () {
+            metricsModel.addHttpRequest(request, { url: 'http://b/seg.m4s', status: 200, headers: {} }, null, cmsd);
+            const httpList = metricsModel.getMetricsFor(Constants.VIDEO).HttpList;
+
+            expect(httpList).to.have.lengthOf(2);
+            expect(httpList[0]._cmsd).to.be.null;
+            expect(httpList[1]._cmsd).to.equal(cmsd);
+        });
     });
 });
