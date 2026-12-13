@@ -1,5 +1,6 @@
 import ManifestUpdater from './../../../../src/streaming/ManifestUpdater.js';
 import Events from '../../../../src/core/events/Events.js';
+import MediaPlayerEvents from '../../../../src/streaming/MediaPlayerEvents.js';
 import EventBus from '../../../../src/core/EventBus.js';
 import Errors from '../../../../src/core/errors/Errors.js';
 import Settings from '../../../../src/core/Settings.js';
@@ -188,6 +189,68 @@ describe('ManifestUpdater', function () {
         applyPatchStub.restore();
         publishTimeStub.restore();
         loaderStub.restore();
+    });
+
+    describe('failed refresh', function () {
+        const manifest = { url: 'http://example.com/live.mpd' };
+        let loadStub, periodStub, clock;
+
+        beforeEach(function () {
+            clock = sinon.useFakeTimers();
+            loadStub = sinon.stub(manifestLoaderMock, 'load');
+            periodStub = sinon.stub(adapterMock, 'getManifestUpdatePeriod').returns(2);
+            manifestModelMock.setValue(manifest);
+        });
+
+        afterEach(function () {
+            eventBus.trigger(MediaPlayerEvents.PLAYBACK_PAUSED);
+            manifestUpdater.reset();
+            manifestUpdater.initialize();
+            loadStub.restore();
+            periodStub.restore();
+            clock.restore();
+            manifestModelMock.setValue(null);
+        });
+
+        const failRefresh = function () {
+            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {
+                error: { code: Errors.MANIFEST_LOADER_LOADING_FAILURE_ERROR_CODE, message: manifestErrorMockText }
+            });
+        };
+
+        it('should no longer be updating once a refresh has failed', function () {
+            manifestUpdater.refreshManifest();
+            expect(manifestUpdater.getIsUpdating()).to.be.true;
+
+            failRefresh();
+
+            expect(manifestUpdater.getIsUpdating()).to.be.false;
+        });
+
+        it('should keep refreshing at the update period after a refresh failed while playing', function () {
+            // a successful refresh sets the update period
+            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {});
+            eventBus.trigger(MediaPlayerEvents.PLAYBACK_STARTED);
+
+            manifestUpdater.refreshManifest();
+            expect(loadStub.callCount).to.equal(1);
+            failRefresh();
+
+            clock.tick(2000);
+
+            expect(loadStub.callCount).to.equal(2);
+        });
+
+        it('should not schedule a refresh after a failed refresh while paused', function () {
+            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {});
+
+            manifestUpdater.refreshManifest();
+            failRefresh();
+
+            clock.tick(10000);
+
+            expect(loadStub.callCount).to.equal(1);
+        });
     });
 
     describe('dynamic to static transition', function () {
