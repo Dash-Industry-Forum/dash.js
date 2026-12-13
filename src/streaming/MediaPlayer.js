@@ -1071,7 +1071,11 @@ function MediaPlayer() {
      * Finalize a progressive Dodge stream: append optional trailing
      * padding cycles and end progressive generation so playback can finish
      * normally (the override stalls at the end of a progressive stream until
-     * this is called). Returns false when the Dodge module is not loaded.
+     * this is called). Finalize it no later than with the batch that brings its
+     * content's last cycles: once a progressive stream's content is all buffered,
+     * dash.js takes its buffering for completed and stops scheduling it, so padding
+     * appended after that never goes out and the member ends at its own content.
+     * Returns false when the Dodge module is not loaded.
      * @param {string} label - Stream label (representation ID).
      * @param {number|null} periodIndex - Optional period index for multi-period MPDs.
      * @param {Array} [paddingCycles] - Trailing padding cycles to append.

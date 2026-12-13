@@ -58,10 +58,10 @@ function DodgeStreamProcessorOverride() {
     }
 
     /**
-     * A defended stream's init segments reach the wire as its init cycles, which a switch or a seek replays, so while
-     * any are left they are requested, whatever dash.js has cached. An init segment that does come from the cache goes
-     * in with no response behind it, and a defended stream's append does not re-arm the timer (_isScheduledByResponses),
-     * so the timer is armed here, with the representation recorded for a tick that comes before the append ends.
+     * A defended stream's init segments reach the wire as its init cycles, which a switch or a seek replays (and the
+     * schedule controller override replays once they have all gone out), so they are requested whenever dash.js needs
+     * one, whatever it has cached with `streaming.cacheInitSegments` on: the setting changes nothing a defended stream
+     * sends.
      * @param {string} representationId
      * @return {boolean}
      */
@@ -70,17 +70,10 @@ function DodgeStreamProcessorOverride() {
         if (dashHandler) {
             dashHandler.updateDefendedStreamInfo(parent.getRepresentation());
         }
-        const isDefended = _isDefended(dashHandler);
-        if (isDefended && dashHandler.getRemainingInitCycles() > 0) {
+        if (_isDefended(dashHandler)) {
             return false;
         }
-        const isAppended = _parentAppendInitSegmentFromCache.call(parent, representationId);
-        if (isAppended && isDefended) {
-            const scheduleController = parent.getScheduleController();
-            scheduleController.setLastInitializedRepresentationId(representationId);
-            scheduleController.startScheduleTimer(0);
-        }
-        return isAppended;
+        return _parentAppendInitSegmentFromCache.call(parent, representationId);
     }
 
     /**
@@ -105,8 +98,9 @@ function DodgeStreamProcessorOverride() {
     }
 
     /**
-     * A defended stream whose plan has gone out is finished, not in a gap; moving the time would only loop with the
-     * gap controller.
+     * dash.js's seek fix (`streaming.gaps.enableSeekFix`) moves the time a stream buffers at to the nearest segment
+     * where no request exists for it, as after a seek into a hole in the timeline. A defended stream whose plan has gone
+     * out has none because it is finished, not in a gap; moving the time would only loop with the gap controller.
      * @param {object} representation
      * @param {number} time
      * @return {boolean}
@@ -120,7 +114,8 @@ function DodgeStreamProcessorOverride() {
     /**
      * A defended stream's timer is re-armed at each response (DodgeHandler), and the wait runs from the response. An
      * append ends when the member's own segment has gone in, which differs between the members of an anonymity set,
-     * so its end does not re-arm the timer.
+     * so its end does not re-arm the timer. Nothing re-arms a stream no defense covers at its responses, so its
+     * timer is re-armed where dash.js re-arms it, at the end of an append.
      * @return {boolean}
      */
     function _isScheduledByResponses() {

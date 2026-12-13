@@ -918,7 +918,8 @@ function BufferController(config) {
                 realAheadInSeconds) + (mockBuffer || 0);
             // The level the scheduler and ABR read. _getPlayheadLag() is 0 in vanilla dash.js; for a defended stream
             // it is (playhead clock - real playhead), i.e. the level is measured against the clock.
-            bufferLevel = Math.max(bufferedAheadInSeconds - instance._getPlayheadLag(), 0);
+            bufferLevel = instance._getReportedLevelInSeconds(Math.max(bufferedAheadInSeconds - instance._getPlayheadLag(),
+                0));
             // Whether the stream stalls is decided from what is buffered ahead of the real playhead: the level is
             // measured against a playhead that can run ahead of the real one (the playhead lag), and a stall decided
             // from it would hold a real playhead with media still buffered ahead of it.
@@ -983,6 +984,16 @@ function BufferController(config) {
      */
     function _getPlayheadLag() {
         return 0;
+    }
+
+    /**
+     * The level the stream reports, from the level computed. Exposed in the instance object so it can be overridden
+     * by DodgeBufferControllerOverride, which rounds a defended stream's level.
+     * @param {number} levelInSeconds
+     * @return {number}
+     */
+    function _getReportedLevelInSeconds(levelInSeconds) {
+        return levelInSeconds;
     }
 
     function _checkIfBufferingCompleted() {
@@ -1466,6 +1477,7 @@ function BufferController(config) {
     function onBufferCycleLoaded() { }
     function isTrailingPhaseOpen() { return false; }
     function holdsStreamEnd() { return false; }
+    function isTrailingIndexCredited() { return false; }
     function playToTheEnd() { }
     function playFromPeriodStart() { return false; }
     function playFromKeptTarget() { }
@@ -1494,6 +1506,7 @@ function BufferController(config) {
         _handleAppendedError,
         _getMockBufferForStalls,
         _getPlayheadLag,
+        _getReportedLevelInSeconds,
         _getRealBufferLengthInSeconds,
         _getRealLengthForLevelInSeconds,
         _getPlayheadStallThreshold,
@@ -1534,6 +1547,7 @@ function BufferController(config) {
         onPaddingLoaded,
         isTrailingPhaseOpen,
         holdsStreamEnd,
+        isTrailingIndexCredited,
         playToTheEnd,
         playFromPeriodStart,
         playFromKeptTarget,

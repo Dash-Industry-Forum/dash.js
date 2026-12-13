@@ -587,7 +587,8 @@ function AbrController() {
     }
 
     function _onVideoElementResized() {
-        if (settings.get().streaming.abr.limitBitrateByPortal) {
+        // Dodge: while a defense is active, the portal's limit applies at the next check the scheduler runs.
+        if (settings.get().streaming.abr.limitBitrateByPortal && !_isDecidedAtScheduledChecks()) {
             for (const streamId in streamProcessorDict) {
                 for (const mediaType in streamProcessorDict[streamId]) {
                     checkPlaybackQuality(mediaType, streamId);
@@ -664,10 +665,25 @@ function AbrController() {
      */
     function _onMetricAdded(e) {
         if (_shouldApplyDynamicAbrStrategy()
+            && !_isDecidedAtScheduledChecks()
             && e.metric === MetricsConstants.BUFFER_LEVEL
             && (e.mediaType === Constants.AUDIO || e.mediaType === Constants.VIDEO)) {
             _updateDynamicAbrStrategy(e.mediaType, 0.001 * e.value.level);
         }
+    }
+
+    /**
+     * While the Dodge module runs a defense, ABR decides only at the quality checks the scheduler runs, at points of
+     * the plan every member of a set reaches with the same request, from the level reported there. A stream reports
+     * its level at moments of its own (its appends, the element's timeupdate): decided at every level reported, the
+     * choice between BOLA and the ThroughputRule would take its hysteresis at different reports in members whose levels
+     * are equal at every moment, and a check at a resize of the element would read the level each last reported.
+     * @returns {boolean}
+     * @private
+     */
+    function _isDecidedAtScheduledChecks() {
+        const dodgeHandler = context._dodgeHandler;
+        return !!(dodgeHandler && dodgeHandler.isDodgeActive && dodgeHandler.isDodgeActive());
     }
 
     /**
@@ -725,6 +741,11 @@ function AbrController() {
 
             if (!settings.get().streaming.abr.autoSwitchBitrate[type] || !canSwitchQuality) {
                 return false;
+            }
+
+            if (_shouldApplyDynamicAbrStrategy() && _isDecidedAtScheduledChecks()
+                && (type === Constants.AUDIO || type === Constants.VIDEO)) {
+                _updateDynamicAbrStrategy(type, dashMetrics.getCurrentBufferLevel(type));
             }
 
             const rulesContext = _createRulesContext(streamProcessor);

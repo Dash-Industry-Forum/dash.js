@@ -53,6 +53,7 @@ import { createStrictModeReader, resolveNumericSetting } from './utils/StrictMod
 import { getMediaOrigins, isOnPageOrigin } from './utils/MediaOrigins.js';
 import { createPlayheadClock } from './utils/PlayheadClock.js';
 import { getSwitchDryTimeInSeconds } from './utils/SwitchCost.js';
+import { areBufferRangesReadable } from './utils/BufferRanges.js';
 import FactoryMaker from '../core/FactoryMaker.js';
 import EventBus from '../core/EventBus.js';
 import { HTTPRequest } from '../streaming/vo/metrics/HTTPRequest.js';
@@ -133,6 +134,12 @@ function DodgeHandler(config) {
         // Where the playhead clock stood when the latest seek of the viewer's moved it (getViewerSeekFrom); NaN before
         // one, or where playback had not started.
         viewerSeekFromInSeconds = NaN,
+        // Where dash.js starts the presentation (INITIAL_STREAM_SWITCH), or a seek of the viewer's before playback
+        // moved it to, where the clock starts; NaN where dash.js has not said.
+        presentationStartInSeconds = NaN,
+        // No play since the source was attached: where the clock starts, and what a stream's level is measured from
+        // until then, is presentationStartInSeconds.
+        isBeforeFirstPlay = true,
         // When the latest response to a cycle of any stream arrived (getLatestResponseTimeInMs).
         latestResponseTimeInMs = NaN,
         isSettingAbrRules = false,
@@ -141,6 +148,8 @@ function DodgeHandler(config) {
         // when the source is torn down. Null and false with none in force.
         heldAbrRules = null,
         isHoldingSyntheticStalls = false,
+        // The application's fragmentRequestProgressTimeout while a defended source holds it off, or null.
+        heldProgressTimeoutInMs = null,
         // Classes whose Dodge override registerExtensions could not register: an application extended them first.
         displacedOverrides = [],
         // Told of every data buffer directive (BolaRule's override).
@@ -225,6 +234,7 @@ function DodgeHandler(config) {
         eventBus.on(events.STREAM_DEACTIVATED, _onStreamDeactivated, instance);
         eventBus.on(events.STREAM_TEARDOWN_COMPLETE, _onStreamTeardownComplete, instance);
         // The playhead clock follows playback.
+        eventBus.on(events.INITIAL_STREAM_SWITCH, _onInitialStreamSwitch, instance);
         eventBus.on(events.PLAYBACK_STARTED, _onPlaybackStarted, instance);
         eventBus.on(events.PLAYBACK_PLAYING, _onPlaybackPlaying, instance);
         eventBus.on(events.PLAYBACK_PAUSED, _onPlaybackPaused, instance);
@@ -357,6 +367,20 @@ function DodgeHandler(config) {
             settings.update({ streaming: { buffer: { syntheticStallEvents: { enabled: true } } } });
             logger.warn('streaming.buffer.syntheticStallEvents turned on: a defended stream fetches in the defended stream\'s order and ' +
                 'cannot catch up with a playhead that runs on past its video');
+        }
+
+        // dash.js abandons a download that makes no progress for fragmentRequestProgressTimeout (off by default) and
+        // resumes the stream at that request's own segment (StreamProcessor._onFragmentLoadingAbandoned), which a
+        // padding cycle names differently in each member. Off while the source is in force, as the abandon rule is: a
+        // stuck download fails after fragmentRequestTimeout and is requested again from the plan (STALL-3).
+        const progressTimeoutInMs = settings.get().streaming.fragmentRequestProgressTimeout;
+        if (progressTimeoutInMs > 0) {
+            if (heldProgressTimeoutInMs === null) {
+                heldProgressTimeoutInMs = progressTimeoutInMs;
+            }
+            settings.update({ streaming: { fragmentRequestProgressTimeout: -1 } });
+            logger.warn('streaming.fragmentRequestProgressTimeout turned off while this extended manifest is in ' +
+                'force: an abandoned download would resume the defended stream at a segment of the member\'s own');
         }
 
         // In 'max' mode, warn about settings that the defense designer
@@ -2177,6 +2201,8 @@ function DodgeHandler(config) {
         planEndAtInMs = NaN;
         isEndedSincePlanEnd = false;
         viewerSeekFromInSeconds = NaN;
+        presentationStartInSeconds = NaN;
+        isBeforeFirstPlay = true;
         clearTimeout(periodEndTimer);
         periodEndTimer = null;
         endedPeriodId = null;
@@ -2200,6 +2226,7 @@ function DodgeHandler(config) {
         eventBus.off(events.BUFFER_REPLACEMENT_STARTED, _onBufferReplacementStarted, instance);
         eventBus.off(events.STREAM_DEACTIVATED, _onStreamDeactivated, instance);
         eventBus.off(events.STREAM_TEARDOWN_COMPLETE, _onStreamTeardownComplete, instance);
+        eventBus.off(events.INITIAL_STREAM_SWITCH, _onInitialStreamSwitch, instance);
         eventBus.off(events.PLAYBACK_STARTED, _onPlaybackStarted, instance);
         eventBus.off(events.PLAYBACK_PLAYING, _onPlaybackPlaying, instance);
         eventBus.off(events.PLAYBACK_PAUSED, _onPlaybackPaused, instance);
@@ -2227,6 +2254,8 @@ function DodgeHandler(config) {
         playheadClock.forget();
         planEndAtInMs = NaN;
         viewerSeekFromInSeconds = NaN;
+        presentationStartInSeconds = NaN;
+        isBeforeFirstPlay = true;
         isEndedSincePlanEnd = false;
         clearTimeout(periodEndTimer);
         periodEndTimer = null;
@@ -2279,20 +2308,47 @@ function DodgeHandler(config) {
             defenseRegistry.getDefendedStreamInfo(representation.id, representation.adaptation.period.index));
     }
 
+    // Where dash.js starts the presentation, from the MPD and the application's start time, the same in every
+    // member. Where a member's first frame lies past it, dash.js moves the element there before playback.
+    function _onInitialStreamSwitch(e) {
+        presentationStartInSeconds = e && !isNaN(e.startTime) ? e.startTime : NaN;
+    }
+
+    // Where the clock starts at the first play of a source: where dash.js starts the presentation, not where the
+    // element stands. With a start level, playback is asked for once dash.js has moved the element to its first frame,
+    // each member's own. Where the clock is forgotten later (a manifest refreshed during playback), it starts again at
+    // the element.
+    function _getClockStartInSeconds(elementTimeInSeconds) {
+        return !isBeforeFirstPlay || isNaN(presentationStartInSeconds) ? elementTimeInSeconds : presentationStartInSeconds;
+    }
+
+    /**
+     * Where the playhead clock will start at the first play: where dash.js starts the presentation, or the target of a
+     * seek of the viewer's made before playback. A defended stream measures its level from here until playback
+     * starts, as it measures it from the clock after: from the element, the member's own first frame, where dash.js
+     * moves it before playback, would have decided when a start level is reached (DodgeBufferControllerOverride).
+     * @returns {number} NaN where neither is known, and once the source has played
+     */
+    function getClockStartInSeconds() {
+        return isBeforeFirstPlay ? presentationStartInSeconds : NaN;
+    }
+
     // Playback has been asked for (dash.js's play(), the element's `play`): the clock
     // starts here, at a moment the plan sets in every member, since dash.js asks once
     // the level reaches the start level, and stands where the buffered media ends
     // until releases move that end. The element starts once its own appends are in,
     // later by what each member's segments take, which the clock does not follow.
     function _onPlaybackStarted(e) {
-        playheadClock.play(Date.now() / 1000, e.startTime);
+        playheadClock.play(Date.now() / 1000, _getClockStartInSeconds(e.startTime));
+        isBeforeFirstPlay = false;
     }
 
     // dash.js playback events drive the clock; e.playingTime is the real playhead
     // when playback (re)starts. It anchors the clock only where `play` did not,
     // and otherwise resumes it.
     function _onPlaybackPlaying(e) {
-        playheadClock.play(Date.now() / 1000, e.playingTime);
+        playheadClock.play(Date.now() / 1000, _getClockStartInSeconds(e.playingTime));
+        isBeforeFirstPlay = false;
     }
 
     function _onPlaybackPaused() {
@@ -2306,6 +2362,8 @@ function DodgeHandler(config) {
     function _onPlaybackSeeking(e) {
         viewerSeekFromInSeconds = playheadClock.getTime(Date.now() / 1000);
         playheadClock.seek(Date.now() / 1000, e ? e.seekTime : NaN);
+        // Before playback the clock forgets, and starts at the next play where the seek goes.
+        presentationStartInSeconds = e && !isNaN(e.seekTime) ? e.seekTime : NaN;
         planEndAtInMs = NaN;
         isEndedSincePlanEnd = false;
         endedPeriodId = null;
@@ -2362,6 +2420,20 @@ function DodgeHandler(config) {
     function getBufferController(mediaType, streamId) {
         const sp = _getStreamProcessor(mediaType, streamId);
         return sp && sp.getBufferController ? sp.getBufferController() : null;
+    }
+
+    /**
+     * Record a media type's buffer level again, now, where its stream's SourceBuffer can still be read: dash.js's
+     * level metric is the one last recorded, at the stream's own appends and the element's timeupdate, moments of
+     * each member's own (DodgeBolaRuleOverride).
+     * @param {string} mediaType
+     * @param {string} [streamId] - The active stream's where none is given.
+     */
+    function refreshBufferLevel(mediaType, streamId) {
+        const controller = getBufferController(mediaType, streamId);
+        if (controller && controller.updateBufferLevel && areBufferRangesReadable(controller)) {
+            controller.updateBufferLevel();
+        }
     }
 
     /**
@@ -2439,10 +2511,9 @@ function DodgeHandler(config) {
      * quality switch the application forces to replace what is buffered)
      * clears it and asks for media at the playhead. What the media type had
      * queued or in pieces is another track's, or covers media the replacement
-     * cleared: it is dropped, not released at the representation switch that
-     * follows (_onRepresentationSwitched releases it at a switch that keeps
-     * the buffer), and the new plan fetches from the playhead. A seek of
-     * the viewer's that clears the buffer drops it too.
+     * cleared: it is dropped, and the new plan fetches from the playhead. A
+     * seek of the viewer's that clears the buffer drops it too, and so does
+     * a switch that keeps the buffer (_onRepresentationSwitched).
      * @param {Object} e
      */
     function _onBufferReplacementStarted(e) {
@@ -2465,33 +2536,18 @@ function DodgeHandler(config) {
     }
 
     /**
-     * The home representation is about to change. Release what the outgoing one
-     * left queued.
-     *
-     * A buffer window spanning several segment indices, or selective buffering
-     * deferring an index past a flush point, can still be open at this moment.
-     * Those segments are downloaded and assembled, but they belong to the
-     * representation being left: its init segment is what the SourceBuffer
-     * needs in order to parse them. Dropping them leaves a hole no later cycle
-     * refetches, because the incoming representation resumes at the last segment
-     * index requested rather than the lowest one still queued.
+     * The home representation is about to change. What the outgoing one left
+     * queued, segments whole but not released, goes, and the incoming
+     * representation's plan fetches them again: its resume counts the lowest
+     * index queued as needed (getLowestQueuedIndex, read by the DashHandler
+     * override before this). A plan that fetches ahead can have a segment whole
+     * in one member and in pieces still to come in a set-mate; released here,
+     * it raised the first member's level a segment, and its later requests
+     * went with it.
      *
      * The announcement comes from `updateDefendedStreamInfo`, which StreamProcessor
      * calls before every init and media request and before
-     * `appendInitSegmentFromCache`. That ordering is what makes the release safe
-     * without a changeType, and it does not depend on the incoming representation
-     * fetching an init segment at all: a defense may stage a sibling's init
-     * segment ahead of time through an init cycle carrying `quality`, in which
-     * case the incoming representation's init is appended straight from cache
-     * with no request of its own.
-     *
-     * A switch first seen after a seek of the viewer's that cleared the buffer
-     * drops it instead. Such a seek drops what was queued itself, but
-     * not past the plan while cycles remain, where the plan goes on from where
-     * it was: what is queued there lies behind the seek's target, and released
-     * at the switch it went into the cleared buffer, where a member whose
-     * switch came just before the seek had released it before the clear
-     * took it out.
+     * `appendInitSegmentFromCache`.
      */
     function _onRepresentationSwitched(e) {
         const state = streamState.get(e.streamId);
@@ -2519,41 +2575,33 @@ function DodgeHandler(config) {
         // the switch and would never complete.
         state.upgradePieces = state.upgradePieces.filter((p) => p.request.mediaType !== e.mediaType);
 
+        // What the outgoing representation queued, a segment whole but not yet released, goes: the new
+        // representation's plan fetches every segment not yet released again (the resume counts what is queued as
+        // needed, getLowestQueuedIndex). A member whose plan brought a segment whole ahead of its buffer directive
+        // has it queued where a set-mate's pieces of it are still to come; released here, it raised that member's
+        // level a segment, and its later requests went with it (SW-5).
         const stale = take(state.pendingInit).concat(take(state.pendingMedia));
-        if (stale.length === 0) {
-            return;
-        }
-        if (e.isAfterClearingSeek) {
+        if (stale.length > 0) {
+            const reason = e.isAfterClearingSeek ? ', which a seek that cleared the buffer took out' :
+                ', which the new representation\'s plan fetches again';
             logger.debug('Dropping ' + stale.length + ' queued ' + e.mediaType + ' segments of representation ' +
-                e.previousRepresentationId + ', which a seek that cleared the buffer took out');
-            return;
+                e.previousRepresentationId + reason);
         }
+    }
 
-        stale.sort(_releaseOrder);
-
-        for (let i = 0; i < stale.length; i++) {
-            const event = stale[i];
-
-            // These segments enter the playback buffer like any other, so their
-            // duration variance has to be absorbed. They are not trailing: their
-            // representation is being left, not finishing.
-            if (event.request) {
-                event.request.buffer = true;
-                event.request.trail = false;
-            }
-
-            logger.debug('Releasing queued ' + e.mediaType + ' segment ' + event.index +
-                ' before leaving representation ' + e.previousRepresentationId);
-
-            eventBus.trigger(event.event,
-                {
-                    chunk: event.chunk,
-                    request: event.request,
-                    suppress: true
-                },
-                { streamId: e.streamId, mediaType: e.mediaType }
-            );
+    /**
+     * The lowest segment index a stream's media type has queued, whole but not yet released, or Infinity.
+     * @param {string} streamId
+     * @param {string} mediaType
+     * @returns {number}
+     */
+    function getLowestQueuedIndex(streamId, mediaType) {
+        const state = streamState.get(streamId);
+        if (!state) {
+            return Infinity;
         }
+        return state.pendingMedia.reduce((lowest, queued) => (queued.mediaType === mediaType ?
+            Math.min(lowest, queued.index) : lowest), Infinity);
     }
 
     // Partial segment download: start schedule timer. No quality switch after
@@ -2603,13 +2651,16 @@ function DodgeHandler(config) {
     }
 
     /**
-     * Tell the buffer directive listeners (BolaRule's override) of a data buffer
-     * directive, before what it releases is fired: what ABR's state should hear
-     * of the stream in place of its releases. The position is the last
-     * segment index the directive releases, or for a trailing directive the
-     * trailing index it credits, which counts on from one past the member's last
-     * segment; a directive that releases nothing, a resume's refetch, is told at
-     * the last position told, as dash.js tells BOLA of a segment fetched again.
+     * Tell the buffer directive listeners (the BolaRule and InsufficientBufferRule
+     * overrides) of a data buffer directive, before what it releases is fired:
+     * what ABR's state should hear of the stream in place of its releases. The
+     * position is the last segment index the directive releases, or for a trailing
+     * directive the trailing index it credits, which counts on from one past the
+     * member's last segment; a directive that releases nothing, a resume's refetch,
+     * is told at the last position told, as dash.js tells BOLA of a segment fetched
+     * again. A trailing directive whose index the buffer controller has credited is
+     * a refetch too, as a longer member's directives at that point of the plan
+     * release nothing.
      * Each is the same in every member of a set, as the representation is: the
      * one the stream plays, whichever representation the bytes came from.
      *
@@ -2622,7 +2673,8 @@ function DodgeHandler(config) {
             return;
         }
         const positions = _getStreamState(streamId).directivePositions;
-        let position = request.trailingIndex >= 0 ? request.trailingIndex : -1;
+        let position = request.trailingIndex >= 0 && !_isTrailingIndexCredited(streamId, request) ?
+            request.trailingIndex : -1;
         releases.forEach((release) => {
             if (release.event === events.MEDIA_FRAGMENT_LOADED) {
                 position = Math.max(position, release.index);
@@ -2647,6 +2699,13 @@ function DodgeHandler(config) {
             duration: representation.segmentDuration
         };
         bufferDirectiveListeners.forEach(listener => listener(report));
+    }
+
+    // Whether the buffer controller has credited the trailing index a trailing buffer directive releases.
+    function _isTrailingIndexCredited(streamId, request) {
+        const controller = getBufferController(request.mediaType, streamId);
+        return !!(controller && controller.isTrailingIndexCredited &&
+            controller.isTrailingIndexCredited(request.trailingIndex));
     }
 
     /**
@@ -3261,6 +3320,13 @@ function DodgeHandler(config) {
             isHoldingSyntheticStalls = false;
             settings.update({ streaming: { buffer: { syntheticStallEvents: { enabled: false } } } });
         }
+        if (heldProgressTimeoutInMs !== null) {
+            // Not where the application has set one since.
+            if (settings.get().streaming.fragmentRequestProgressTimeout === -1) {
+                settings.update({ streaming: { fragmentRequestProgressTimeout: heldProgressTimeoutInMs } });
+            }
+            heldProgressTimeoutInMs = null;
+        }
     }
 
     instance = {
@@ -3271,6 +3337,7 @@ function DodgeHandler(config) {
         tryProcessExtendedManifest,
         rejectParsedManifest,
         getBufferController,
+        refreshBufferLevel,
         rejectIfFilteredRepresentations,
         rejectManifestObject,
         refuseManifestReload,
@@ -3296,10 +3363,12 @@ function DodgeHandler(config) {
         isCycleRequest,
         isStalled,
         getLastCompletedCycle,
+        getLowestQueuedIndex,
         getResponseTimeInMs,
         getLatestResponseTimeInMs,
         clearResponseTime,
         getPlayheadClock,
+        getClockStartInSeconds,
         getViewerSeekFrom,
         isDefendedRepresentation,
         applySwitchGuard,

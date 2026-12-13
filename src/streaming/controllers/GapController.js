@@ -31,6 +31,7 @@
 import FactoryMaker from '../../core/FactoryMaker.js';
 import Debug from '../../core/Debug.js';
 import Events from '../../core/events/Events.js';
+import MediaPlayerEvents from '../MediaPlayerEvents.js';
 import EventBus from '../../core/EventBus.js';
 import Constants from '../constants/Constants.js';
 
@@ -105,6 +106,7 @@ function GapController() {
         eventBus.on(Events.PLAYBACK_SEEKING, _onPlaybackSeeking, this);
         eventBus.on(Events.BUFFER_REPLACEMENT_STARTED, _onBufferReplacementStarted, instance);
         eventBus.on(Events.TRACK_CHANGE_RENDERED, _onBufferReplacementEnded, instance);
+        eventBus.on(MediaPlayerEvents.QUALITY_CHANGE_RENDERED, _onQualityChangeRendered, instance);
     }
 
     function _unregisterEvents() {
@@ -113,6 +115,7 @@ function GapController() {
         eventBus.off(Events.PLAYBACK_SEEKING, _onPlaybackSeeking, this);
         eventBus.off(Events.BUFFER_REPLACEMENT_STARTED, _onBufferReplacementStarted, instance);
         eventBus.off(Events.TRACK_CHANGE_RENDERED, _onBufferReplacementEnded, instance);
+        eventBus.off(MediaPlayerEvents.QUALITY_CHANGE_RENDERED, _onQualityChangeRendered, instance);
     }
 
     /**
@@ -158,6 +161,20 @@ function GapController() {
         }
 
         trackSwitchByMediaType[e.mediaType] = false;
+    }
+
+    /**
+     * Dodge: a quality switch that replaces the buffer brings no TRACK_CHANGE_RENDERED, and gap jumping stayed off for
+     * the rest of the stream, so a stream stood at its next hole for good, which in a set's members lies at places of
+     * their own. While a defense is active, the new quality rendered turns it back on.
+     * @param {object} e
+     * @private
+     */
+    function _onQualityChangeRendered(e) {
+        const dodgeHandler = context._dodgeHandler;
+        if (dodgeHandler && dodgeHandler.isDodgeActive && dodgeHandler.isDodgeActive()) {
+            _onBufferReplacementEnded(e);
+        }
     }
 
     /**
@@ -455,13 +472,14 @@ function GapController() {
                 });
 
                 jumpTimeoutHandler = window.setTimeout(() => {
-                    // A wait can end with the playhead at or past the gap end, which only
-                    // Dodge's does (DodgeGapControllerOverride._gapJumpWaitMs). A seek to where
-                    // the playhead already is goes nowhere, and some browsers' video decoders
-                    // wait at a hole until something seeks and would then stay there.
+                    // Where playback plays into holes (_shouldSeekCrossedGap), a wait can end with the playhead
+                    // at or past the gap end (DodgeGapControllerOverride._gapJumpWaitMs). A seek to where the
+                    // playhead already is goes nowhere, and some browsers' video decoders wait at a hole
+                    // until something seeks and would then stay there.
                     const fromInSeconds = playbackController.getTime();
-                    const toInSeconds = Math.max(seekToPosition + seekOffset,
-                        fromInSeconds + GAP_SEEK_PAST_PLAYHEAD_IN_SECONDS);
+                    const toInSeconds = instance._shouldSeekCrossedGap() ?
+                        Math.max(seekToPosition + seekOffset, fromInSeconds + GAP_SEEK_PAST_PLAYHEAD_IN_SECONDS) :
+                        seekToPosition + seekOffset;
                     // Dodge can end playback while the jump waits.
                     if (!instance._shouldJumpGap({ isToNextRange: true, toInSeconds, fromInSeconds })) {
                         jumpTimeoutHandler = null;

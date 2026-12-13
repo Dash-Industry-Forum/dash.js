@@ -43,7 +43,9 @@
  * In defended playback, which jumps are made is decided by _shouldJumpGap:
  * - A hole inside the content still to play is jumped as at any other time,
  *   also while a shorter member of a set trails with real content remaining.
- * - The jump to the stream's end and the stall fix are never made.
+ * - The jump to the stream's end and the stall fix (`streaming.gaps.enableStallFix`,
+ *   off by default: a seek `stallSeek` forward where playback stands inside buffered
+ *    media) are never made: each is a seek at a moment the member's own decoder sets.
  * - Once the element has been put at the end of its media at the end of the
  *   plan, no gap is jumped: a jump that waited from before would seek the
  *   element again and have it end a second time.

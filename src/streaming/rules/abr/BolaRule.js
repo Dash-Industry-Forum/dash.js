@@ -173,7 +173,7 @@ function BolaRule(config) {
 
             // Find what maximum buffer corresponding to last segment was, and ensure placeholder is not relatively larger.
             if (!isNaN(bolaState.lastSegmentFinishTimeMs)) {
-                const bufferLevel = dashMetrics.getCurrentBufferLevel(mediaType);
+                const bufferLevel = instance._getLevelAtNewSegment(mediaType);
                 const bufferAtLastSegmentRequest = bufferLevel + 0.001 * (bolaState.lastSegmentFinishTimeMs - bolaState.lastSegmentRequestTimeMs); // estimate
                 const maxEffectiveBufferForLastSegment = _maxBufferLevelForRepresentation(bolaState, bolaState.currentRepresentation);
                 const maxPlaceholderBuffer = Math.max(0, maxEffectiveBufferForLastSegment - bufferAtLastSegmentRequest);
@@ -189,6 +189,17 @@ function BolaRule(config) {
             bolaState.lastSegmentStart = NaN;
             bolaState.lastSegmentRequestTimeMs = NaN;
         }
+    }
+
+    /**
+     * The buffer level a segment's arrival caps the placeholder buffer with (_checkNewSegment). Exposed in the instance
+     * object so it can be overridden by DodgeBolaRuleOverride.
+     * @param {string} mediaType
+     * @returns {number}
+     * @private
+     */
+    function _getLevelAtNewSegment(mediaType) {
+        return dashMetrics.getCurrentBufferLevel(mediaType);
     }
 
     /**
@@ -655,6 +666,7 @@ function BolaRule(config) {
     }
 
     instance = {
+        _getLevelAtNewSegment,
         _onMediaFragmentLoaded,
         getSwitchRequest,
         handleNewMediaInfo,

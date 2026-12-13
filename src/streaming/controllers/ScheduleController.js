@@ -394,11 +394,13 @@ function ScheduleController(config) {
 
     function _completeQualityChange(triggerQualityChangeRenderedEvent) {
         if (playbackController && fragmentModel) {
+            // Dodge: a padding request (`padding`) is fetched and discarded, and names a segment of the plan, often of
+            // another representation; nothing of it is rendered.
             const item = fragmentModel.getRequests({
                 state: FragmentModel.FRAGMENT_MODEL_EXECUTED,
                 time: playbackController.getTime(),
                 threshold: 0
-            })[0];
+            }).filter((request) => !request || !request.padding)[0];
 
             if (item && playbackController.getTime() >= item.startTime) {
                 if ((!lastFragmentRequest.representation || (item.representation.mediaInfo.type === lastFragmentRequest.representation.mediaInfo.type && item.representation.mediaInfo.index !== lastFragmentRequest.representation.mediaInfo.index)) && triggerQualityChangeRenderedEvent) {
@@ -439,7 +441,9 @@ function ScheduleController(config) {
 
     function _onPlaybackStarted() {
         if (!settings.get().streaming.scheduling.scheduleWhilePaused) {
-            startScheduleTimer();
+            // Through the instance, as the restarts from outside: DodgeScheduleControllerOverride waits a defended
+            // stream's drawn delay after the last response here too.
+            instance.startScheduleTimer();
         }
     }
 

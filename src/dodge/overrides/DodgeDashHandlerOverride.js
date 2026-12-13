@@ -131,8 +131,9 @@ function DodgeDashHandlerOverride(config) {
         // MediaPlayerEvents, not the core Events: dash.js adds the player's events to the core Events instance at
         // run time (MediaPlayer), and the Dodge bundle carries a copy of that module it never adds them to.
         eventBus.on(MediaPlayerEvents.FRAGMENT_LOADING_COMPLETED, _onFragmentLoadingCompleted);
-        // A core event, which the core Events module defines itself.
+        // Core events, which the core Events module defines itself.
         eventBus.on(Events.BUFFER_REPLACEMENT_STARTED, _onBufferReplacementStarted);
+        eventBus.on(Events.SET_FRAGMENTED_TEXT_AFTER_DISABLED, _onFragmentedTextEnabled);
     }
 
     /**
@@ -148,6 +149,30 @@ function DodgeDashHandlerOverride(config) {
         if (!e || e.mediaType !== parent.getType() || e.streamId !== parent.getStreamId()) {
             return;
         }
+        _resumeAtClock();
+    }
+
+    /**
+     * Fragmented text turned back on: StreamProcessor asks for the segment at the real playhead
+     * (_onSetFragmentedTextAfterDisabled), which each member's own holes and stalls set, as a switch that replaces
+     * the buffer asks for it. It resumes at the playhead clock's position as that does, and what text had queued
+     * goes, as at such a switch: a response that came in while text was off can have left a segment whole in one
+     * member and in pieces still to come in a set-mate.
+     * @param {Object} e
+     */
+    function _onFragmentedTextEnabled(e) {
+        if (!e || e.mediaType !== parent.getType() || e.streamId !== parent.getStreamId()) {
+            return;
+        }
+        const dodgeHandler = context._dodgeHandler;
+        if (dodgeHandler && dodgeHandler.dropQueued) {
+            dodgeHandler.dropQueued(e.streamId, e.mediaType);
+        }
+        _resumeAtClock();
+    }
+
+    // The next request is for the segment at the playhead clock's position (getSegmentRequestForTime).
+    function _resumeAtClock() {
         isResumingAtClock = true;
         switchFloors = null;
         floorsAtSeek = null;
@@ -288,6 +313,10 @@ function DodgeDashHandlerOverride(config) {
     }
     
     function reset() {
+        // StreamProcessor drops its DashHandler at its reset.
+        eventBus.off(MediaPlayerEvents.FRAGMENT_LOADING_COMPLETED, _onFragmentLoadingCompleted);
+        eventBus.off(Events.BUFFER_REPLACEMENT_STARTED, _onBufferReplacementStarted);
+        eventBus.off(Events.SET_FRAGMENTED_TEXT_AFTER_DISABLED, _onFragmentedTextEnabled);
         _resetState();
         _parentReset.call(parent);
     }
@@ -1247,6 +1276,12 @@ function DodgeDashHandlerOverride(config) {
                     }
                     floor = Math.max(floor, floorsBefore.need, resumeFrom);
                 }
+                // A segment the outgoing representation has whole but not released is queued, and DodgeHandler drops
+                // it at this switch: needed from there, the new plan fetches it.
+                const queueHandler = context._dodgeHandler;
+                const lowestQueued = queueHandler && queueHandler.getLowestQueuedIndex ?
+                    queueHandler.getLowestQueuedIndex(parent.getStreamId(), parent.getType()) : Infinity;
+                floor = Math.max(resumeFrom, Math.min(floor, lowestQueued));
                 let burst;
                 // In the trailing padding a switch resumes for a trailing index as
                 // a longer member's resumes for a segment (getReleasedFloor). Past

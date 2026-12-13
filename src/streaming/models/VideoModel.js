@@ -306,6 +306,15 @@ function VideoModel() {
 
         stalledStreams.push(type);
 
+        // Dodge: while a defense is active, a stall that begins while the end of the one before waits for the ready
+        // state continues that one: the element's rate is still that stall's 0, and the rate it saved stays. The end
+        // still waiting would set a rate when the element can play, with this stall's media type still out, and the
+        // rate saved again would be 0, set back as 1 in place of the application's.
+        if (resumeReadyStateFunction && _isDodgeActive()) {
+            _removeResumeListener();
+            return;
+        }
+
         if (settings.get().streaming.buffer.syntheticStallEvents.enabled && element && stalledStreams.length === 1 && (settings.get().streaming.buffer.syntheticStallEvents.ignoreReadyState || getReadyState() >= Constants.VIDEO_ELEMENT_READY_STATES.HAVE_FUTURE_DATA)) {
             // Halt playback until nothing is stalled
             previousPlaybackRate = element.playbackRate;
@@ -329,7 +338,13 @@ function VideoModel() {
 
         if (settings.get().streaming.buffer.syntheticStallEvents.enabled && element && !isStalled()) {
             const resume = () => {
-                setPlaybackRate(previousPlaybackRate || 1, settings.get().streaming.buffer.syntheticStallEvents.ignoreReadyState);
+                resumeReadyStateFunction = null;
+                // Dodge: while a defense is active, a rate the application set during the stall
+                // (MediaPlayer.setPlaybackRate sets the element's) is the one to play at, not the one saved when the
+                // stall began.
+                const rate = _isDodgeActive() && element.playbackRate > 0 ? element.playbackRate :
+                    previousPlaybackRate || 1;
+                setPlaybackRate(rate, settings.get().streaming.buffer.syntheticStallEvents.ignoreReadyState);
 
                 if (!element.paused) {
                     const event = document.createEvent('Event');
@@ -345,6 +360,12 @@ function VideoModel() {
                 resumeReadyStateFunction = waitForReadyState(Constants.VIDEO_ELEMENT_READY_STATES.HAVE_FUTURE_DATA, resume);
             }
         }
+    }
+
+    // Whether the Dodge module runs a defense, which turns synthetic stall events on (DodgeHandler).
+    function _isDodgeActive() {
+        const dodgeHandler = context._dodgeHandler;
+        return !!(dodgeHandler && dodgeHandler.isDodgeActive && dodgeHandler.isDodgeActive());
     }
 
     function _removeResumeListener() {

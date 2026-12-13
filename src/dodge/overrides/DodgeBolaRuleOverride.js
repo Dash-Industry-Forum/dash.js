@@ -40,21 +40,29 @@
  * BOLA sees its buffer directives instead: one at each data buffer directive, at a position every member of a set
  * shares, with the representation the stream plays.
  *
+ * BOLA's own MEDIA_FRAGMENT_LOADED listener stays, as what it sees of any stream no buffer directive is reported for
+ * (a plain MPD with the module loaded, a track a source leaves unshaped). A defended stream's releases at data buffer
+ * directives do not get through it: DodgeHandler reports each data buffer directive before it fires what the directive
+ * releases (_onFragmentLoadingCompleted), so the stream is among those reported by the time its first release comes.
+ *
  * Registered via mediaPlayer.extend('BolaRule', DodgeBolaRuleOverride, true).
  */
 function DodgeBolaRuleOverride() {
     const context = this.context;
     const parent = this.parent;
     const _parentOnMediaFragmentLoaded = parent._onMediaFragmentLoaded;
+    const _parentGetLevelAtNewSegment = parent._getLevelAtNewSegment;
     const _parentReset = parent.reset;
     const dodgeHandler = context._dodgeHandler;
-    // Stream and media type, for each stream BOLA sees from its buffer directives.
+    // Stream and media type, for each stream BOLA sees from its buffer directives, and the media types alone.
     const reported = new Set();
+    const reportedTypes = new Set();
 
     dodgeHandler.addBufferDirectiveListener(_onBufferDirective);
 
     function _onBufferDirective(e) {
         reported.add(e.streamId + ':' + e.mediaType);
+        reportedTypes.add(e.mediaType);
         _parentOnMediaFragmentLoaded.call(parent, {
             streamId: e.streamId,
             chunk: { start: e.start, duration: e.duration, representation: e.representation }
@@ -70,13 +78,26 @@ function DodgeBolaRuleOverride() {
         _parentOnMediaFragmentLoaded.call(parent, e);
     }
 
+    // BOLA caps its placeholder buffer at a segment's arrival with the level dash.js last recorded, which a stream
+    // records at moments of its own (its appends, the element's timeupdate): members of a set whose levels are equal
+    // at every moment would cap it differently. For a media type BOLA hears from buffer directives, the level is
+    // recorded again first, at the response or buffer directive every member reaches at the same moment.
+    function _getLevelAtNewSegment(mediaType) {
+        if (reportedTypes.has(mediaType)) {
+            dodgeHandler.refreshBufferLevel(mediaType);
+        }
+        return _parentGetLevelAtNewSegment.call(parent, mediaType);
+    }
+
     function reset() {
         reported.clear();
+        reportedTypes.clear();
         dodgeHandler.removeBufferDirectiveListener(_onBufferDirective);
         _parentReset.call(parent);
     }
 
     return {
+        _getLevelAtNewSegment,
         _onMediaFragmentLoaded,
         reset
     };

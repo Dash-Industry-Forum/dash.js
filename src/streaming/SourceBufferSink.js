@@ -67,10 +67,10 @@ function SourceBufferSink(config) {
     let isAppendingInProgress = false;
     let mediaSource = config.mediaSource;
     let lastRequestAppended = null;
-    // Measure the total buffer level each time it is updated. Used to
-    // determine the precise amount of time each segment contributes to the
-    // buffer, for more precise scheduling and better defenses.
-    let measurementTrace = [0.0];
+    // Measure the total buffer level each time it is updated while an append waits for the measurement. Used to
+    // determine the precise amount of time each segment contributes to the buffer, for more precise scheduling and
+    // better defenses.
+    let measurementTrace = [];
 
     function setup() {
         logger = Debug(context).getInstance().getLogger(instance);
@@ -275,7 +275,7 @@ function SourceBufferSink(config) {
             buffer = null;
         }
         lastRequestAppended = null;
-        measurementTrace = [0.0];
+        measurementTrace = [];
     }
 
     function getBuffer() {
@@ -332,6 +332,12 @@ function SourceBufferSink(config) {
                     error: new DashJSError(Errors.APPEND_ERROR_CODE, Errors.APPEND_ERROR_MESSAGE)
                 });
                 return;
+            }
+            // An append's trace begins with the buffered time when it is queued: measured now where no append
+            // waits for the trace, which is kept only while one does. Not where a detach has removed the
+            // SourceBuffer, whose buffered ranges can no longer be read.
+            if (appendQueue.length === 0 && !isAppendingInProgress) {
+                measurementTrace = [!mediaSource || mediaSource.readyState !== 'closed' ? getTotalBufferedTime() : 0];
             }
             appendQueue.push({
                 data: chunk,
@@ -504,8 +510,10 @@ function SourceBufferSink(config) {
             return;
         }
         // A detach of the MediaSource (a source switch, a reset) removes a SourceBuffer in the middle of an update, and
-        // the browser still ends the update here, where its buffered ranges can no longer be read.
-        if (!mediaSource || mediaSource.readyState !== 'closed') {
+        // the browser still ends the update here, where its buffered ranges can no longer be read. An update no
+        // append waits for (a removal, or a look at a SourceBuffer without updateend events) measures nothing.
+        const isMeasured = appendQueue.length > 0 || isAppendingInProgress;
+        if (isMeasured && (!mediaSource || mediaSource.readyState !== 'closed')) {
             measurementTrace.push(getTotalBufferedTime());
         }
 

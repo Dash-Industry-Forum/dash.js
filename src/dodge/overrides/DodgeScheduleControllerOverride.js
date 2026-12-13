@@ -32,8 +32,8 @@
 /**
  * Dodge override for ScheduleController:
  *
- * 1. Keeps the schedule timer running during the trailing phase (padding
- *    cycles after all playable content).
+ * 1. Stops a stream whose download failed for good; otherwise follows
+ *    dash.js's verdict on stopping, in the trailing phase too.
  * 2. Enforces a random-walk delay on every schedule timer start when a
  *    Dodge defense is active. After a response, every restart aims at one
  *    moment, the response's time plus one draw of the delay, so the tick
@@ -43,12 +43,16 @@
  *    at an audio tick the video level the audio target is read from.
  * 4. Has a defended stream's requests go out whatever a ManagedMediaSource's
  *    streaming signal says, which follows the real buffered ranges.
+ * 5. Sends a defended stream's requests one at a time: a tick while one is
+ *    loading sends nothing, and its response restarts the timer.
  *
  * Registered via mediaPlayer.extend('ScheduleController', DodgeScheduleControllerOverride, true).
  */
 
 import { getDodgeDebug } from '../utils/DodgeDebug.js';
 import { resolveNumericSetting } from '../utils/StrictMode.js';
+import { areBufferRangesReadable } from '../utils/BufferRanges.js';
+import FragmentModel from '../../streaming/models/FragmentModel.js';
 
 // How much later than the wait after the period before's last response a later period's first tick comes: the period
 // is loaded once the one before has finished buffering, where its last segment's append ends, which a segment of
@@ -110,27 +114,6 @@ function DodgeScheduleControllerOverride(config) {
             dodgeHandler.isStalled(streamInfo.id, type));
     }
 
-    /**
-     * Whether the level can be computed without reading a torn-down buffer.
-     * `SourceBuffer.buffered` throws once the buffer is removed from its
-     * MediaSource. An ended MediaSource keeps its buffers attached.
-     */
-    function _areBufferRangesReadable(controller = bufferController) {
-        const mediaSource = controller.getMediaSource ? controller.getMediaSource() : null;
-        const sink = controller.getBuffer ? controller.getBuffer() : null;
-        const sourceBuffer = sink && sink.getBuffer ? sink.getBuffer() : null;
-        if (!mediaSource || !sourceBuffer || mediaSource.readyState === 'closed') {
-            return false;
-        }
-        const attachedBuffers = mediaSource.sourceBuffers;
-        for (let i = 0; i < attachedBuffers.length; i++) {
-            if (attachedBuffers[i] === sourceBuffer) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     // When the response that the wait before the next request runs from
     // arrived (DodgeHandler.getResponseTimeInMs), NaN when none is pending.
     function _getResponseTimeInMs() {
@@ -155,7 +138,7 @@ function DodgeScheduleControllerOverride(config) {
         const videoBufferController = dodgeHandler && dodgeHandler.getBufferController
             ? dodgeHandler.getBufferController('video', streamInfo ? streamInfo.id : undefined) : null;
         if (videoBufferController && videoBufferController.updateBufferLevel &&
-                _areBufferRangesReadable(videoBufferController)) {
+                areBufferRangesReadable(videoBufferController)) {
             videoBufferController.updateBufferLevel();
         }
     }
@@ -169,12 +152,10 @@ function DodgeScheduleControllerOverride(config) {
         dueForResponseTimeInMs = NaN;
         firstTickDueInMs = NaN;
 
-        // A stalled stream is finished, so this outranks both the parent's
-        // verdict and the trailing keep-alive below. `_schedule` consults this
-        // before it generates anything, so clearing here is what stops the next
-        // cycle from going out. Enforcing it at the point of failure instead
-        // would not hold: StreamProcessor restarts the timer for text on every
-        // fragment completion, without reading the error or the sender.
+        // A stalled stream is finished, so this outranks the parent's verdict. `_schedule` consults this before it
+        // generates anything, so clearing here is what stops the next cycle from going out. Enforcing it at the point
+        // of failure instead would not hold: StreamProcessor restarts the timer for text on every fragment completion,
+        // without reading the error or the sender.
         if (_isStalled()) {
             return true;
         }
@@ -182,21 +163,30 @@ function DodgeScheduleControllerOverride(config) {
         // Refresh the reported buffer level before anything reads it, on every
         // tick of a defended stream.
         if (dashHandler && dashHandler.getIsDefended && dashHandler.getIsDefended() &&
-                bufferController && bufferController.updateBufferLevel && _areBufferRangesReadable()) {
+                bufferController && bufferController.updateBufferLevel && areBufferRangesReadable(bufferController)) {
             bufferController.updateBufferLevel();
             _refreshVideoLevelForAudio();
         }
 
-        const parentResult = _parentShouldClearScheduleTimer.call(parent);
-        if (!parentResult) {
-            return false;
+        // A defended stream sends one request at a time, and each response re-arms the timer (DodgeHandler).
+        // dash.js restarts the timer at play under scheduleWhilePaused: false whatever is under way, and its scheduler
+        // never asks: a burst's next requests went out while a slow one was still loading, and the buffer directive
+        // then found a member's own piece in or not by where it lay in the burst.
+        if (_isRequestUnderWay()) {
+            return true;
         }
 
-        // Keep scheduling during trailing phase even if the parent would stop.
-        if (dashHandler && dashHandler.getIsTrailing && dashHandler.getIsTrailing()) {
-            return false;
-        }
-        return true;
+        // dash.js's verdict, in the trailing padding too: where it stops scheduling (a paused element under
+        // scheduleWhilePaused: false, a text track turned off), a longer member's stream stops there.
+        return _parentShouldClearScheduleTimer.call(parent);
+    }
+
+    // Whether a request of this defended stream is still loading. A completed request has left FragmentModel's
+    // list before its response re-arms the timer, so no tick that response brings finds it.
+    function _isRequestUnderWay() {
+        const fragmentModel = config.fragmentModel;
+        return !!(fragmentModel && dashHandler && dashHandler.getIsDefended && dashHandler.getIsDefended() &&
+            fragmentModel.getRequests({ state: FragmentModel.FRAGMENT_MODEL_LOADING }).length > 0);
     }
 
     // The handler learns that the stream is defended at its first request; before then, the representation the stream
