@@ -32,6 +32,7 @@ describe('ManifestApi', () => {
             mediaPlayerInitialized: true,
             streamingInitialized: true,
             source: null,
+            manifestLoader: { name: 'the player\'s manifest loader' },
             adapter: {
                 getStreamsInfo: vi.fn(() => [STREAM_INFO]),
                 getAllMediaInfoForType: vi.fn(() => ['media-info']),
@@ -204,10 +205,26 @@ describe('ManifestApi', () => {
             const callback = vi.fn();
 
             manifestApi.refreshManifest(callback);
-            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { manifest: MANIFEST });
-            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { manifest: { other: true } });
+            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { sender: state.manifestLoader, manifest: MANIFEST });
+            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {
+                sender: state.manifestLoader,
+                manifest: { other: true }
+            });
 
             expect(state.streamController.refreshManifest).toHaveBeenCalledOnce();
+            expect(callback).toHaveBeenCalledOnce();
+            expect(callback).toHaveBeenCalledWith(MANIFEST);
+        });
+
+        it('waits for the player\'s own loader, ignoring a manifest another loader loaded', () => {
+            const manifestApi = createUnderTest();
+            const callback = vi.fn();
+
+            manifestApi.refreshManifest(callback);
+            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { sender: {}, manifest: { other: true } });
+            expect(callback).not.toHaveBeenCalled();
+
+            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { sender: state.manifestLoader, manifest: MANIFEST });
             expect(callback).toHaveBeenCalledOnce();
             expect(callback).toHaveBeenCalledWith(MANIFEST);
         });
@@ -218,8 +235,8 @@ describe('ManifestApi', () => {
             const error = { code: 25, message: 'manifest load failed' };
 
             manifestApi.refreshManifest(callback);
-            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { error });
-            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { manifest: MANIFEST });
+            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { sender: state.manifestLoader, error });
+            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { sender: state.manifestLoader, manifest: MANIFEST });
 
             expect(callback).toHaveBeenCalledOnce();
             expect(callback).toHaveBeenCalledWith(null, error);

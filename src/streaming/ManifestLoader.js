@@ -85,7 +85,11 @@ function ManifestLoader(config) {
     }
 
     function onXlinkReady(event) {
-        eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { manifest: event.manifest });
+        // Every ManifestLoader listens on the same event bus; only resolve the manifest this loader loaded.
+        if (event.sender !== xlinkController) {
+            return;
+        }
+        eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { manifest: event.manifest, sender: instance });
     }
 
     function createParser(data) {
@@ -161,6 +165,7 @@ function ManifestLoader(config) {
                 if (textStatus == 'No Content') {
                     eventBus.trigger(
                         Events.INTERNAL_MANIFEST_LOADED, {
+                            sender: instance,
                             manifest: null
                         }
                     );
@@ -174,6 +179,7 @@ function ManifestLoader(config) {
 
                 if (parser === null) {
                     eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {
+                        sender: instance,
                         manifest: null,
                         error: new DashJSError(
                             Errors.MANIFEST_LOADER_PARSING_FAILURE_ERROR_CODE,
@@ -190,6 +196,7 @@ function ManifestLoader(config) {
                     manifest = parser.parse(data);
                 } catch (e) {
                     eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {
+                        sender: instance,
                         manifest: null,
                         error: new DashJSError(
                             Errors.MANIFEST_LOADER_PARSING_FAILURE_ERROR_CODE,
@@ -232,6 +239,7 @@ function ManifestLoader(config) {
                     eventBus.trigger(Events.ORIGINAL_MANIFEST_LOADED, { originalManifest: data });
                 } else {
                     eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {
+                        sender: instance,
                         manifest: null,
                         error: new DashJSError(
                             Errors.MANIFEST_LOADER_PARSING_FAILURE_ERROR_CODE,
@@ -242,6 +250,7 @@ function ManifestLoader(config) {
             },
             error: function (request, statusText, errorText) {
                 eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {
+                    sender: instance,
                     manifest: null,
                     error: new DashJSError(
                         Errors.MANIFEST_LOADER_LOADING_FAILURE_ERROR_CODE,

@@ -45,6 +45,7 @@ describe('ManifestUpdater', function () {
         eventBus.on(Events.MANIFEST_UPDATED, spy);
 
         eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {
+            sender: manifestLoaderMock,
             error: { code: Errors.MANIFEST_LOADER_LOADING_FAILURE_ERROR_CODE, message: manifestErrorMockText }
         });
 
@@ -60,6 +61,7 @@ describe('ManifestUpdater', function () {
         eventBus.on(Events.MANIFEST_UPDATED, spy);
 
         eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {
+            sender: manifestLoaderMock,
             error: { code: Errors.MANIFEST_LOADER_PARSING_FAILURE_ERROR_CODE, message: manifestErrorMockText }
         });
 
@@ -81,7 +83,7 @@ describe('ManifestUpdater', function () {
         eventBus.on(Events.MANIFEST_UPDATED, spy);
 
         // call empty for 204 simulation
-        eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {});
+        eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { sender: manifestLoaderMock });
 
         expect(manifestModelMock.getValue()).to.equal(inMemoryManifest);
         expect(inMemoryManifest.loadedTime).to.not.equal(originalTime);
@@ -110,7 +112,7 @@ describe('ManifestUpdater', function () {
         eventBus.on(Events.MANIFEST_UPDATED, spy);
 
         const patch = {};
-        eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { manifest: patch });
+        eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { sender: manifestLoaderMock, manifest: patch });
 
         expect(manifestModelMock.getValue()).to.equal(inMemoryManifest);
         expect(inMemoryManifest.loadedTime).to.not.equal(originalTime);
@@ -144,7 +146,7 @@ describe('ManifestUpdater', function () {
         publishTimeStub.onCall(1).returns(new Date());
 
         const patch = {};
-        eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { manifest: patch });
+        eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { sender: manifestLoaderMock, manifest: patch });
 
         expect(manifestModelMock.getValue()).to.equal(inMemoryManifest);
         expect(patchCheckStub.called).to.be.true;
@@ -174,7 +176,7 @@ describe('ManifestUpdater', function () {
         const publishTimeStub = sinon.stub(adapterMock, 'getPublishTime').returns(originalTime);
 
         const patch = {};
-        eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { manifest: patch });
+        eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { sender: manifestLoaderMock, manifest: patch });
 
         expect(manifestModelMock.getValue()).to.equal(inMemoryManifest);
         expect(patchCheckStub.called).to.be.true;
@@ -188,6 +190,39 @@ describe('ManifestUpdater', function () {
         applyPatchStub.restore();
         publishTimeStub.restore();
         loaderStub.restore();
+    });
+
+    describe('a manifest loaded by another loader', function () {
+        // MediaPlayer.retrieveManifest() and the offline module load manifests with loaders of their own, on the
+        // same event bus.
+        const otherLoader = {};
+
+        afterEach(function () {
+            manifestUpdater.reset();
+            manifestUpdater.initialize();
+        });
+
+        it('should not update the stream with it', function () {
+            const spy = sinon.spy();
+            eventBus.on(Events.MANIFEST_UPDATED, spy);
+
+            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { sender: otherLoader, manifest: { type: 'static' } });
+
+            eventBus.off(Events.MANIFEST_UPDATED, spy);
+            expect(spy.called).to.be.false;
+        });
+
+        it('should not report its parsing error', function () {
+            const errorSpy = sinon.spy(errHandlerMock, 'error');
+
+            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {
+                sender: otherLoader,
+                error: { code: Errors.MANIFEST_LOADER_PARSING_FAILURE_ERROR_CODE, message: manifestErrorMockText }
+            });
+
+            errorSpy.restore();
+            expect(errorSpy.called).to.be.false;
+        });
     });
 
     describe('dynamic to static transition', function () {
@@ -206,7 +241,7 @@ describe('ManifestUpdater', function () {
             eventBus.on(Events.MANIFEST_UPDATED, manifestUpdatedSpy);
 
             const staticManifest = { type: DashConstants.STATIC, loadedTime: new Date() };
-            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { manifest: staticManifest });
+            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { sender: manifestLoaderMock, manifest: staticManifest });
 
             expect(dynamicToStaticSpy.calledOnce).to.be.true;
             expect(manifestModelMock.getValue()).to.equal(staticManifest);
@@ -226,9 +261,11 @@ describe('ManifestUpdater', function () {
             eventBus.on(Events.MANIFEST_UPDATED, manifestUpdatedSpy);
 
             eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {
+                sender: manifestLoaderMock,
                 manifest: { type: DashConstants.STATIC, loadedTime: new Date() }
             });
             eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {
+                sender: manifestLoaderMock,
                 manifest: { type: DashConstants.STATIC, loadedTime: new Date() }
             });
 
@@ -251,6 +288,7 @@ describe('ManifestUpdater', function () {
             eventBus.on(Events.MANIFEST_UPDATED, manifestUpdatedSpy);
 
             eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {
+                sender: manifestLoaderMock,
                 manifest: { type: DashConstants.STATIC, loadedTime: new Date() }
             });
 

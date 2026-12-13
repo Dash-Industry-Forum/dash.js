@@ -20,6 +20,7 @@ import ThroughputController from '../../../../src/streaming/controllers/Throughp
 import Debug from '../../../../src/core/Debug.js';
 import Settings from '../../../../src/core/Settings.js';
 import EventBus from '../../../../src/core/EventBus.js';
+import FactoryMaker from '../../../../src/core/FactoryMaker.js';
 import Events from '../../../../src/core/events/Events.js';
 import Errors from '../../../../src/core/errors/Errors.js';
 
@@ -45,6 +46,7 @@ describe('MediaPlayer', () => {
     let playbackControllerMock;
     let mediaPlayerModelMock;
     let mediaControllerMock;
+    let manifestLoaders;
     let player;
 
     function setDvrInfo(manifestInfo, range) {
@@ -75,6 +77,12 @@ describe('MediaPlayer', () => {
         settings = Settings(context).getInstance();
         customParametersModel = CustomParametersModel(context).getInstance();
         eventBus = EventBus(context).getInstance();
+        // Every ManifestLoader the player creates, in order, so a test can send an event in the name of a given loader
+        manifestLoaders = [];
+        FactoryMaker.extend('ManifestLoader', function () {
+            manifestLoaders.push(this.parent);
+            return {};
+        }, true, context);
     }
 
     beforeEach(() => {
@@ -792,7 +800,10 @@ describe('MediaPlayer', () => {
                 expect(streamControllerMock.refreshManifest).toHaveBeenCalledOnce();
                 expect(callback).not.toHaveBeenCalled();
 
-                eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { manifest: { __mocked: true } });
+                eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {
+                    sender: manifestLoaders[0],
+                    manifest: { __mocked: true }
+                });
 
                 expect(callback).toHaveBeenCalledExactlyOnceWith({ __mocked: true });
             });
@@ -802,7 +813,7 @@ describe('MediaPlayer', () => {
 
                 expect(streamControllerMock.refreshManifest).toHaveBeenCalledOnce();
 
-                eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { error: 'Mocked!' });
+                eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { sender: manifestLoaders[0], error: 'Mocked!' });
 
                 expect(callback).toHaveBeenCalledExactlyOnceWith(null, 'Mocked!');
             });
@@ -831,7 +842,10 @@ describe('MediaPlayer', () => {
             const callback = vi.fn();
 
             player.retrieveManifest(dummyUrl, callback);
-            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { manifest: { __mocked: true } });
+            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {
+                sender: manifestLoaders.at(-1),
+                manifest: { __mocked: true }
+            });
 
             expect(callback).toHaveBeenCalledExactlyOnceWith({ __mocked: true });
         });
@@ -840,8 +854,9 @@ describe('MediaPlayer', () => {
             const callback = vi.fn();
 
             player.retrieveManifest(dummyUrl, callback);
+            const sender = manifestLoaders.at(-1);
             player.reset();
-            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {});
+            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { sender });
 
             expect(callback).not.toHaveBeenCalled();
         });
@@ -851,12 +866,60 @@ describe('MediaPlayer', () => {
             const secondCallback = vi.fn();
 
             player.retrieveManifest(dummyUrl, firstCallback);
+            const firstLoader = manifestLoaders.at(-1);
             player.reset();
             player.retrieveManifest(dummyUrl + '2', secondCallback);
-            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {});
+            const secondLoader = manifestLoaders.at(-1);
+            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { sender: firstLoader });
+            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { sender: secondLoader });
 
             expect(firstCallback).not.toHaveBeenCalled();
             expect(secondCallback).toHaveBeenCalledOnce();
+        });
+
+        describe('while a stream is playing', () => {
+            beforeEach(() => {
+                player.attachSource(dummyUrl);
+            });
+
+            it('does not call the callback with a manifest the loader of the stream has loaded', () => {
+                const callback = vi.fn();
+                player.retrieveManifest(dummyUrl + '2', callback);
+
+                eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {
+                    sender: manifestLoaders[0],
+                    manifest: { type: 'dynamic' }
+                });
+
+                expect(callback).not.toHaveBeenCalled();
+
+                eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {
+                    sender: manifestLoaders.at(-1),
+                    manifest: { type: 'static' }
+                });
+
+                expect(callback).toHaveBeenCalledExactlyOnceWith({ type: 'static' });
+            });
+
+            it('does not call the callback of refreshManifest with the retrieved manifest', () => {
+                const callback = vi.fn();
+                player.retrieveManifest(dummyUrl + '2', vi.fn());
+                player.refreshManifest(callback);
+
+                eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {
+                    sender: manifestLoaders.at(-1),
+                    manifest: { type: 'static' }
+                });
+
+                expect(callback).not.toHaveBeenCalled();
+
+                eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {
+                    sender: manifestLoaders[0],
+                    manifest: { type: 'dynamic' }
+                });
+
+                expect(callback).toHaveBeenCalledExactlyOnceWith({ type: 'dynamic' });
+            });
         });
     });
 
