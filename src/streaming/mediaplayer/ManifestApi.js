@@ -138,6 +138,10 @@ function ManifestApi() {
 
         if (typeof callback === 'function') {
             const handler = function (e) {
+                // Other loaders share the event bus (retrieveManifest(), offline); wait for the player's own.
+                if (e.sender !== state.manifestLoader) {
+                    return;
+                }
                 eventBus.off(Events.INTERNAL_MANIFEST_LOADED, handler, self);
 
                 if (e.error) {

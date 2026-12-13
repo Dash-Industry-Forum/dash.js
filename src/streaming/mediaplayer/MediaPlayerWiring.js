@@ -354,6 +354,8 @@ function MediaPlayerWiring() {
     function createPlaybackControllers() {
         // creates or get objects instances
         const manifestLoader = createManifestLoader();
+        // the loader of the stream being played; ManifestApi.refreshManifest() answers only from it
+        state.manifestLoader = manifestLoader;
 
         if (!state.streamController) {
             state.streamController = StreamController(context).getInstance();

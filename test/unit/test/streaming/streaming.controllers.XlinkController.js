@@ -58,6 +58,8 @@ describe('XlinkController', () => {
 
             expect(event.manifest).toBe(manifest);
             expect(event.manifest.url).toBe(MANIFEST_URL);
+            // every ManifestLoader has an XlinkController of its own; the sender tells it which manifest is its own
+            expect(event.sender).toBe(xlinkController);
         });
     });
 
