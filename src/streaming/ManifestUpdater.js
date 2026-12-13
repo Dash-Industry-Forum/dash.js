@@ -291,6 +291,11 @@ function ManifestUpdater() {
     }
 
     function _onManifestLoaded(e) {
+        // The event bus is shared with other loaders (MediaPlayer.retrieveManifest(), the offline module).
+        // Only a manifest this updater's loader loaded belongs to the stream it keeps up to date.
+        if (e.sender !== manifestLoader) {
+            return;
+        }
         if (!e.error) {
             const manifest = e.manifest;
             _addExternalElements(manifest);

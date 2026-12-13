@@ -430,6 +430,7 @@ describe('ManifestLoader', () => {
 
             expect(onLoaded).toHaveBeenCalledOnce();
             const event = onLoaded.mock.calls[0][0];
+            expect(event.sender).toBe(manifestLoader);
             expect(event.manifest).toBeNull();
             expect(event.error).toBeInstanceOf(DashJSError);
             expect(event.error.code).toBe(Errors.MANIFEST_LOADER_LOADING_FAILURE_ERROR_CODE);
@@ -445,10 +446,29 @@ describe('ManifestLoader', () => {
             createUnderTest();
             const manifest = { url: MPD_URL };
 
-            eventBus.trigger(Events.XLINK_READY, { manifest });
+            eventBus.trigger(Events.XLINK_READY, { manifest, sender: xlinkControllerStub });
 
             expect(onLoaded).toHaveBeenCalledOnce();
             expect(onLoaded).toHaveBeenCalledWith(expect.objectContaining({ manifest }));
+        });
+
+        it('names itself as the sender of INTERNAL_MANIFEST_LOADED', () => {
+            const onLoaded = listen(Events.INTERNAL_MANIFEST_LOADED);
+            const manifestLoader = createUnderTest();
+
+            eventBus.trigger(Events.XLINK_READY, { manifest: { url: MPD_URL }, sender: xlinkControllerStub });
+
+            expect(onLoaded.mock.calls[0][0].sender).toBe(manifestLoader);
+        });
+
+        it('ignores XLINK_READY from another loader\'s XlinkController', () => {
+            const onLoaded = listen(Events.INTERNAL_MANIFEST_LOADED);
+            createUnderTest();
+
+            eventBus.trigger(Events.XLINK_READY, { manifest: { url: MPD_URL }, sender: {} });
+            eventBus.trigger(Events.XLINK_READY, { manifest: { url: MPD_URL } });
+
+            expect(onLoaded).not.toHaveBeenCalled();
         });
     });
 
@@ -458,7 +478,7 @@ describe('ManifestLoader', () => {
             const manifestLoader = createUnderTest();
 
             manifestLoader.reset();
-            eventBus.trigger(Events.XLINK_READY, { manifest: {} });
+            eventBus.trigger(Events.XLINK_READY, { manifest: {}, sender: xlinkControllerStub });
 
             expect(onLoaded).not.toHaveBeenCalled();
         });

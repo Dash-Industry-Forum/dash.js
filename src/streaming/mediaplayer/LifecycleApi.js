@@ -319,6 +319,10 @@ function LifecycleApi() {
         state.retrieveManifestRequest = { manifestLoader, resetLoader };
 
         const handler = (e) => {
+            // Other loaders share the event bus, among them the one refreshing a live stream.
+            if (e.sender !== manifestLoader) {
+                return;
+            }
             if (typeof callback == 'function') {
                 if (!e.error) {
                     callback(e.manifest);

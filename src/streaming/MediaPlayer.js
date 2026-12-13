@@ -71,6 +71,7 @@ function MediaPlayer() {
         customParametersModel: null,
         dashMetrics: null,
         logger: null,
+        manifestLoader: null,
         manifestModel: null,
         mediaController: null,
         mediaPlayerInitialized: false,

@@ -19,6 +19,7 @@ import sinon from 'sinon';
 import { fakeXhr } from 'nise';
 import {expect} from 'chai';
 import EventBus from '../../../../src/core/EventBus.js';
+import FactoryMaker from '../../../../src/core/FactoryMaker.js';
 import Events from '../../../../src/core/events/Events.js';
 import DashMetricsMock from '../../mocks/DashMetricsMock.js';
 
@@ -1324,6 +1325,7 @@ describe('MediaPlayer with context injected', () => {
     let player;
     let eventBus;
     let settings;
+    let manifestLoaders;
 
     beforeEach(function () {
         specHelper = new SpecHelper();
@@ -1341,6 +1343,12 @@ describe('MediaPlayer with context injected', () => {
 
         // init
         const context = {};
+        // Every ManifestLoader the player creates, in order, so a test can send an event in a given loader's name.
+        manifestLoaders = [];
+        FactoryMaker.extend('ManifestLoader', function () {
+            manifestLoaders.push(this.parent);
+            return {};
+        }, true, context);
 
         const customParametersModel = CustomParametersModel(context).getInstance();
         eventBus = EventBus(context).getInstance();
@@ -1381,7 +1389,10 @@ describe('MediaPlayer with context injected', () => {
 
                 expect(streamControllerMock.refreshManifest.calledOnce).to.be.true;
 
-                eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { manifest: { __mocked: true } });
+                eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {
+                    sender: manifestLoaders[0],
+                    manifest: { __mocked: true }
+                });
 
                 expect(stub.calledOnce).to.be.true;
                 expect(stub.calledWith(sinon.match({ __mocked: true }))).to.be.true;
@@ -1396,7 +1407,7 @@ describe('MediaPlayer with context injected', () => {
 
                 expect(streamControllerMock.refreshManifest.calledOnce).to.be.true;
 
-                eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { error: 'Mocked!' });
+                eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { sender: manifestLoaders[0], error: 'Mocked!' });
 
                 expect(stub.calledOnce).to.be.true;
                 expect(stub.calledWith(null, 'Mocked!')).to.be.true;
@@ -1421,10 +1432,42 @@ describe('MediaPlayer with context injected', () => {
             const stub = sinon.spy();
 
             player.retrieveManifest(specHelper.getDummyUrl(), stub);
+            const own = manifestLoaders[manifestLoaders.length - 1];
 
-            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {});
+            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { sender: own });
 
             expect(stub.calledOnce).to.be.true;
+        });
+
+        it('retrieveManifest callback should not be invoked by a manifest the playing stream\'s loader loaded', () => {
+            player.initialize(videoElementMock, specHelper.getDummyUrl(), false);
+
+            const stub = sinon.spy();
+
+            player.retrieveManifest(specHelper.getDummyUrl() + '2', stub);
+            const own = manifestLoaders[manifestLoaders.length - 1];
+
+            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { sender: manifestLoaders[0], manifest: { type: 'dynamic' } });
+            expect(stub.called).to.be.false;
+
+            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { sender: own, manifest: { type: 'static' } });
+            expect(stub.calledOnceWith(sinon.match({ type: 'static' }))).to.be.true;
+        });
+
+        it('refreshManifest callback should not be invoked by a manifest retrieveManifest loaded', () => {
+            player.initialize(videoElementMock, specHelper.getDummyUrl(), false);
+
+            const refreshed = sinon.spy();
+
+            player.retrieveManifest(specHelper.getDummyUrl() + '2', () => {});
+            const retrieving = manifestLoaders[manifestLoaders.length - 1];
+            player.refreshManifest(refreshed);
+
+            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { sender: retrieving, manifest: { type: 'static' } });
+            expect(refreshed.called).to.be.false;
+
+            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { sender: manifestLoaders[0], manifest: { type: 'dynamic' } });
+            expect(refreshed.calledOnceWith(sinon.match({ type: 'dynamic' }))).to.be.true;
         });
 
         it('retrieveManifest handler should be unregistered after reset so a later INTERNAL_MANIFEST_LOADED does not invoke the callback', () => {
@@ -1433,10 +1476,11 @@ describe('MediaPlayer with context injected', () => {
             const stub = sinon.spy();
 
             player.retrieveManifest(specHelper.getDummyUrl(), stub);
+            const own = manifestLoaders[manifestLoaders.length - 1];
 
             player.reset();
 
-            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {});
+            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { sender: own });
 
             expect(stub.called).to.be.false;
         });
@@ -1446,13 +1490,16 @@ describe('MediaPlayer with context injected', () => {
 
             const firstStub = sinon.spy();
             player.retrieveManifest(specHelper.getDummyUrl(), firstStub);
+            const first = manifestLoaders[manifestLoaders.length - 1];
 
             player.reset();
 
             const secondStub = sinon.spy();
             player.retrieveManifest(specHelper.getDummyUrl() + '2', secondStub);
+            const second = manifestLoaders[manifestLoaders.length - 1];
 
-            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {});
+            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { sender: first });
+            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { sender: second });
 
             expect(firstStub.called).to.be.false;
             expect(secondStub.calledOnce).to.be.true;
