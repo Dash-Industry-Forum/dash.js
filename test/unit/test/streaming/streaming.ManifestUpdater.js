@@ -228,11 +228,12 @@ describe('ManifestUpdater', function () {
         });
 
         it('should keep refreshing at the update period after a refresh failed while playing', function () {
-            // a successful refresh sets the update period
+            // a successful refresh sets the update period; playback arms the timer
             eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {});
             eventBus.trigger(MediaPlayerEvents.PLAYBACK_STARTED);
 
-            manifestUpdater.refreshManifest();
+            // the timer fires and starts the refresh that fails, so no timer is left pending
+            clock.tick(2000);
             expect(loadStub.callCount).to.equal(1);
             failRefresh();
 
