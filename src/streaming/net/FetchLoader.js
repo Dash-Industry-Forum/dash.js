@@ -81,6 +81,7 @@ function FetchLoader() {
      */
     function load(commonMediaRequest, commonMediaResponse) {
         commonMediaRequest.customData.cancelled = false;
+        commonMediaRequest.customData.ended = false;
         const headers = _getHeaders(commonMediaRequest);
         const abortController = _setupAbortMechanism(commonMediaRequest);
         const fetchResourceRequestObject = _getFetchResourceRequestObject(commonMediaRequest, headers, abortController);
@@ -163,6 +164,7 @@ function FetchLoader() {
                 commonMediaResponse.data = receivedData.buffer;
             }
             _clearRequestTimeout(commonMediaRequest);
+            commonMediaRequest.customData.ended = true;
             commonMediaRequest.customData.onloadend();
         }
 
@@ -321,6 +323,7 @@ function FetchLoader() {
 
     function _handleFetchError(commonMediaRequest) {
         _clearRequestTimeout(commonMediaRequest);
+        commonMediaRequest.customData.ended = true;
         if (commonMediaRequest.customData.onloadend) {
             commonMediaRequest.customData.onloadend();
         }
@@ -417,6 +420,7 @@ function FetchLoader() {
             }
         }
 
+        customData.ended = true;
         commonMediaResponse.status = 0;
         if (customData.ontimeout) {
             customData.ontimeout({ loaded: 0, total: 0, lengthComputable: false });
@@ -476,6 +480,10 @@ function FetchLoader() {
             return;
         }
         const customData = commonMediaRequest.customData;
+        // Like XHR, aborting a request that already ended (completed, failed or timed out) fires no events
+        if (customData.ended) {
+            return;
+        }
         customData.cancelled = true;
         _clearRequestTimeout(commonMediaRequest);
         if (customData.abortController) {

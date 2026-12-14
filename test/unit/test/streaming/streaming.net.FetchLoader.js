@@ -850,6 +850,58 @@ describe('FetchLoader', () => {
     });
 
     describe('abort', () => {
+        it('does nothing after the request completed', async () => {
+            stubFetch(createFetchResponse({ reader: createReader([{ bytes: new Uint8Array(4) }]) }));
+            const fetchLoader = createUnderTest();
+            const request = createRequest();
+            await loadUntilEnd(fetchLoader, request);
+
+            request.customData.abort();
+
+            expect(request.customData.abortController.signal.aborted).toBe(false);
+            expect(request.customData.onabort).not.toHaveBeenCalled();
+        });
+
+        it('does nothing after the request failed', async () => {
+            vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new TypeError('Failed to fetch'))));
+            const fetchLoader = createUnderTest();
+            const request = createRequest();
+            await loadUntilEnd(fetchLoader, request);
+
+            request.customData.abort();
+
+            expect(request.customData.abortController.signal.aborted).toBe(false);
+            expect(request.customData.onabort).not.toHaveBeenCalled();
+        });
+
+        it('does nothing after the request timed out', async () => {
+            vi.useFakeTimers();
+            stubFetch(createFetchResponse({ reader: { read: vi.fn(() => new Promise(() => {})), cancel: vi.fn() } }));
+            const fetchLoader = createUnderTest();
+            const request = createRequest({ timeout: 100 });
+            fetchLoader.load(request, {});
+            await vi.advanceTimersByTimeAsync(100);
+            request.customData.onabort.mockClear();
+
+            request.customData.abort();
+
+            expect(request.customData.onabort).not.toHaveBeenCalled();
+        });
+
+        it('does nothing without abort controller after the request completed', async () => {
+            vi.stubGlobal('AbortController', undefined);
+            const reader = createReader([{ bytes: new Uint8Array(4) }]);
+            stubFetch(createFetchResponse({ reader }));
+            const fetchLoader = createUnderTest();
+            const request = createRequest();
+            await loadUntilEnd(fetchLoader, request);
+
+            request.customData.abort();
+
+            expect(reader.cancel).not.toHaveBeenCalled();
+            expect(request.customData.onabort).not.toHaveBeenCalled();
+        });
+
         it('aborts the abort controller, which calls onabort and aborts the fetch request', async () => {
             const fetchStub = stubFetch(createFetchResponse());
             const fetchLoader = createUnderTest();
