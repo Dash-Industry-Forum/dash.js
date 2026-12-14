@@ -1,3 +1,4 @@
+import { describe, it, beforeEach, expect, vi } from 'vite-plus/test';
 import CapabilitiesFilter from '../../../../src/streaming/utils/CapabilitiesFilter.js';
 import AdapterMock from '../../mocks/AdapterMock.js';
 import CapabilitiesMock from '../../mocks/CapabilitiesMock.js';
@@ -8,997 +9,414 @@ import Events from '../../../../src/core/events/Events.js';
 import DashParser from '../../../../src/dash/parser/DashParser.js';
 import DebugMock from '../../mocks/DebugMock.js';
 
-import {expect} from 'chai';
+const CHANNEL_CONFIGURATION_23003 = 'urn:mpeg:dash:23003:3:audio_channel_configuration:2011';
+const CHANNEL_CONFIGURATION_CICP = 'urn:mpeg:mpegB:cicp:ChannelConfiguration';
+const COLOUR_PRIMARIES = 'urn:mpeg:mpegB:cicp:ColourPrimaries';
+const TRANSFER_CHARACTERISTICS = 'urn:mpeg:mpegB:cicp:TransferCharacteristics';
+const HDR_METADATA_FORMAT = 'urn:dvb:dash:hdr-dmi';
+const PRESELECTION = 'urn:mpeg:dash:preselection:2016';
+const THUMBNAIL_TILE = 'http://dashif.org/thumbnail_tile';
 
-let adapterMock;
-let capabilitiesFilter;
-let settings;
-let capabilitiesMock;
-let customParametersModel;
-let context;
-let eventBus;
+function audioRepresentation(props = {}) {
+    return { mimeType: 'audio/mp4', codecs: 'mp4a.40.2', audioSamplingRate: '48000', ...props };
+}
 
-describe('CapabilitiesFilter', function () {
-    beforeEach(function () {
+function videoRepresentation(props = {}) {
+    return { mimeType: 'video/mp4', codecs: 'hvc1.2.4.L90.B0', ...props };
+}
+
+function adaptationSet(representations, props = {}) {
+    return { mimeType: representations[0].mimeType, Representation: representations, ...props };
+}
+
+// An audio AdaptationSet that is a component of a Preselection
+function preselectionComponent(id, representationProps = {}) {
+    return adaptationSet([audioRepresentation(representationProps)], {
+        id,
+        EssentialProperty: [{ schemeIdUri: PRESELECTION }]
+    });
+}
+
+function property(schemeIdUri, value) {
+    return { schemeIdUri, value };
+}
+
+function cicpChannels(value) {
+    return property(CHANNEL_CONFIGURATION_CICP, value);
+}
+
+function channels23003(value) {
+    return property(CHANNEL_CONFIGURATION_23003, value);
+}
+
+function manifestOf(adaptationSets, preselections) {
+    const period = { AdaptationSet: adaptationSets };
+    if (preselections) {
+        period.Preselection = preselections;
+    }
+    return { Period: [period] };
+}
+
+describe('CapabilitiesFilter', () => {
+    let context;
+    let settings;
+    let capabilitiesMock;
+    let customParametersModel;
+    let capabilitiesFilter;
+
+    function supportCodecs(isSupported) {
+        const check = vi.fn(isSupported);
+        capabilitiesMock.isCodecSupportedBasedOnTestedConfigurations = check;
+        return check;
+    }
+
+    function supportEssentialProperties(isSupported) {
+        const check = vi.fn(() => isSupported);
+        capabilitiesMock.supportsEssentialProperty = check;
+        return check;
+    }
+
+    function period(manifest) {
+        return manifest.Period[0];
+    }
+
+    beforeEach(() => {
         context = {};
-        adapterMock = new AdapterMock();
-        adapterMock.getIsTypeOf = function (as, type) {
+        const adapterMock = new AdapterMock();
+        adapterMock.getIsTypeOf = (as, type) => {
             return (type === 'audio' && as.mimeType === 'audio/mp4') || (type === 'video' && as.mimeType === 'video/mp4');
         };
-
         settings = Settings(context).getInstance();
         capabilitiesMock = new CapabilitiesMock();
         customParametersModel = CustomParametersModel(context).getInstance();
-        eventBus = EventBus(context).getInstance();
-        customParametersModel.reset();
 
         capabilitiesFilter = CapabilitiesFilter(context).getInstance();
-
         capabilitiesFilter.setConfig({
             adapter: adapterMock,
             capabilities: capabilitiesMock,
-            settings: settings,
+            settings,
             customParametersModel
         });
     });
 
-    afterEach(function () {
-        if (eventBus) {
-            eventBus.reset();
-        }
-        if (settings) {
-            settings.reset();
-        }
-        if (customParametersModel) {
-            customParametersModel.reset();
-        }
-    });
-
-    describe('filterUnsupportedFeatures', function () {
-
-        describe('filter codecs', function () {
-
-            beforeEach(function () {
+    describe('filterUnsupportedFeatures', () => {
+        describe('codecs', () => {
+            beforeEach(() => {
                 settings.update({ streaming: { capabilities: { filterUnsupportedEssentialProperties: false } } });
             });
 
-            it('should not filter AdaptationSets and Representations', function (done) {
-                const manifest = {
-                    Period: [{
-                        AdaptationSet: [{
-                            mimeType: 'audio/mp4',
-                            Representation: [
-                                {
-                                    mimeType: 'audio/mp4',
-                                    codecs: 'mp4a.40.2',
-                                    audioSamplingRate: '48000'
-                                },
-                                {
-                                    mimeType: 'audio/mp4',
-                                    codecs: 'mp4a.40.2',
-                                    audioSamplingRate: '48000'
-                                }
-                            ]
-                        }]
-                    }]
-                };
+            it('keeps all AdaptationSets and Representations when every codec is supported', async () => {
+                const manifest = manifestOf([adaptationSet([audioRepresentation(), audioRepresentation()])]);
 
-                capabilitiesFilter.filterUnsupportedFeatures(manifest)
-                    .then(() => {
-                        expect(manifest.Period[0].AdaptationSet).to.have.lengthOf(1);
-                        expect(manifest.Period[0].AdaptationSet[0].Representation).to.have.lengthOf(2);
-                        done();
-                    })
-                    .catch((e) => {
-                        done(e);
-                    });
+                await capabilitiesFilter.filterUnsupportedFeatures(manifest);
 
+                expect(period(manifest).AdaptationSet).toHaveLength(1);
+                expect(period(manifest).AdaptationSet[0].Representation).toHaveLength(2);
             });
 
-            it('should filter AdaptationSets', function (done) {
-                const manifest = {
-                    Period: [{
-                        AdaptationSet: [{
-                            mimeType: 'audio/mp4',
-                            Representation: [
-                                {
-                                    mimeType: 'audio/mp4',
-                                    codecs: 'mp4a.40.2',
-                                    audioSamplingRate: '48000'
-                                },
-                                {
-                                    mimeType: 'audio/mp4',
-                                    codecs: 'mp4a.40.2',
-                                    audioSamplingRate: '48000'
-                                }
-                            ]
-                        }]
-                    }]
-                };
+            it('removes an AdaptationSet when no codec of its Representations is supported', async () => {
+                const manifest = manifestOf([adaptationSet([audioRepresentation(), audioRepresentation()])]);
+                supportCodecs(() => false);
 
-                prepareCapabilitiesMock({
-                    name: 'isCodecSupportedBasedOnTestedConfigurations', definition: function () {
-                        return false;
-                    }
-                });
+                await capabilitiesFilter.filterUnsupportedFeatures(manifest);
 
-                capabilitiesFilter.filterUnsupportedFeatures(manifest)
-                    .then(() => {
-                        expect(manifest.Period[0].AdaptationSet).to.have.lengthOf(0);
-                        done();
-                    })
-                    .catch((e) => {
-                        done(e);
-                    });
+                expect(period(manifest).AdaptationSet).toHaveLength(0);
             });
 
-            it('should include remaining same-type AdaptationSets in removal event payload', function (done) {
-                const adaptationSet1 = {
-                    id: '1',
-                    mimeType: 'audio/mp4',
-                    Representation: [
-                        {
-                            mimeType: 'audio/mp4',
-                            codecs: 'mp4a.40.1',
-                            audioSamplingRate: '48000'
-                        }
-                    ]
-                };
-                const adaptationSet2 = {
-                    id: '2',
-                    mimeType: 'audio/mp4',
-                    Representation: [
-                        {
-                            mimeType: 'audio/mp4',
-                            codecs: 'mp4a.40.2',
-                            audioSamplingRate: '48000'
-                        }
-                    ]
-                };
-                const adaptationSet3 = {
-                    id: '3',
-                    mimeType: 'audio/mp4',
-                    Representation: [
-                        {
-                            mimeType: 'audio/mp4',
-                            codecs: 'mp4a.40.5',
-                            audioSamplingRate: '48000'
-                        }
-                    ]
-                };
-
-                const manifest = {
-                    Period: [{
-                        AdaptationSet: [adaptationSet1, adaptationSet2, adaptationSet3]
-                    }]
-                };
-
-                const removedEvents = [];
-                const onAdaptationSetRemoved = function (e) {
-                    removedEvents.push(e);
-                };
-
-                capabilitiesMock.isCodecSupportedBasedOnTestedConfigurations = function (config) {
-                    return config.codec === 'audio/mp4;codecs="mp4a.40.5"';
-                };
-
+            it('dispatches ADAPTATION_SET_REMOVED_NO_CAPABILITIES with the remaining AdaptationSets of the same type', async () => {
+                const adaptationSet1 = adaptationSet([audioRepresentation({ codecs: 'mp4a.40.1' })], { id: '1' });
+                const adaptationSet2 = adaptationSet([audioRepresentation({ codecs: 'mp4a.40.2' })], { id: '2' });
+                const adaptationSet3 = adaptationSet([audioRepresentation({ codecs: 'mp4a.40.5' })], { id: '3' });
+                const manifest = manifestOf([adaptationSet1, adaptationSet2, adaptationSet3]);
+                const onAdaptationSetRemoved = vi.fn();
+                const eventBus = EventBus(context).getInstance();
                 eventBus.on(Events.ADAPTATION_SET_REMOVED_NO_CAPABILITIES, onAdaptationSetRemoved);
+                supportCodecs((config) => config.codec === 'audio/mp4;codecs="mp4a.40.5"');
 
-                capabilitiesFilter.filterUnsupportedFeatures(manifest)
-                    .then(() => {
-                        expect(removedEvents).to.have.lengthOf(2);
-                        expect(removedEvents[0].adaptationSet.id).to.equal('1');
-                        expect(removedEvents[0].remainingAdaptationSets)
-                            .to.deep.equal([adaptationSet2, adaptationSet3]);
-                        expect(removedEvents[1].adaptationSet.id).to.equal('2');
-                        expect(removedEvents[1].remainingAdaptationSets).to.deep.equal([adaptationSet3]);
+                await capabilitiesFilter.filterUnsupportedFeatures(manifest);
 
-                        eventBus.off(Events.ADAPTATION_SET_REMOVED_NO_CAPABILITIES, onAdaptationSetRemoved);
-                        done();
-                    })
-                    .catch((e) => {
-                        eventBus.off(Events.ADAPTATION_SET_REMOVED_NO_CAPABILITIES, onAdaptationSetRemoved);
-                        done(e);
-                    });
+                expect(onAdaptationSetRemoved).toHaveBeenCalledTimes(2);
+                expect(onAdaptationSetRemoved).toHaveBeenNthCalledWith(1, expect.objectContaining({
+                    adaptationSet: adaptationSet1,
+                    remainingAdaptationSets: [adaptationSet2, adaptationSet3]
+                }));
+                expect(onAdaptationSetRemoved).toHaveBeenNthCalledWith(2, expect.objectContaining({
+                    adaptationSet: adaptationSet2,
+                    remainingAdaptationSets: [adaptationSet3]
+                }));
             });
 
-            it('should filter Representations', function (done) {
-                const manifest = {
-                    Period: [{
-                        AdaptationSet: [{
-                            mimeType: 'audio/mp4',
-                            Representation: [
-                                {
-                                    mimeType: 'audio/mp4',
-                                    codecs: 'mp4a.40.1',
-                                    audioSamplingRate: '48000'
-                                },
-                                {
-                                    mimeType: 'audio/mp4',
-                                    codecs: 'mp4a.40.2',
-                                    audioSamplingRate: '48000'
-                                }
-                            ]
-                        }]
-                    }]
-                };
-
-                prepareCapabilitiesMock({
-                    name: 'isCodecSupportedBasedOnTestedConfigurations', definition: function (config) {
-                        return config.codec === 'audio/mp4;codecs="mp4a.40.2"';
-                    }
+            it('resolves and leaves the manifest unchanged when the codec check throws', async () => {
+                const manifest = manifestOf([adaptationSet([audioRepresentation(), audioRepresentation()])]);
+                supportCodecs(() => {
+                    throw new Error('codec check failed');
                 });
 
-                capabilitiesFilter.filterUnsupportedFeatures(manifest)
-                    .then(() => {
-                        expect(manifest.Period[0].AdaptationSet).to.have.lengthOf(1);
-                        expect(manifest.Period[0].AdaptationSet[0].Representation).to.have.lengthOf(1);
-                        done();
-                    })
-                    .catch((e) => {
-                        done(e);
-                    });
+                await expect(capabilitiesFilter.filterUnsupportedFeatures(manifest)).resolves.toBeUndefined();
+
+                expect(period(manifest).AdaptationSet).toHaveLength(1);
+                expect(period(manifest).AdaptationSet[0].Representation).toHaveLength(2);
             });
 
-            it('should filter Representations with unsupported main codec and unsupported supplemental codec', function (done) {
-                const manifest = {
-                    Period: [{
-                        AdaptationSet: [{
-                            mimeType: 'audio/mp4',
-                            Representation: [
-                                {
-                                    mimeType: 'audio/mp4',
-                                    codecs: 'mp4a.40.1',
-                                    audioSamplingRate: '48000',
-                                    'scte214:supplementalCodecs': 'dvh1.08.01'
-                                },
-                                {
-                                    mimeType: 'audio/mp4',
-                                    codecs: 'mp4a.40.2',
-                                    audioSamplingRate: '48000'
-                                }
-                            ]
-                        }]
-                    }]
-                };
+            it('removes a Representation whose codec is not supported', async () => {
+                const manifest = manifestOf([adaptationSet([
+                    audioRepresentation({ codecs: 'mp4a.40.1' }),
+                    audioRepresentation({ codecs: 'mp4a.40.2' })
+                ])]);
+                supportCodecs((config) => config.codec === 'audio/mp4;codecs="mp4a.40.2"');
 
-                prepareCapabilitiesMock({
-                    name: 'isCodecSupportedBasedOnTestedConfigurations', definition: function (config) {
-                        return config.codec === 'audio/mp4;codecs="mp4a.40.2"';
-                    }
+                await capabilitiesFilter.filterUnsupportedFeatures(manifest);
+
+                expect(period(manifest).AdaptationSet).toHaveLength(1);
+                expect(period(manifest).AdaptationSet[0].Representation).toEqual([audioRepresentation({ codecs: 'mp4a.40.2' })]);
+            });
+
+            describe('supplemental codecs', () => {
+                function manifestWithSupplementalCodec() {
+                    return manifestOf([adaptationSet([
+                        audioRepresentation({ codecs: 'mp4a.40.1', 'scte214:supplementalCodecs': 'dvh1.08.01' }),
+                        audioRepresentation({ codecs: 'mp4a.40.2' })
+                    ])]);
+                }
+
+                it('removes a Representation when neither its main nor its supplemental codec is supported', async () => {
+                    const manifest = manifestWithSupplementalCodec();
+                    supportCodecs((config) => config.codec === 'audio/mp4;codecs="mp4a.40.2"');
+
+                    await capabilitiesFilter.filterUnsupportedFeatures(manifest);
+
+                    expect(period(manifest).AdaptationSet).toHaveLength(1);
+                    expect(period(manifest).AdaptationSet[0].Representation).toHaveLength(1);
+                    expect(period(manifest).AdaptationSet[0].Representation[0].codecs).toBe('mp4a.40.2');
                 });
 
-                capabilitiesFilter.filterUnsupportedFeatures(manifest)
-                    .then(() => {
-                        expect(manifest.Period[0].AdaptationSet).to.have.lengthOf(1);
-                        expect(manifest.Period[0].AdaptationSet[0].Representation).to.have.lengthOf(1);
-                        done();
-                    })
-                    .catch((e) => {
-                        done(e);
-                    });
-            });
-
-            it('should keep Representations with unsupported main codec but supported supplemental codec', function (done) {
-                const manifest = {
-                    Period: [{
-                        AdaptationSet: [{
-                            mimeType: 'audio/mp4',
-                            Representation: [
-                                {
-                                    mimeType: 'audio/mp4',
-                                    codecs: 'mp4a.40.1',
-                                    audioSamplingRate: '48000',
-                                    'scte214:supplementalCodecs': 'dvh1.08.01'
-                                },
-                                {
-                                    mimeType: 'audio/mp4',
-                                    codecs: 'mp4a.40.2',
-                                    audioSamplingRate: '48000'
-                                }
-                            ]
-                        }]
-                    }]
-                };
-
-                prepareCapabilitiesMock({
-                    name: 'isCodecSupportedBasedOnTestedConfigurations', definition: function (config) {
+                it('keeps a Representation with supported supplemental codec and uses that codec', async () => {
+                    const manifest = manifestWithSupplementalCodec();
+                    supportCodecs((config) => {
                         return config.codec === 'audio/mp4;codecs="mp4a.40.2"' || config.codec === 'audio/mp4;codecs="dvh1.08.01"';
-                    }
+                    });
+
+                    await capabilitiesFilter.filterUnsupportedFeatures(manifest);
+
+                    expect(period(manifest).AdaptationSet).toHaveLength(1);
+                    expect(period(manifest).AdaptationSet[0].Representation).toHaveLength(2);
+                    expect(period(manifest).AdaptationSet[0].Representation[0].codecs).toBe('dvh1.08.01');
                 });
 
-                capabilitiesFilter.filterUnsupportedFeatures(manifest)
-                    .then(() => {
-                        expect(manifest.Period[0].AdaptationSet).to.have.lengthOf(1);
-                        expect(manifest.Period[0].AdaptationSet[0].Representation).to.have.lengthOf(2);
-                        expect(manifest.Period[0].AdaptationSet[0].Representation[0].codecs).to.be.equal(manifest.Period[0].AdaptationSet[0].Representation[0]['scte214:supplementalCodecs']);
-                        done();
-                    })
-                    .catch((e) => {
-                        done(e);
-                    });
-            });
-
-            it('should keep Representations with supported main codec but unsupported supplemental codec', function (done) {
-                const manifest = {
-                    Period: [{
-                        AdaptationSet: [{
-                            mimeType: 'audio/mp4',
-                            Representation: [
-                                {
-                                    mimeType: 'audio/mp4',
-                                    codecs: 'mp4a.40.1',
-                                    audioSamplingRate: '48000',
-                                    'scte214:supplementalCodecs': 'dvh1.08.01'
-                                },
-                                {
-                                    mimeType: 'audio/mp4',
-                                    codecs: 'mp4a.40.2',
-                                    audioSamplingRate: '48000'
-                                }
-                            ]
-                        }]
-                    }]
-                };
-
-                prepareCapabilitiesMock({
-                    name: 'isCodecSupportedBasedOnTestedConfigurations', definition: function (config) {
+                it('keeps a Representation with supported main codec and its codec when the supplemental codec is not supported', async () => {
+                    const manifest = manifestWithSupplementalCodec();
+                    supportCodecs((config) => {
                         return config.codec === 'audio/mp4;codecs="mp4a.40.2"' || config.codec === 'audio/mp4;codecs="mp4a.40.1"';
-                    }
-                });
-
-                capabilitiesFilter.filterUnsupportedFeatures(manifest)
-                    .then(() => {
-                        expect(manifest.Period[0].AdaptationSet).to.have.lengthOf(1);
-                        expect(manifest.Period[0].AdaptationSet[0].Representation).to.have.lengthOf(2);
-                        done();
-                    })
-                    .catch((e) => {
-                        done(e);
                     });
+
+                    await capabilitiesFilter.filterUnsupportedFeatures(manifest);
+
+                    expect(period(manifest).AdaptationSet).toHaveLength(1);
+                    expect(period(manifest).AdaptationSet[0].Representation).toHaveLength(2);
+                    expect(period(manifest).AdaptationSet[0].Representation[0].codecs).toBe('mp4a.40.1');
+                });
             });
 
-            it('should filter AdaptationSets with preselection override', function (done) {
-                const manifest = {
-                    Period: [{
-                        Preselection: [
-                            {
-                                id: '10',
-                                codecs: 'iamf.000.000.mp4a.40.2',
-                                preselectionComponents: '1',
-                                tagName: 'Preselection',
-                            },
-                            {
-                                id: '11',
-                                codecs: 'iamf.000.001.mp4a.40.2',
-                                preselectionComponents: '2',
-                                tagName: 'Preselection',
-                            },
-                        ],
-                        AdaptationSet: [
-                            {
-                                id: '1',
-                                mimeType: 'audio/mp4',
-                                Representation: [
-                                    {
-                                        mimeType: 'audio/mp4',
-                                        codecs: 'mp4a.40.2',
-                                        audioSamplingRate: '48000',
-                                        AudioChannelConfiguration: [
-                                            {
-                                                schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration',
-                                                value: 6
-                                            }
-                                        ],
-                                    }
-                                ],
-                                EssentialProperty: [ { schemeIdUri: 'urn:mpeg:dash:preselection:2016' } ],
-                            },
-                            {
-                                id: '2',
-                                mimeType: 'audio/mp4',
-                                Representation: [
-                                    {
-                                        mimeType: 'audio/mp4',
-                                        codecs: 'mp4a.40.2',
-                                        audioSamplingRate: '48000',
-                                        AudioChannelConfiguration: [
-                                            {
-                                                schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration',
-                                                value: 6
-                                            }
-                                        ],
-                                    }
-                                ],
-                                EssentialProperty: [ { schemeIdUri: 'urn:mpeg:dash:preselection:2016' } ],
-                            }
-                        ]
-                    }]
-                };
-
+            it('removes a Preselection whose codec override is not supported and keeps its AdaptationSets', async () => {
+                const sixChannels = { AudioChannelConfiguration: [cicpChannels(6)] };
+                const manifest = manifestOf([
+                    preselectionComponent('1', sixChannels),
+                    preselectionComponent('2', sixChannels)
+                ], [
+                    { id: '10', codecs: 'iamf.000.000.mp4a.40.2', preselectionComponents: '1', tagName: 'Preselection' },
+                    { id: '11', codecs: 'iamf.000.001.mp4a.40.2', preselectionComponents: '2', tagName: 'Preselection' }
+                ]);
                 settings.update({ streaming: { capabilities: { filterAudioChannelConfiguration: true } } });
-
-                prepareCapabilitiesMock({
-                    name: 'isCodecSupportedBasedOnTestedConfigurations', definition: function (config) {
-                        const supportedConfig = ['audio/mp4;codecs="iamf.000.000.mp4a.40.2"' , 'audio/mp4;codecs="mp4a.40.2"'];
-                        return supportedConfig.includes(config.codec);
-                    }
+                supportCodecs((config) => {
+                    return ['audio/mp4;codecs="iamf.000.000.mp4a.40.2"', 'audio/mp4;codecs="mp4a.40.2"'].includes(config.codec);
                 });
 
-                capabilitiesFilter.filterUnsupportedFeatures(manifest)
-                    .then(() => {
-                        expect(manifest.Period[0].Preselection).to.have.lengthOf(1);
-                        expect(manifest.Period[0].Preselection[0].id).to.be.equal('10');
-                        expect(manifest.Period[0].AdaptationSet).to.have.lengthOf(2);
-                        expect(manifest.Period[0].AdaptationSet[0].id).to.be.equal('1');
-                        done();
-                    })
-                    .catch((e) => {
-                        done(e);
-                    });
+                await capabilitiesFilter.filterUnsupportedFeatures(manifest);
 
+                expect(period(manifest).Preselection.map(({ id }) => id)).toEqual(['10']);
+                expect(period(manifest).AdaptationSet.map(({ id }) => id)).toEqual(['1', '2']);
             });
 
-            it('should check all Representations of the main AdaptationSet for a Preselection codec override', function (done) {
+            it('checks a Preselection codec override with every Representation of the main AdaptationSet', async () => {
                 const preselectionCodec = 'audio/mp4;codecs="iamf.000.000.mp4a.40.2"';
-                const checkedPreselectionBitrates = [];
-                const manifest = {
-                    Period: [{
-                        Preselection: [{
-                            id: '10',
-                            codecs: 'iamf.000.000.mp4a.40.2',
-                            preselectionComponents: '1',
-                            tagName: 'Preselection'
-                        }],
-                        AdaptationSet: [{
-                            id: '1',
-                            mimeType: 'audio/mp4',
-                            Representation: [
-                                {
-                                    id: '1-low',
-                                    mimeType: 'audio/mp4',
-                                    codecs: 'mp4a.40.2',
-                                    audioSamplingRate: '48000',
-                                    bandwidth: 64000
-                                },
-                                {
-                                    id: '1-high',
-                                    mimeType: 'audio/mp4',
-                                    codecs: 'mp4a.40.2',
-                                    audioSamplingRate: '48000',
-                                    bandwidth: 128000
-                                }
-                            ]
-                        }]
-                    }]
-                };
+                const manifest = manifestOf([adaptationSet([
+                    audioRepresentation({ id: '1-low', bandwidth: 64000 }),
+                    audioRepresentation({ id: '1-high', bandwidth: 128000 })
+                ], { id: '1' })], [
+                    { id: '10', codecs: 'iamf.000.000.mp4a.40.2', preselectionComponents: '1', tagName: 'Preselection' }
+                ]);
+                const runCodecSupportCheck = vi.fn(() => Promise.resolve());
+                capabilitiesMock.runCodecSupportCheck = runCodecSupportCheck;
+                supportCodecs((config) => config.codec !== preselectionCodec || config.bitrate === 64000);
 
-                prepareCapabilitiesMock({
-                    name: 'runCodecSupportCheck', definition: function (config) {
-                        if (config.codec === preselectionCodec) {
-                            checkedPreselectionBitrates.push(config.bitrate);
-                        }
-                        return Promise.resolve();
-                    }
-                });
-                prepareCapabilitiesMock({
-                    name: 'isCodecSupportedBasedOnTestedConfigurations', definition: function (config) {
-                        return config.codec !== preselectionCodec || config.bitrate === 64000;
-                    }
-                });
+                await capabilitiesFilter.filterUnsupportedFeatures(manifest);
 
-                capabilitiesFilter.filterUnsupportedFeatures(manifest)
-                    .then(() => {
-                        expect(checkedPreselectionBitrates).to.have.members([64000, 128000]);
-                        expect(manifest.Period[0].Preselection).to.be.empty;
-                        expect(manifest.Period[0].AdaptationSet).to.have.lengthOf(1);
-                        expect(manifest.Period[0].AdaptationSet[0].Representation).to.have.lengthOf(2);
-                        done();
-                    })
-                    .catch((e) => {
-                        done(e);
-                    });
+                const checkedPreselectionBitrates = runCodecSupportCheck.mock.calls
+                    .filter(([config]) => config.codec === preselectionCodec)
+                    .map(([config]) => config.bitrate);
+                expect(checkedPreselectionBitrates).toEqual(expect.arrayContaining([64000, 128000]));
+                expect(checkedPreselectionBitrates).toHaveLength(2);
+                expect(period(manifest).Preselection).toEqual([]);
+                expect(period(manifest).AdaptationSet).toHaveLength(1);
+                expect(period(manifest).AdaptationSet[0].Representation).toHaveLength(2);
             });
-
         });
 
-        describe('filter codecs using codec properties', function () {
+        describe('audio channel configuration', () => {
+            function stereoAndSurroundManifest(stereo, surround) {
+                return manifestOf([
+                    adaptationSet([audioRepresentation({ AudioChannelConfiguration: [channels23003(stereo)] })]),
+                    adaptationSet([audioRepresentation({ AudioChannelConfiguration: [channels23003(surround)] })])
+                ]);
+            }
 
-            it('should filter AdaptationSets, ignoring channels', function (done) {
-                const manifest = {
-                    Period: [{
-                        AdaptationSet: [{
-                            mimeType: 'audio/mp4',
-                            Representation: [
-                                {
-                                    mimeType: 'audio/mp4',
-                                    codecs: 'mp4a.40.2',
-                                    audioSamplingRate: '48000',
-                                    AudioChannelConfiguration: [
-                                        {
-                                            schemeIdUri: 'urn:mpeg:dash:23003:3:audio_channel_configuration:2011',
-                                            value: '2'
-                                        }
-                                    ]
-                                }
-                            ]
-                        }, {
-                            mimeType: 'audio/mp4',
-                            Representation: [
-                                {
-                                    mimeType: 'audio/mp4',
-                                    codecs: 'mp4a.40.2',
-                                    audioSamplingRate: '48000',
-                                    AudioChannelConfiguration: [
-                                        {
-                                            schemeIdUri: 'urn:mpeg:dash:23003:3:audio_channel_configuration:2011',
-                                            value: '6'
-                                        }
-                                    ]
-                                }
-                            ]
-                        }]
-                    }]
-                };
-
+            it('checks the codecs without channel count when filterAudioChannelConfiguration is disabled', async () => {
+                const manifest = stereoAndSurroundManifest('2', '6');
                 settings.update({ streaming: { capabilities: { filterAudioChannelConfiguration: false } } });
+                supportCodecs((config) => config.channels === undefined);
 
-                prepareCapabilitiesMock({
-                    name: 'isCodecSupportedBasedOnTestedConfigurations', definition: function (config) {
-                        return config.channels === undefined;
-                    }
-                });
+                await capabilitiesFilter.filterUnsupportedFeatures(manifest);
 
-                capabilitiesFilter.filterUnsupportedFeatures(manifest)
-                    .then(() => {
-                        expect(manifest.Period[0].AdaptationSet).to.have.lengthOf(2);
-                        expect(manifest.Period[0].AdaptationSet[0].Representation).to.have.lengthOf(1);
-                        expect(manifest.Period[0].AdaptationSet[1].Representation).to.have.lengthOf(1);
-                        done();
-                    })
-                    .catch((e) => {
-                        done(e);
-                    });
-
+                expect(period(manifest).AdaptationSet).toHaveLength(2);
+                expect(period(manifest).AdaptationSet[0].Representation).toHaveLength(1);
+                expect(period(manifest).AdaptationSet[1].Representation).toHaveLength(1);
             });
 
-            it('should filter AdaptationSets, using channels', function (done) {
-                const manifest = {
-                    Period: [{
-                        AdaptationSet: [{
-                            mimeType: 'audio/mp4',
-                            Representation: [
-                                {
-                                    mimeType: 'audio/mp4',
-                                    codecs: 'mp4a.40.2',
-                                    audioSamplingRate: '48000',
-                                    AudioChannelConfiguration: [
-                                        {
-                                            schemeIdUri: 'urn:mpeg:dash:23003:3:audio_channel_configuration:2011',
-                                            value: 2
-                                        }
-                                    ]
-                                }
-                            ]
-                        }, {
-                            mimeType: 'audio/mp4',
-                            Representation: [
-                                {
-                                    mimeType: 'audio/mp4',
-                                    codecs: 'mp4a.40.2',
-                                    audioSamplingRate: '48000',
-                                    AudioChannelConfiguration: [
-                                        {
-                                            schemeIdUri: 'urn:mpeg:dash:23003:3:audio_channel_configuration:2011',
-                                            value: 6
-                                        }
-                                    ]
-                                }
-                            ]
-                        }]
-                    }]
-                };
-
+            it('removes the AdaptationSet whose channel count is not supported', async () => {
+                const manifest = stereoAndSurroundManifest(2, 6);
                 settings.update({ streaming: { capabilities: { filterAudioChannelConfiguration: true } } });
+                supportCodecs((config) => config.channels === 2);
 
-                prepareCapabilitiesMock({
-                    name: 'isCodecSupportedBasedOnTestedConfigurations', definition: function (config) {
-                        return config.channels === 2;
-                    }
-                });
+                await capabilitiesFilter.filterUnsupportedFeatures(manifest);
 
-                capabilitiesFilter.filterUnsupportedFeatures(manifest)
-                    .then(() => {
-                        expect(manifest.Period[0].AdaptationSet).to.have.lengthOf(1);
-                        expect(manifest.Period[0].AdaptationSet[0].Representation).to.have.lengthOf(1);
-                        done();
-                    })
-                    .catch((e) => {
-                        done(e);
-                    });
-
+                expect(period(manifest).AdaptationSet).toHaveLength(1);
+                expect(period(manifest).AdaptationSet[0].Representation[0].AudioChannelConfiguration[0].value).toBe(2);
             });
 
-            it('should filter AdaptationSets, using channels but missing AudioChannelConfiguration', function (done) {
-                const manifest = {
-                    Period: [{
-                        AdaptationSet: [{
-                            mimeType: 'audio/mp4',
-                            Representation: [
-                                {
-                                    mimeType: 'audio/mp4',
-                                    codecs: 'mp4a.40.2',
-                                    audioSamplingRate: '48000',
-                                }
-                            ]
-                        }]
-                    }]
-                };
-
+            it('checks the codec with undefined channel count when the Representation has no AudioChannelConfiguration', async () => {
+                const manifest = manifestOf([adaptationSet([audioRepresentation()])]);
                 settings.update({ streaming: { capabilities: { filterAudioChannelConfiguration: true } } });
+                const check = supportCodecs((config) => 'channels' in config && config.channels === undefined);
 
-                prepareCapabilitiesMock({
-                    name: 'isCodecSupportedBasedOnTestedConfigurations', definition: function (config) {
-                        return config.channel === undefined;
-                    }
-                });
+                await capabilitiesFilter.filterUnsupportedFeatures(manifest);
 
-                capabilitiesFilter.filterUnsupportedFeatures(manifest)
-                    .then(() => {
-                        expect(manifest.Period[0].AdaptationSet).to.have.lengthOf(1);
-                        expect(manifest.Period[0].AdaptationSet[0].Representation).to.have.lengthOf(1);
-                        done();
-                    })
-                    .catch((e) => {
-                        done(e);
-                    });
-
+                expect(check).toHaveBeenCalledWith(expect.objectContaining({ channels: undefined }), 'audio');
+                expect(period(manifest).AdaptationSet).toHaveLength(1);
+                expect(period(manifest).AdaptationSet[0].Representation).toHaveLength(1);
             });
 
-            it('should filter AdaptationSets, using consistent channel configurations', function (done) {
-                const manifest = {
-                    Period: [{
-                        AdaptationSet: [{
-                            mimeType: 'audio/mp4',
-                            Representation: [
-                                {
-                                    mimeType: 'audio/mp4',
-                                    codecs: 'mp4a.40.2',
-                                    audioSamplingRate: '48000',
-                                    AudioChannelConfiguration: [
-                                        {
-                                            schemeIdUri: 'urn:mpeg:dash:23003:3:audio_channel_configuration:2011',
-                                            value: 2
-                                        },
-                                        {
-                                            schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration',
-                                            value: 2
-                                        }
-                                    ]
-                                }
-                            ]
-                        }]
-                    }]
-                };
-
+            it('checks the codec with the channel count of consistent channel configurations', async () => {
+                const manifest = manifestOf([adaptationSet([audioRepresentation({
+                    AudioChannelConfiguration: [channels23003(2), cicpChannels(2)]
+                })])]);
                 settings.update({ streaming: { capabilities: { filterAudioChannelConfiguration: true } } });
+                const check = supportCodecs((config) => config.channels === 2);
 
-                prepareCapabilitiesMock({
-                    name: 'isCodecSupportedBasedOnTestedConfigurations', definition: function (config) {
-                        expect(config.channels).to.be.equal(2)
-                        return config.channels === 2;
-                    }
-                });
+                await capabilitiesFilter.filterUnsupportedFeatures(manifest);
 
-                capabilitiesFilter.filterUnsupportedFeatures(manifest)
-                    .then(() => {
-                        expect(manifest.Period[0].AdaptationSet).to.have.lengthOf(1);
-                        expect(manifest.Period[0].AdaptationSet[0].Representation).to.have.lengthOf(1);
-                        done();
-                    })
-                    .catch((e) => {
-                        done(e);
-                    });
-
+                expect(check).toHaveBeenCalledWith(expect.objectContaining({ channels: 2 }), 'audio');
+                expect(period(manifest).AdaptationSet).toHaveLength(1);
+                expect(period(manifest).AdaptationSet[0].Representation).toHaveLength(1);
             });
 
-            it('should filter AdaptationSets, ignoring inconsistent channel configurations', function (done) {
-                const manifest = {
-                    Period: [{
-                        AdaptationSet: [{
-                            mimeType: 'audio/mp4',
-                            Representation: [
-                                {
-                                    mimeType: 'audio/mp4',
-                                    codecs: 'mhm1.0x0C',
-                                    audioSamplingRate: '48000',
-                                    AudioChannelConfiguration: [
-                                        {
-                                            schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration',
-                                            value: 2
-                                        },
-                                        {
-                                            schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration',
-                                            value: 0
-                                        }
-                                    ]
-                                }
-                            ]
-                        }]
-                    }]
-                };
-
+            it('checks the codec without channel count when the channel configurations are inconsistent', async () => {
+                const manifest = manifestOf([adaptationSet([audioRepresentation({
+                    codecs: 'mhm1.0x0C',
+                    AudioChannelConfiguration: [cicpChannels(2), cicpChannels(0)]
+                })])]);
                 settings.update({ streaming: { capabilities: { filterAudioChannelConfiguration: true } } });
+                const check = supportCodecs((config) => config.channels === null);
 
-                prepareCapabilitiesMock({
-                    name: 'isCodecSupportedBasedOnTestedConfigurations', definition: function (config) {
-                        expect(config.channels).to.be.equal(undefined)
-                        return config.channels === undefined;
-                    }
-                });
+                await capabilitiesFilter.filterUnsupportedFeatures(manifest);
 
-                capabilitiesFilter.filterUnsupportedFeatures(manifest)
-                    .then(() => {
-                        expect(manifest.Period[0].AdaptationSet).to.have.lengthOf(1);
-                        expect(manifest.Period[0].AdaptationSet[0].Representation).to.have.lengthOf(1);
-                        done();
-                    })
-                    .catch((e) => {
-                        done(e);
-                    });
-
+                expect(check).toHaveBeenCalledWith(expect.objectContaining({ channels: null }), 'audio');
+                expect(period(manifest).AdaptationSet).toHaveLength(1);
+                expect(period(manifest).AdaptationSet[0].Representation).toHaveLength(1);
             });
 
-            it('should filter AdaptationSets, channels with preselections', function (done) {
-                const manifest = {
-                    Period: [{
-                        Preselection: [
-                            {
-                                id: '10',
-                                preselectionComponents: '1',
-                                tagName: 'Preselection',
-                                AudioChannelConfiguration: [{
-                                    schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration',
-                                    value: 6
-                                }],
-                            },
-                            {
-                                id: '11',
-                                preselectionComponents: '2',
-                                AudioChannelConfiguration: [{
-                                    schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration',
-                                    value: 7
-                                }],
-                                tagName: 'Preselection',
-                            },
-                        ],
-                        AdaptationSet: [
-                            {
-                                id: '1',
-                                mimeType: 'audio/mp4',
-                                Representation: [
-                                    {
-                                        mimeType: 'audio/mp4',
-                                        codecs: 'mp4a.40.2',
-                                        audioSamplingRate: '48000',
-                                    }
-                                ],
-                                EssentialProperty: [ { schemeIdUri: 'urn:mpeg:dash:preselection:2016' } ],
-                            }, {
-                                id: '2',
-                                mimeType: 'audio/mp4',
-                                Representation: [
-                                    {
-                                        mimeType: 'audio/mp4',
-                                        codecs: 'mp4a.40.2',
-                                        audioSamplingRate: '48000',
-                                    }
-                                ],
-                                EssentialProperty: [ { schemeIdUri: 'urn:mpeg:dash:preselection:2016' } ],
-                            }
-                        ]
-                    }]
-                };
-
+            it('removes a Preselection whose channel count is not supported', async () => {
+                const manifest = manifestOf([preselectionComponent('1'), preselectionComponent('2')], [
+                    {
+                        id: '10',
+                        preselectionComponents: '1',
+                        tagName: 'Preselection',
+                        AudioChannelConfiguration: [cicpChannels(6)]
+                    },
+                    {
+                        id: '11',
+                        preselectionComponents: '2',
+                        AudioChannelConfiguration: [cicpChannels(7)],
+                        tagName: 'Preselection'
+                    }
+                ]);
                 settings.update({ streaming: { capabilities: { filterAudioChannelConfiguration: true } } });
+                // Accepts only the Preselection with 6 channels and the AdaptationSets without channel configuration
+                supportCodecs((config) => config.channels === 6 || config.channels === undefined);
 
-                // only accept the preselection track with 6 channels
-                prepareCapabilitiesMock({
-                    name: 'isCodecSupportedBasedOnTestedConfigurations', definition: function (config) {
-                        return config.channels === 6 || config.channels === undefined;
-                    }
-                });
+                await capabilitiesFilter.filterUnsupportedFeatures(manifest);
 
-                capabilitiesFilter.filterUnsupportedFeatures(manifest)
-                    .then(() => {
-                        expect(manifest.Period[0].Preselection).to.have.lengthOf(1);
-                        expect(manifest.Period[0].Preselection[0].id).to.be.equal('10');
-                        expect(manifest.Period[0].AdaptationSet).to.have.lengthOf(2);
-                        expect(manifest.Period[0].AdaptationSet[0].Representation).to.have.lengthOf(1);
-                        done();
-                    })
-                    .catch((e) => {
-                        done(e);
-                    });
-
+                expect(period(manifest).Preselection.map(({ id }) => id)).toEqual(['10']);
+                expect(period(manifest).AdaptationSet).toHaveLength(2);
+                expect(period(manifest).AdaptationSet[0].Representation).toHaveLength(1);
             });
 
-            it('should filter AdaptationSets, channels with preselection override', function (done) {
-                const manifest = {
-                    Period: [{
-                        Preselection: [
-                            {
-                                id: '10',
-                                preselectionComponents: '1',
-                                tagName: 'Preselection',
-                            },
-                            {
-                                id: '11',
-                                preselectionComponents: '2',
-                                AudioChannelConfiguration: [{
-                                    schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration',
-                                    value: 7
-                                }],
-                                tagName: 'Preselection',
-                            },
-                        ],
-                        AdaptationSet: [
-                            {
-                                id: '1',
-                                mimeType: 'audio/mp4',
-                                Representation: [
-                                    {
-                                        mimeType: 'audio/mp4',
-                                        codecs: 'mp4a.40.2',
-                                        audioSamplingRate: '48000',
-                                        AudioChannelConfiguration: [
-                                            {
-                                                schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration',
-                                                value: 6
-                                            }
-                                        ],
-                                    }
-                                ],
-                                EssentialProperty: [ { schemeIdUri: 'urn:mpeg:dash:preselection:2016' } ],
-                            }, {
-                                id: '2',
-                                mimeType: 'audio/mp4',
-                                Representation: [
-                                    {
-                                        mimeType: 'audio/mp4',
-                                        codecs: 'mp4a.40.2',
-                                        audioSamplingRate: '48000',
-                                        AudioChannelConfiguration: [
-                                            {
-                                                schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration',
-                                                value: 2
-                                            }
-                                        ],
-                                    }
-                                ],
-                                EssentialProperty: [ { schemeIdUri: 'urn:mpeg:dash:preselection:2016' } ],
-                            }
-                        ]
-                    }]
-                };
-
+            it('checks a Preselection without channel configuration with the channel count of its main AdaptationSet', async () => {
+                const manifest = manifestOf([
+                    preselectionComponent('1', { AudioChannelConfiguration: [cicpChannels(6)] }),
+                    preselectionComponent('2', { AudioChannelConfiguration: [cicpChannels(2)] })
+                ], [
+                    { id: '10', preselectionComponents: '1', tagName: 'Preselection' },
+                    {
+                        id: '11',
+                        preselectionComponents: '2',
+                        AudioChannelConfiguration: [cicpChannels(7)],
+                        tagName: 'Preselection'
+                    }
+                ]);
                 settings.update({ streaming: { capabilities: { filterAudioChannelConfiguration: true } } });
+                supportCodecs((config) => [2, 6].includes(config.channels));
 
-                prepareCapabilitiesMock({
-                    name: 'isCodecSupportedBasedOnTestedConfigurations', definition: function (config) {
-                        // the Each AdapationSet and Preselection is checked
-                        return [2, 6].includes(config.channels);
-                    }
-                });
+                await capabilitiesFilter.filterUnsupportedFeatures(manifest);
 
-                capabilitiesFilter.filterUnsupportedFeatures(manifest)
-                    .then(() => {
-                        expect(manifest.Period[0].Preselection).to.have.lengthOf(1);
-                        expect(manifest.Period[0].Preselection[0].id).to.be.equal('10');
-                        expect(manifest.Period[0].AdaptationSet).to.have.lengthOf(2);
-                        expect(manifest.Period[0].AdaptationSet[0].id).to.be.equal('1');
-                        expect(manifest.Period[0].AdaptationSet[1].id).to.be.equal('2');
-                        done();
-                    })
-                    .catch((e) => {
-                        done(e);
-                    });
-
+                expect(period(manifest).Preselection.map(({ id }) => id)).toEqual(['10']);
+                expect(period(manifest).AdaptationSet.map(({ id }) => id)).toEqual(['1', '2']);
             });
 
-            it('should filter AdaptationSets and Preselections, channels with preselection override', function (done) {
-                const manifest = {
-                    Period: [{
-                        Preselection: [
-                            {
-                                id: '10',
-                                preselectionComponents: '1',
-                                AudioChannelConfiguration: [{
-                                    schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration',
-                                    value: 6
-                                }],
-                                tagName: 'Preselection',
-                            },
-                            {
-                                id: '11',
-                                preselectionComponents: '2',
-                                AudioChannelConfiguration: [{
-                                    schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration',
-                                    value: 6
-                                }],
-                                tagName: 'Preselection',
-                            },
-                        ],
-                        AdaptationSet: [
-                            {
-                                id: '1',
-                                mimeType: 'audio/mp4',
-                                Representation: [
-                                    {
-                                        mimeType: 'audio/mp4',
-                                        codecs: 'mp4a.40.2',
-                                        audioSamplingRate: '48000',
-                                        AudioChannelConfiguration: [
-                                            {
-                                                schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration',
-                                                value: 7
-                                            }
-                                        ],
-                                    }
-                                ],
-                                EssentialProperty: [ { schemeIdUri: 'urn:mpeg:dash:preselection:2016' } ],
-                            }, {
-                                id: '2',
-                                mimeType: 'audio/mp4',
-                                Representation: [
-                                    {
-                                        mimeType: 'audio/mp4',
-                                        codecs: 'mp4a.40.2',
-                                        audioSamplingRate: '48000',
-                                        AudioChannelConfiguration: [
-                                            {
-                                                schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration',
-                                                value: 2
-                                            }
-                                        ],
-                                    }
-                                ],
-                                EssentialProperty: [ { schemeIdUri: 'urn:mpeg:dash:preselection:2016' } ],
-                            }
-                        ]
-                    }]
-                };
-
+            it('removes the AdaptationSet and the Preselection whose channel counts are not supported', async () => {
+                const manifest = manifestOf([
+                    preselectionComponent('1', { AudioChannelConfiguration: [cicpChannels(7)] }),
+                    preselectionComponent('2', { AudioChannelConfiguration: [cicpChannels(2)] })
+                ], [
+                    {
+                        id: '10',
+                        preselectionComponents: '1',
+                        AudioChannelConfiguration: [cicpChannels(6)],
+                        tagName: 'Preselection'
+                    },
+                    {
+                        id: '11',
+                        preselectionComponents: '2',
+                        AudioChannelConfiguration: [cicpChannels(6)],
+                        tagName: 'Preselection'
+                    }
+                ]);
                 settings.update({ streaming: { capabilities: { filterAudioChannelConfiguration: true } } });
+                supportCodecs((config) => [2, 6].includes(config.channels));
 
-                prepareCapabilitiesMock({
-                    name: 'isCodecSupportedBasedOnTestedConfigurations', definition: function (config) {
-                        // the Each AdapationSet and Preselection is checked
-                        return [2, 6].includes(config.channels);
-                    }
-                });
+                await capabilitiesFilter.filterUnsupportedFeatures(manifest);
 
-                capabilitiesFilter.filterUnsupportedFeatures(manifest)
-                    .then(() => {
-                        expect(manifest.Period[0].Preselection).to.have.lengthOf(1);
-                        expect(manifest.Period[0].Preselection[0].id).to.be.equal('11');
-                        expect(manifest.Period[0].AdaptationSet).to.have.lengthOf(1);
-                        expect(manifest.Period[0].AdaptationSet[0].id).to.be.equal('2');
-                        done();
-                    })
-                    .catch((e) => {
-                        done(e);
-                    });
-
+                expect(period(manifest).Preselection.map(({ id }) => id)).toEqual(['11']);
+                expect(period(manifest).AdaptationSet.map(({ id }) => id)).toEqual(['2']);
             });
-
         });
 
-        describe('filter codecs using essentialProperties', function () {
-
-            beforeEach(function () {
-                settings.update({ streaming: { capabilities: { useMediaCapabilitiesApi: true } } });
-                settings.update({ streaming: { capabilities: { filterVideoColorimetryEssentialProperties: true } } });
+        describe('video colorimetry and HDR metadata EssentialProperties', () => {
+            beforeEach(() => {
+                settings.update({
+                    streaming: {
+                        capabilities: { useMediaCapabilitiesApi: true, filterVideoColorimetryEssentialProperties: true }
+                    }
+                });
             });
 
             [
@@ -1010,644 +428,248 @@ describe('CapabilitiesFilter', function () {
                 ['1', '0x10', false],
                 ['1.5', '16', false]
             ].forEach(([primaries, transfer, supported]) => {
-                it(`should interpret CICP values ${primaries}/${transfer} after parsing`, async () => {
+                it(`${supported ? 'accepts' : 'rejects'} the CICP values ${primaries}/${transfer} of a parsed MPD`, async () => {
                     const parser = DashParser(context).create({ debug: new DebugMock() });
                     const manifest = parser.parse(`<MPD><Period><AdaptationSet mimeType="video/mp4">
                         <Representation mimeType="video/mp4" codecs="hvc1.2.4.L90.B0">
-                            <EssentialProperty schemeIdUri="urn:mpeg:mpegB:cicp:ColourPrimaries" value="${primaries}"/>
-                            <EssentialProperty schemeIdUri="urn:mpeg:mpegB:cicp:TransferCharacteristics" value="${transfer}"/>
+                            <EssentialProperty schemeIdUri="${COLOUR_PRIMARIES}" value="${primaries}"/>
+                            <EssentialProperty schemeIdUri="${TRANSFER_CHARACTERISTICS}" value="${transfer}"/>
                         </Representation>
                     </AdaptationSet></Period></MPD>`);
-                    let testedConfig;
-                    prepareCapabilitiesMock({
-                        name: 'isCodecSupportedBasedOnTestedConfigurations', definition: (config) => {
-                            testedConfig = config;
-                            return config.isSupported;
-                        }
+                    const check = supportCodecs((config) => config.isSupported);
+
+                    await capabilitiesFilter.filterUnsupportedFeatures(manifest);
+
+                    const testedConfig = check.mock.calls[0][0];
+                    expect(testedConfig.isSupported).toBe(supported);
+                    expect(period(manifest).AdaptationSet).toHaveLength(supported ? 1 : 0);
+                    if (supported) {
+                        expect(testedConfig.colorGamut).toBe('srgb');
+                        expect(testedConfig.transferFunction).toBe('pq');
+                    }
+                });
+            });
+
+            [
+                { primaries: '1', transfer: '1', colorGamut: 'srgb', transferFunction: 'srgb' },
+                { primaries: '9', transfer: '16', colorGamut: 'rec2020', transferFunction: 'pq' }
+            ].forEach(({ primaries, transfer, colorGamut, transferFunction }) => {
+                it(`checks the codec with ${colorGamut} and ${transferFunction} for ColourPrimaries ${primaries} and TransferCharacteristics ${transfer}`, async () => {
+                    const manifest = manifestOf([adaptationSet([videoRepresentation({
+                        EssentialProperty: [
+                            property(COLOUR_PRIMARIES, primaries),
+                            property(TRANSFER_CHARACTERISTICS, transfer)
+                        ]
+                    })])]);
+                    supportCodecs((config) => {
+                        return config.colorGamut === colorGamut && config.transferFunction === transferFunction;
                     });
 
                     await capabilitiesFilter.filterUnsupportedFeatures(manifest);
 
-                    expect(testedConfig.isSupported).to.equal(supported);
-                    expect(manifest.Period[0].AdaptationSet).to.have.lengthOf(supported ? 1 : 0);
-                    if (supported) {
-                        expect(testedConfig.colorGamut).to.equal('srgb');
-                        expect(testedConfig.transferFunction).to.equal('pq');
-                    }
+                    expect(period(manifest).AdaptationSet).toHaveLength(1);
+                    expect(period(manifest).AdaptationSet[0].Representation).toHaveLength(1);
                 });
             });
 
-            it('should set sRGB in config from EssentialProperties', function (done) {
-                const manifest = {
-                    Period: [{
-                        AdaptationSet: [{
-                            mimeType: 'video/mp4',
-                            Representation: [
-                                {
-                                    mimeType: 'video/mp4',
-                                    codecs: 'hvc1.2.4.L90.B0',
-                                    EssentialProperty: [
-                                        {
-                                            schemeIdUri: 'urn:mpeg:mpegB:cicp:ColourPrimaries',
-                                            value: '1'
-                                        },
-                                        {
-                                            schemeIdUri: 'urn:mpeg:mpegB:cicp:TransferCharacteristics',
-                                            value: '1'
-                                        }]
-                                }
-                            ]
-                        }]
-                    }]
-                };
-
-                prepareCapabilitiesMock({
-                    name: 'isCodecSupportedBasedOnTestedConfigurations', definition: function (config) {
-                        return config.colorGamut === 'srgb' && config.transferFunction === 'srgb';
-                    }
+            it('marks Representations with unknown ColourPrimaries or TransferCharacteristics values as not supported', async () => {
+                const known = videoRepresentation({
+                    EssentialProperty: [property(COLOUR_PRIMARIES, '1'), property(TRANSFER_CHARACTERISTICS, '1')]
                 });
-
-                capabilitiesFilter.filterUnsupportedFeatures(manifest)
-                    .then(() => {
-                        expect(manifest.Period[0].AdaptationSet).to.have.lengthOf(1);
-                        expect(manifest.Period[0].AdaptationSet[0].Representation).to.have.lengthOf(1);
-                        done();
-                    })
-                    .catch((e) => {
-                        done(e);
-                    });
-            })
-
-            it('should set rec2020 and PQ in config from EssentialProperties', function (done) {
-                const manifest = {
-                    Period: [{
-                        AdaptationSet: [{
-                            mimeType: 'video/mp4',
-                            Representation: [
-                                {
-                                    mimeType: 'video/mp4',
-                                    codecs: 'hvc1.2.4.L90.B0',
-                                    EssentialProperty: [
-                                        {
-                                            schemeIdUri: 'urn:mpeg:mpegB:cicp:ColourPrimaries',
-                                            value: '9'
-                                        },
-                                        {
-                                            schemeIdUri: 'urn:mpeg:mpegB:cicp:TransferCharacteristics',
-                                            value: '16'
-                                        }]
-                                }
-                            ]
-                        }]
-                    }]
-                };
-
-                prepareCapabilitiesMock({
-                    name: 'isCodecSupportedBasedOnTestedConfigurations', definition: function (config) {
-                        return config.colorGamut === 'rec2020' && config.transferFunction === 'pq';
-                    }
+                const unspecifiedTransfer = videoRepresentation({
+                    codecs: 'hvc1.2.4.L120.B0',
+                    EssentialProperty: [property(TRANSFER_CHARACTERISTICS, '2')]
                 });
-
-                capabilitiesFilter.filterUnsupportedFeatures(manifest)
-                    .then(() => {
-                        expect(manifest.Period[0].AdaptationSet).to.have.lengthOf(1);
-                        expect(manifest.Period[0].AdaptationSet[0].Representation).to.have.lengthOf(1);
-                        done();
+                const manifest = manifestOf([adaptationSet([
+                    known,
+                    unspecifiedTransfer,
+                    videoRepresentation({
+                        codecs: 'hvc1.2.4.L120.B0',
+                        EssentialProperty: [property(COLOUR_PRIMARIES, '1'), property(TRANSFER_CHARACTERISTICS, '99')]
+                    }),
+                    videoRepresentation({
+                        codecs: 'hvc1.2.4.L120.B0',
+                        EssentialProperty: [property(COLOUR_PRIMARIES, '99'), property(TRANSFER_CHARACTERISTICS, '1')]
                     })
-                    .catch((e) => {
-                        done(e);
-                    });
-            })
+                ])]);
+                supportCodecs((config) => config.isSupported);
 
-            it('should flag unknown EssentialProperty-values as not supported', function (done) {
-                const manifest = {
-                    Period: [{
-                        AdaptationSet: [{
-                            mimeType: 'video/mp4',
-                            Representation: [
-                                {
-                                    mimeType: 'video/mp4',
-                                    codecs: 'hvc1.2.4.L90.B0',
-                                    EssentialProperty: [
-                                        {
-                                            schemeIdUri: 'urn:mpeg:mpegB:cicp:ColourPrimaries',
-                                            value: '1'
-                                        },
-                                        {
-                                            schemeIdUri: 'urn:mpeg:mpegB:cicp:TransferCharacteristics',
-                                            value: '1'
-                                        }]
-                                },
-                                {
-                                    mimeType: 'video/mp4',
-                                    codecs: 'hvc1.2.4.L120.B0',
-                                    EssentialProperty: [{
-                                        schemeIdUri: 'urn:mpeg:mpegB:cicp:TransferCharacteristics',
-                                        value: '2'
-                                    }]
-                                },
-                                {
-                                    mimeType: 'video/mp4',
-                                    codecs: 'hvc1.2.4.L120.B0',
-                                    EssentialProperty: [
-                                        {
-                                            schemeIdUri: 'urn:mpeg:mpegB:cicp:ColourPrimaries',
-                                            value: '1'
-                                        },
-                                        {
-                                            schemeIdUri: 'urn:mpeg:mpegB:cicp:TransferCharacteristics',
-                                            value: '99'
-                                        }]
-                                },
-                                {
-                                    mimeType: 'video/mp4',
-                                    codecs: 'hvc1.2.4.L120.B0',
-                                    EssentialProperty: [
-                                        {
-                                            schemeIdUri: 'urn:mpeg:mpegB:cicp:ColourPrimaries',
-                                            value: '99'
-                                        },
-                                        {
-                                            schemeIdUri: 'urn:mpeg:mpegB:cicp:TransferCharacteristics',
-                                            value: '1'
-                                        }]
-                                }
-                            ]
-                        }]
-                    }]
-                };
+                await capabilitiesFilter.filterUnsupportedFeatures(manifest);
 
-                prepareCapabilitiesMock({
-                    name: 'isCodecSupportedBasedOnTestedConfigurations', definition: function (config) {
-                        return config.isSupported;
-                    }
-                });
+                expect(period(manifest).AdaptationSet).toHaveLength(1);
+                expect(period(manifest).AdaptationSet[0].Representation).toEqual([known, unspecifiedTransfer]);
+            });
 
-                capabilitiesFilter.filterUnsupportedFeatures(manifest)
-                    .then(() => {
-                        expect(manifest.Period[0].AdaptationSet).to.have.lengthOf(1);
-                        expect(manifest.Period[0].AdaptationSet[0].Representation).to.have.lengthOf(2);
-                        done();
-                    })
-                    .catch((e) => {
-                        done(e);
-                    });
-            })
-
-            it('should filter AdaptationSet from ColourPrimaries and HDRMetadataFormat', function (done) {
-                const manifest = {
-                    Period: [{
-                        AdaptationSet: [{
-                            mimeType: 'video/mp4',
-                            Representation: [
-                                {
-                                    mimeType: 'video/mp4',
-                                    codecs: 'hvc1.2.4.L90.B0',
-                                    EssentialProperty: [
-                                        {
-                                            schemeIdUri: 'urn:mpeg:mpegB:cicp:ColourPrimaries',
-                                            value: '1'
-                                        },
-                                        {
-                                            schemeIdUri: 'urn:dvb:dash:hdr-dmi',
-                                            value: 'ST2094-10'
-                                        }]
-                                }]
-                        }, {
-                            mimeType: 'video/mp4',
-                            Representation: [{
-                                mimeType: 'video/mp4',
-                                codecs: 'hvc1.2.4.L90.B0',
-                                EssentialProperty: [
-                                    {
-                                        schemeIdUri: 'urn:mpeg:mpegB:cicp:ColourPrimaries',
-                                        value: '99'
-                                    },
-                                    {
-                                        schemeIdUri: 'urn:dvb:dash:hdr-dmi',
-                                        value: 'ST2094-10'
-                                    }]
-                            }]
-                        }, {
-                            mimeType: 'video/mp4',
-                            Representation: [{
-                                mimeType: 'video/mp4',
-                                codecs: 'hvc1.2.4.L90.B0',
-                                EssentialProperty: [
-                                    {
-                                        schemeIdUri: 'urn:mpeg:mpegB:cicp:ColourPrimaries',
-                                        value: '18'
-                                    },
-                                    {
-                                        schemeIdUri: 'urn:dvb:dash:hdr-dmi',
-                                        value: 'ST2094-40'
-                                    }]
-                            }]
-                        }, {
-                            mimeType: 'video/mp4',
-                            Representation: [{
-                                mimeType: 'video/mp4',
-                                codecs: 'hvc1.2.4.L90.B0',
-                                EssentialProperty: [
-                                    {
-                                        schemeIdUri: 'urn:mpeg:mpegB:cicp:ColourPrimaries',
-                                        value: '1'
-                                    },
-                                    {
-                                        schemeIdUri: 'urn:dvb:dash:hdr-dmi',
-                                        value: 'ST2094-40'
-                                    }]
-                            }]
-                        }]
-                    }]
-                };
-
+            it('removes the AdaptationSets whose ColourPrimaries or HDR metadata format is not supported', async () => {
+                const supported = adaptationSet([videoRepresentation({
+                    EssentialProperty: [property(COLOUR_PRIMARIES, '1'), property(HDR_METADATA_FORMAT, 'ST2094-10')]
+                })]);
+                const manifest = manifestOf([
+                    supported,
+                    adaptationSet([videoRepresentation({
+                        EssentialProperty: [property(COLOUR_PRIMARIES, '99'), property(HDR_METADATA_FORMAT, 'ST2094-10')]
+                    })]),
+                    adaptationSet([videoRepresentation({
+                        EssentialProperty: [property(COLOUR_PRIMARIES, '18'), property(HDR_METADATA_FORMAT, 'ST2094-40')]
+                    })]),
+                    adaptationSet([videoRepresentation({
+                        EssentialProperty: [property(COLOUR_PRIMARIES, '1'), property(HDR_METADATA_FORMAT, 'ST2094-40')]
+                    })])
+                ]);
                 settings.update({ streaming: { capabilities: { filterHDRMetadataFormatEssentialProperties: true } } });
+                supportCodecs((config) => config.colorGamut === 'srgb' && config.hdrMetadataType === 'smpteSt2094-10');
 
-                prepareCapabilitiesMock({
-                    name: 'isCodecSupportedBasedOnTestedConfigurations', definition: function (config) {
-                        return config.colorGamut === 'srgb' && config.hdrMetadataType === 'smpteSt2094-10';
-                    }
-                });
+                await capabilitiesFilter.filterUnsupportedFeatures(manifest);
 
-                capabilitiesFilter.filterUnsupportedFeatures(manifest)
-                    .then(() => {
-                        expect(manifest.Period[0].AdaptationSet).to.have.lengthOf(1);
-                        expect(manifest.Period[0].AdaptationSet[0].Representation).to.have.lengthOf(1);
-                        done();
-                    })
-                    .catch((e) => {
-                        done(e);
-                    });
-            })
+                expect(period(manifest).AdaptationSet).toEqual([supported]);
+            });
         });
 
-        describe('filter EssentialProperty values', function () {
+        describe('EssentialProperty values', () => {
+            function thumbnailTile() {
+                return [property(THUMBNAIL_TILE, 'somevalue')];
+            }
 
-            beforeEach(function () {
+            beforeEach(() => {
                 settings.update({ streaming: { capabilities: { filterUnsupportedEssentialProperties: true } } });
             });
 
-            it('should not filter AdaptationSets and Representations if filterUnsupportedEssentialProperties is disabled', function (done) {
+            it('does not check EssentialProperties when filterUnsupportedEssentialProperties is disabled', async () => {
                 settings.update({ streaming: { capabilities: { filterUnsupportedEssentialProperties: false } } });
-                const manifest = {
-                    Period: [{
-                        AdaptationSet: [{
-                            mimeType: 'audio/mp4',
-                            Representation: [
-                                {
-                                    mimeType: 'audio/mp4',
-                                    codecs: 'mp4a.40.2',
-                                    audioSamplingRate: '48000',
-                                    EssentialProperty: [{
-                                        schemeIdUri: 'http://dashif.org/thumbnail_tile',
-                                        value: 'somevalue'
-                                    }]
-                                },
-                                {
-                                    mimeType: 'audio/mp4',
-                                    codecs: 'mp4a.40.2',
-                                    audioSamplingRate: '48000',
-                                    EssentialProperty: [{
-                                        schemeIdUri: 'http://dashif.org/thumbnail_tile',
-                                        value: 'somevalue'
-                                    }]
-                                }
-                            ]
-                        }]
-                    }]
-                };
+                const manifest = manifestOf([adaptationSet([
+                    audioRepresentation({ EssentialProperty: thumbnailTile() }),
+                    audioRepresentation({ EssentialProperty: thumbnailTile() })
+                ])]);
+                const check = supportEssentialProperties(false);
 
-                prepareCapabilitiesMock({
-                    name: 'supportsEssentialProperty', definition: function () {
-                        return true;
-                    }
-                });
+                await capabilitiesFilter.filterUnsupportedFeatures(manifest);
 
-                capabilitiesFilter.filterUnsupportedFeatures(manifest)
-                    .then(() => {
-                        expect(manifest.Period[0].AdaptationSet).to.have.lengthOf(1);
-                        expect(manifest.Period[0].AdaptationSet[0].Representation).to.have.lengthOf(2);
-                        done();
-                    })
-                    .catch((e) => {
-                        done(e);
-                    });
-
+                expect(check).not.toHaveBeenCalled();
+                expect(period(manifest).AdaptationSet).toHaveLength(1);
+                expect(period(manifest).AdaptationSet[0].Representation).toHaveLength(2);
             });
 
-            it('should not filter AdaptationSets and Representations if EssentialProperties value is supported', function (done) {
-                const manifest = {
-                    Period: [{
-                        AdaptationSet: [
-                            {
-                                mimeType: 'audio/mp4',
-                                Representation: [
-                                    {
-                                        mimeType: 'audio/mp4',
-                                        codecs: 'mp4a.40.2',
-                                        audioSamplingRate: '48000',
-                                        EssentialProperty: [
-                                            {
-                                                schemeIdUri: 'http://dashif.org/thumbnail_tile',
-                                                value: 'somevalue'
-                                            }]
-                                    },
-                                    {
-                                        mimeType: 'audio/mp4',
-                                        codecs: 'mp4a.40.2',
-                                        audioSamplingRate: '48000',
-                                        EssentialProperty: [{
-                                            schemeIdUri: 'http://dashif.org/thumbnail_tile',
-                                            value: 'somevalue'
-                                        }]
-                                    }
-                                ]
-                            },
-                            {
-                                mimeType: 'application/mp4',
-                                Representation_asArray: [
-                                    {
-                                        mimeType: 'application/mp4',
-                                        codecs: 'stpp.ttml.etd1|im1t',
-                                        EssentialProperty_asArray: [{
-                                            schemeIdUri: 'urn:dvb:dash:fontdownload:2014',
-                                            value: '1',
-                                            // dvb extension properties...
-                                        }]
-                                    }
-                                ]
-                            }]
-                    }]
-                };
-                prepareCapabilitiesMock({
-                    name: 'supportsEssentialProperty', definition: function () {
-                        return true;
-                    }
-                });
+            it('keeps AdaptationSets and Representations whose EssentialProperties are supported', async () => {
+                const fontDownload = property('urn:dvb:dash:fontdownload:2014', '1');
+                const manifest = manifestOf([
+                    adaptationSet([
+                        audioRepresentation({ EssentialProperty: thumbnailTile() }),
+                        audioRepresentation({ EssentialProperty: thumbnailTile() })
+                    ]),
+                    adaptationSet([{ mimeType: 'application/mp4', codecs: 'stpp.ttml.etd1|im1t', EssentialProperty: [fontDownload] }])
+                ]);
+                const check = supportEssentialProperties(true);
 
-                capabilitiesFilter.filterUnsupportedFeatures(manifest)
-                    .then(() => {
-                        expect(manifest.Period[0].AdaptationSet).to.have.lengthOf(1);
-                        expect(manifest.Period[0].AdaptationSet[0].Representation).to.have.lengthOf(2);
-                        done();
-                    })
-                    .catch((e) => {
-                        done(e);
-                    });
+                await capabilitiesFilter.filterUnsupportedFeatures(manifest);
 
+                expect(check).toHaveBeenCalledWith(fontDownload);
+                expect(period(manifest).AdaptationSet).toHaveLength(2);
+                expect(period(manifest).AdaptationSet[0].Representation).toHaveLength(2);
+                expect(period(manifest).AdaptationSet[1].Representation).toHaveLength(1);
             });
 
-            it('should filter AdaptationSets if EssentialProperty value in Representation is not supported', function (done) {
-                const manifest = {
-                    Period: [{
-                        AdaptationSet: [{
-                            mimeType: 'audio/mp4',
-                            Representation: [
-                                {
-                                    mimeType: 'audio/mp4',
-                                    codecs: 'mp4a.40.2',
-                                    audioSamplingRate: '48000',
-                                    EssentialProperty: [{
-                                        schemeIdUri: 'http://dashif.org/thumbnail_tile',
-                                        value: 'somevalue'
-                                    }]
-                                },
-                                {
-                                    mimeType: 'audio/mp4',
-                                    codecs: 'mp4a.40.2',
-                                    audioSamplingRate: '48000',
-                                    EssentialProperty: [{
-                                        schemeIdUri: 'http://dashif.org/thumbnail_tile',
-                                        value: 'somevalue'
-                                    }]
-                                }
-                            ]
-                        }]
-                    }]
-                };
+            it('removes an AdaptationSet when the EssentialProperty of all its Representations is not supported', async () => {
+                const manifest = manifestOf([adaptationSet([
+                    audioRepresentation({ EssentialProperty: thumbnailTile() }),
+                    audioRepresentation({ EssentialProperty: thumbnailTile() })
+                ])]);
+                supportEssentialProperties(false);
 
-                prepareCapabilitiesMock({
-                    name: 'supportsEssentialProperty', definition: function () {
-                        return false;
-                    }
-                });
-                capabilitiesFilter.filterUnsupportedFeatures(manifest)
-                    .then(() => {
-                        expect(manifest.Period[0].AdaptationSet).to.have.lengthOf(0);
-                        done();
-                    })
-                    .catch((e) => {
-                        done(e);
-                    });
+                await capabilitiesFilter.filterUnsupportedFeatures(manifest);
 
-
+                expect(period(manifest).AdaptationSet).toHaveLength(0);
             });
 
-            it('should filter AdaptationSets if EssentialProperty value in AdaptationSet is not supported', function (done) {
-                const manifest = {
-                    Period: [{
-                        AdaptationSet: [{
-                            mimeType: 'audio/mp4',
-                            EssentialProperty: [{
-                                schemeIdUri: 'http://dashif.org/thumbnail_tile',
-                                value: 'somevalue'
-                            }],
-                            Representation: [
-                                {
-                                    mimeType: 'audio/mp4',
-                                    codecs: 'mp4a.40.2',
-                                    audioSamplingRate: '48000'
-                                },
-                                {
-                                    mimeType: 'audio/mp4',
-                                    codecs: 'mp4a.40.2',
-                                    audioSamplingRate: '48000'
-                                }
-                            ]
-                        }]
-                    }]
-                };
+            it('removes an AdaptationSet whose own EssentialProperty is not supported', async () => {
+                const manifest = manifestOf([adaptationSet(
+                    [audioRepresentation(), audioRepresentation()],
+                    { EssentialProperty: thumbnailTile() }
+                )]);
+                supportEssentialProperties(false);
 
-                prepareCapabilitiesMock({
-                    name: 'supportsEssentialProperty', definition: function () {
-                        return false;
-                    }
-                });
-                capabilitiesFilter.filterUnsupportedFeatures(manifest)
-                    .then(() => {
-                        expect(manifest.Period[0].AdaptationSet).to.have.lengthOf(0);
-                        done();
-                    })
-                    .catch((e) => {
-                        done(e);
-                    });
+                await capabilitiesFilter.filterUnsupportedFeatures(manifest);
 
-
+                expect(period(manifest).AdaptationSet).toHaveLength(0);
             });
 
-            it('should filter a single Representation if EssentialProperty value is not supported', function (done) {
-                const manifest = {
-                    Period: [{
-                        AdaptationSet: [{
-                            mimeType: 'audio/mp4',
-                            Representation: [
-                                {
-                                    mimeType: 'audio/mp4',
-                                    codecs: 'mp4a.40.2',
-                                    audioSamplingRate: '48000',
-                                    EssentialProperty: [{
-                                        schemeIdUri: 'http://dashif.org/thumbnail_tile',
-                                        value: 'somevalue'
-                                    }]
-                                },
-                                {
-                                    mimeType: 'audio/mp4',
-                                    codecs: 'mp4a.40.2',
-                                    audioSamplingRate: '48000'
-                                }
-                            ]
-                        }]
-                    }]
-                };
+            it('removes only the Representation whose EssentialProperty is not supported', async () => {
+                const withoutProperty = audioRepresentation();
+                const manifest = manifestOf([adaptationSet([
+                    audioRepresentation({ EssentialProperty: thumbnailTile() }),
+                    withoutProperty
+                ])]);
+                supportEssentialProperties(false);
 
-                prepareCapabilitiesMock({
-                    name: 'supportsEssentialProperty', definition: function () {
-                        return false;
-                    }
-                });
-                capabilitiesFilter.filterUnsupportedFeatures(manifest)
-                    .then(() => {
-                        expect(manifest.Period[0].AdaptationSet).to.have.lengthOf(1);
-                        expect(manifest.Period[0].AdaptationSet[0].Representation).to.have.lengthOf(1);
-                        done();
-                    })
-                    .catch((e) => {
-                        done(e);
-                    });
+                await capabilitiesFilter.filterUnsupportedFeatures(manifest);
+
+                expect(period(manifest).AdaptationSet).toHaveLength(1);
+                expect(period(manifest).AdaptationSet[0].Representation).toEqual([withoutProperty]);
             });
         });
 
-        describe('custom filters', function () {
-            let manifest = {};
+        describe('custom filters', () => {
+            let manifest;
 
-            const repHeightFilterFn = function (representation) {
-                return representation.height >= 720;
-            };
-            const repHeightFilterAsync = function (representation) {
-                return new Promise(resolve => {
-                    resolve(representation.height <= 720)
-                });
-            };
-            const customFilterRejects = function () {
-                return Promise.reject('always rejected');
+            const atLeast720p = (representation) => representation.height >= 720;
+            const atMost720pAsync = (representation) => Promise.resolve(representation.height <= 720);
+            const alwaysRejects = () => Promise.reject('always rejected');
+
+            function remainingHeights() {
+                return period(manifest).AdaptationSet[0].Representation.map(({ height }) => height);
             }
 
-            beforeEach(function () {
-                manifest = {
-                    Period: [{
-                        AdaptationSet: [{
-                            mimeType: 'video/mp4',
-                            Representation: [
-                                {
-                                    mimeType: 'video/mp4',
-                                    height: 1080
-                                },
-                                {
-                                    mimeType: 'video/mp4',
-                                    height: 720
-                                },
-                                {
-                                    mimeType: 'video/mp4',
-                                    height: 480
-                                }
-                            ]
-                        }]
-                    }]
-                };
+            beforeEach(() => {
+                manifest = manifestOf([adaptationSet([
+                    { mimeType: 'video/mp4', height: 1080 },
+                    { mimeType: 'video/mp4', height: 720 },
+                    { mimeType: 'video/mp4', height: 480 }
+                ])]);
             });
 
-            it('should keep manifest unchanged when no custom filter is provided', function (done) {
+            it('keeps all Representations when no custom filter is registered', async () => {
+                await capabilitiesFilter.filterUnsupportedFeatures(manifest);
 
-                capabilitiesFilter.filterUnsupportedFeatures(manifest)
-                    .then(() => {
-                        expect(manifest.Period[0].AdaptationSet).to.have.lengthOf(1);
-                        expect(manifest.Period[0].AdaptationSet[0].Representation).to.have.lengthOf(3);
-                        done();
-                    })
-                    .catch((e) => {
-                        done(e);
-                    });
+                expect(period(manifest).AdaptationSet).toHaveLength(1);
+                expect(remainingHeights()).toEqual([1080, 720, 480]);
             });
 
-            it('should use provided custom boolean filter', function (done) {
+            it('removes the Representations a custom filter returns false for', async () => {
+                customParametersModel.registerCustomCapabilitiesFilter(atLeast720p);
 
-                customParametersModel.registerCustomCapabilitiesFilter(repHeightFilterFn);
+                await capabilitiesFilter.filterUnsupportedFeatures(manifest);
 
-                capabilitiesFilter.filterUnsupportedFeatures(manifest)
-                    .then(() => {
-                        expect(manifest.Period[0].AdaptationSet).to.have.lengthOf(1);
-                        expect(manifest.Period[0].AdaptationSet[0].Representation).to.have.lengthOf(2);
-                        done();
-                    })
-                    .catch((e) => {
-                        done(e);
-                    });
+                expect(period(manifest).AdaptationSet).toHaveLength(1);
+                expect(remainingHeights()).toEqual([1080, 720]);
             });
 
-            it('should use provided custom promise filter', function (done) {
+            it('removes the Representations a custom filter resolves false for', async () => {
+                customParametersModel.registerCustomCapabilitiesFilter(atMost720pAsync);
 
-                customParametersModel.registerCustomCapabilitiesFilter(repHeightFilterAsync);
+                await capabilitiesFilter.filterUnsupportedFeatures(manifest);
 
-                capabilitiesFilter.filterUnsupportedFeatures(manifest)
-                    .then(() => {
-                        expect(manifest.Period[0].AdaptationSet).to.have.lengthOf(1);
-                        expect(manifest.Period[0].AdaptationSet[0].Representation).to.have.lengthOf(2);
-                        done();
-                    })
-                    .catch((e) => {
-                        done(e);
-                    });
+                expect(period(manifest).AdaptationSet).toHaveLength(1);
+                expect(remainingHeights()).toEqual([720, 480]);
             });
 
-            it('should use provided custom filters - boolean + promise', function (done) {
+            it('keeps only the Representations that all custom filters accept', async () => {
+                customParametersModel.registerCustomCapabilitiesFilter(atMost720pAsync);
+                customParametersModel.registerCustomCapabilitiesFilter(atLeast720p);
 
-                customParametersModel.registerCustomCapabilitiesFilter(repHeightFilterAsync);
-                customParametersModel.registerCustomCapabilitiesFilter(repHeightFilterFn);
+                await capabilitiesFilter.filterUnsupportedFeatures(manifest);
 
-                capabilitiesFilter.filterUnsupportedFeatures(manifest)
-                    .then(() => {
-                        expect(manifest.Period[0].AdaptationSet).to.have.lengthOf(1);
-                        expect(manifest.Period[0].AdaptationSet[0].Representation).to.have.lengthOf(1);
-                        done();
-                    })
-                    .catch((e) => {
-                        done(e);
-                    });
+                expect(period(manifest).AdaptationSet).toHaveLength(1);
+                expect(remainingHeights()).toEqual([720]);
             });
 
-            it('should handle rejected promises', function (done) {
+            it('applies no custom filter when one of them rejects', async () => {
+                customParametersModel.registerCustomCapabilitiesFilter(atLeast720p);
+                customParametersModel.registerCustomCapabilitiesFilter(alwaysRejects);
 
-                customParametersModel.registerCustomCapabilitiesFilter(repHeightFilterFn); // this function resolves
-                customParametersModel.registerCustomCapabilitiesFilter(customFilterRejects); // this function rejects
+                await capabilitiesFilter.filterUnsupportedFeatures(manifest);
 
-                capabilitiesFilter.filterUnsupportedFeatures(manifest)
-                    .then(() => {
-                        expect(manifest.Period[0].AdaptationSet).to.have.lengthOf(1);
-                        // when one promise is rejected, all filters are not applied
-                        expect(manifest.Period[0].AdaptationSet[0].Representation).to.have.lengthOf(3);
-
-                        done();
-                    })
-                    .catch((e) => {
-                        done(e);
-                    });
+                expect(period(manifest).AdaptationSet).toHaveLength(1);
+                expect(remainingHeights()).toEqual([1080, 720, 480]);
             });
         });
-
     });
 });
-
-function prepareCapabilitiesMock(data) {
-    capabilitiesMock[data.name] = data.definition;
-}

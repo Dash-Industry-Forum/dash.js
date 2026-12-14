@@ -449,6 +449,33 @@ describe('HTTPLoader', function () {
         expect(callbacks.error.calledBefore(callbacks.complete)).to.be.true; // jshint ignore:line
     });
 
+    it('should send the byte range of the request as Range header', async () => {
+        httpLoader = _createHttpLoader();
+
+        await httpLoader.load({
+            request: {
+                url: 'https://example.com/video.webm',
+                range: '0-8192',
+                type: HTTPRequest.INDEX_SEGMENT_TYPE,
+                responseType: 'arraybuffer'
+            }
+        });
+
+        expect(requests.length).to.equal(1);
+        expect(requests[0].requestHeaders.Range).to.equal('bytes=0-8192');
+    });
+
+    it('should call the error callback without a request when the config has no request', async () => {
+        const callbacks = _createCallbacks();
+
+        httpLoader = _createHttpLoader();
+
+        await httpLoader.load({ error: callbacks.error });
+
+        expect(requests.length).to.equal(0);
+        sinon.assert.calledOnceWithExactly(callbacks.error, undefined, 'error');
+    });
+
     it('should use XHRLoader if it is not a MEDIA_SEGMENT_TYPE request even if availabilityTimeComplete is set to false and it is an arraybuffer request', async () => {
         const callbacks = _createCallbacks();
 

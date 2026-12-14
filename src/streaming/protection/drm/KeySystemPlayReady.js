@@ -38,6 +38,7 @@
 import CommonEncryption from '../CommonEncryption.js';
 import ProtectionConstants from '../../constants/ProtectionConstants.js';
 import FactoryMaker from '../../../core/FactoryMaker.js';
+import Utils from '../../../core/Utils.js';
 
 const uuid = ProtectionConstants.PLAYREADY_UUID;
 const systemString = ProtectionConstants.PLAYREADY_KEYSTEM_STRING;
@@ -53,7 +54,7 @@ function KeySystemPlayReady(config) {
     const settings = config.settings;
 
     function checkConfig() {
-        if (!BASE64 || !BASE64.hasOwnProperty('decodeArray') || !BASE64.hasOwnProperty('decodeArray')) {
+        if (!BASE64 || !['decode', 'decodeArray', 'encode'].every((name) => typeof BASE64[name] === 'function')) {
             throw new Error('Missing config parameter(s)');
         }
     }
@@ -132,42 +133,46 @@ function KeySystemPlayReady(config) {
     }
 
     function getLicenseServerURLFromInitData(initData) {
-        if (initData) {
-            const data = new DataView(initData);
-            const numRecords = data.getUint16(4, true);
-            let offset = 6;
-            const parser = new DOMParser();
+        // PlayReady Object: length (4), record count (2), then records of type (2), length (2) and value,
+        // all little endian. A record that does not fit in the data is not read
+        if (!Utils.isArrayBuffer(initData) || initData.byteLength < 6) {
+            return null;
+        }
+        const data = new DataView(initData);
+        const numRecords = data.getUint16(4, true);
+        let offset = 6;
+        const parser = new DOMParser();
 
-            for (let i = 0; i < numRecords; i++) {
-                // Parse the PlayReady Record header
-                const recordType = data.getUint16(offset, true);
-                offset += 2;
-                const recordLength = data.getUint16(offset, true);
-                offset += 2;
-                if (recordType !== 0x0001) {
-                    offset += recordLength;
-                    continue;
-                }
+        for (let i = 0; i < numRecords && offset + 4 <= initData.byteLength; i++) {
+            // Parse the PlayReady Record header
+            const recordType = data.getUint16(offset, true);
+            offset += 2;
+            const recordLength = data.getUint16(offset, true);
+            offset += 2;
+            if (offset + recordLength > initData.byteLength) {
+                break;
+            }
+            // A PlayReady Header record holds UTF-16 text, so its length is even
+            if (recordType !== 0x0001 || recordLength % 2 !== 0) {
+                offset += recordLength;
+                continue;
+            }
 
-                const recordData = initData.slice(offset, offset + recordLength);
-                const record = String.fromCharCode.apply(null, new Uint16Array(recordData));
-                const xmlDoc = parser.parseFromString(record, 'application/xml');
+            const recordData = initData.slice(offset, offset + recordLength);
+            offset += recordLength;
+            const record = String.fromCharCode.apply(null, new Uint16Array(recordData));
+            const xmlDoc = parser.parseFromString(record, 'application/xml');
 
-                // First try <LA_URL>
-                if (xmlDoc.getElementsByTagName('LA_URL')[0]) {
-                    const laurl = xmlDoc.getElementsByTagName('LA_URL')[0].childNodes[0].nodeValue;
-                    if (laurl) {
-                        return laurl;
-                    }
-                }
+            // First try <LA_URL>
+            const laurl = xmlDoc.getElementsByTagName('LA_URL')[0]?.childNodes[0]?.nodeValue;
+            if (laurl) {
+                return laurl;
+            }
 
-                // Optionally, try <LUI_URL>
-                if (xmlDoc.getElementsByTagName('LUI_URL')[0]) {
-                    const luiurl = xmlDoc.getElementsByTagName('LUI_URL')[0].childNodes[0].nodeValue;
-                    if (luiurl) {
-                        return luiurl;
-                    }
-                }
+            // Optionally, try <LUI_URL>
+            const luiurl = xmlDoc.getElementsByTagName('LUI_URL')[0]?.childNodes[0]?.nodeValue;
+            if (luiurl) {
+                return luiurl;
             }
         }
 

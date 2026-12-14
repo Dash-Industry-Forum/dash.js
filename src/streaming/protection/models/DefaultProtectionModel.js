@@ -46,6 +46,7 @@ import KeySystemAccess from '../vo/KeySystemAccess.js';
 import KeySystemMetadata from '../vo/KeySystemMetadata.js';
 import ProtectionConstants from '../../constants/ProtectionConstants.js';
 import FactoryMaker from '../../../core/FactoryMaker.js';
+import Utils from '../../../core/Utils.js';
 
 function DefaultProtectionModel(config) {
 
@@ -440,7 +441,7 @@ function DefaultProtectionModel(config) {
                 switch (event.type) {
                     case 'encrypted':
                         if (event.initData) {
-                            let initData = ArrayBuffer.isView(event.initData) ? event.initData.buffer : event.initData;
+                            const initData = Utils.bufferSourceToArrayBuffer(event.initData);
                             eventBus.trigger(events.NEED_KEY, { key: new NeedKey(initData, event.initDataType) });
                         }
                         break;
@@ -500,7 +501,7 @@ function DefaultProtectionModel(config) {
             },
 
             _onKeyMessage: function (event) {
-                let message = ArrayBuffer.isView(event.message) ? event.message.buffer : event.message;
+                const message = Utils.bufferSourceToArrayBuffer(event.message);
                 eventBus.trigger(events.INTERNAL_KEY_MESSAGE, {
                     data: new KeyMessage(this, message, undefined, event.messageType)
                 });

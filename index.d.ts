@@ -1663,8 +1663,7 @@ export type ThroughputCalculationModes =
     ;
 export type LowLatencyDownloadTimeCalculationModes =
     'lowLatencyDownloadTimeCalculationModeMoofParsing'
-    | 'lowLatencyDownloadTimeCalculationModeDownloadedData'
-    | 'lowLatencyDownloadTimeCalculationModeAast';
+    | 'lowLatencyDownloadTimeCalculationModeDownloadedData';
 
 export class ProtectionMediaInfo {
     codec: string | null;
@@ -3058,7 +3057,6 @@ export interface Constants {
     LOW_LATENCY_DOWNLOAD_TIME_CALCULATION_MODE: {
         MOOF_PARSING: 'lowLatencyDownloadTimeCalculationModeMoofParsing',
         DOWNLOADED_DATA: 'lowLatencyDownloadTimeCalculationModeDownloadedData',
-        AAST: 'lowLatencyDownloadTimeCalculationModeAast',
     },
     RULES_TYPES: {
         QUALITY_SWITCH_RULES: 'qualitySwitchRules',
@@ -3816,16 +3814,6 @@ export class MetricsReportingEvents extends EventsBase {
 /**
  * Streaming - Models
  **/
-
-export interface AastLowLatencyThroughputModel {
-    addMeasurement(request: HTTPRequest, chunkMeasurements: any[], requestTimeMs: number, throughputCapacityDelayMS: number): void;
-
-    getEstimatedDownloadDurationMS(request: HTTPRequest): number;
-
-    getThroughputCapacityDelayMS(request: HTTPRequest, currentBufferLevelMS: number): number;
-
-    setup(): void;
-}
 
 export interface BaseURLTreeModel {
     getBaseUrls(root: any): BaseURL[];
@@ -5692,15 +5680,6 @@ export interface TCPConnection {
  * Streaming - Vo
  */
 
-export class BitrateInfo {
-    bitrate: number;
-    height: number;
-    mediaType: MediaType;
-    qualityIndex: number;
-    scanType: string;
-    width: number;
-}
-
 export class ExternalSubtitle {
     constructor(externalSubtitleObject: object);
 
@@ -5766,23 +5745,6 @@ export class HeadRequest extends FragmentRequest {
     constructor(url: string);
 
     checkforExistenceOnly: boolean;
-}
-
-export class HttpLoaderRequest {
-    headers: object;
-    loader: object;
-    method: string;
-    onerror: Function;
-    onload: Function;
-    onloadend: Function;
-    ontimeout: Function;
-    progress: Function;
-    reader: object;
-    request: FragmentRequest;
-    response: object;
-    timeout: number;
-    url: string;
-    withCredentials: boolean;
 }
 
 export class IsoBox {

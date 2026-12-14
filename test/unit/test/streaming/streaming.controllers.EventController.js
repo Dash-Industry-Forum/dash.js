@@ -1,615 +1,286 @@
+import { describe, it, beforeEach, afterEach, expect, vi } from 'vite-plus/test';
 import EventController from '../../../../src/streaming/controllers/EventController.js';
 import EventBus from '../../../../src/core/EventBus.js';
 import MediaPlayerEvents from '../../../../src/streaming/MediaPlayerEvents.js';
+import Settings from '../../../../src/core/Settings.js';
 import PlaybackControllerMock from '../../mocks/PlaybackControllerMock.js';
 import ManifestUpdaterMock from '../../mocks/ManifestUpdaterMock.js';
-import Settings from '../../../../src/core/Settings.js';
+import { uint8ArrayFromOtherWindow } from '../../helpers/OtherWindow.js';
 
-import {expect} from 'chai';
-const context = {};
-const eventBus = EventBus(context).getInstance();
-
-describe('EventController', function () {
-    let eventController;
-
-    let manifestUpdaterMock = new ManifestUpdaterMock();
-    let playbackControllerMock = new PlaybackControllerMock();
-    const settings = Settings(context).getInstance();
-
-    const manifestExpiredEventStub = {
-        'duration': 0,
-        'calculatedPresentationTime': 30,
-        'id': 1819112295,
-        'messageData': {},
-        'eventStream': {
-            'adaptionSet': null,
-            'representation': null,
-            'period': null,
-            'timescale': 48000,
-            'value': '1',
-            'schemeIdUri': 'urn:mpeg:dash:event:2012'
+describe('EventController', () => {
+    const SCHEME_ID_URI = 'schemeIdUri';
+    const PERIOD_ID = 'periodId';
+    const MANIFEST_EXPIRED_EVENT = {
+        duration: 0,
+        calculatedPresentationTime: 30,
+        id: 1819112295,
+        messageData: {},
+        eventStream: {
+            adaptionSet: null,
+            representation: null,
+            period: null,
+            timescale: 48000,
+            value: '1',
+            schemeIdUri: 'urn:mpeg:dash:event:2012'
         },
-        'presentationTimeDelta': 0
+        presentationTimeDelta: 0
     };
 
-    beforeEach(function () {
+    let context;
+    let eventBus;
+    let settings;
+    let playbackControllerMock;
+    let eventController;
+
+    function createEvent({ schemeIdUri = SCHEME_ID_URI, value, ...fields } = {}) {
+        return {
+            eventStream: { timescale: 1, schemeIdUri, value, period: { id: PERIOD_ID } },
+            id: 'event0',
+            calculatedPresentationTime: 0,
+            ...fields
+        };
+    }
+
+    function listenTo(schemeIdUri, mode) {
+        const listener = vi.fn();
+        eventBus.on(schemeIdUri, listener, null, mode ? { mode } : undefined);
+        return listener;
+    }
+
+    function triggeredEvents(listener) {
+        return listener.mock.calls.map(([e]) => e.event);
+    }
+
+    // Literal expectations: the triggered events are the objects passed in, so comparing with those would hide a
+    // change made to them in place
+    function idsAndValues(events) {
+        return events.map(({ id, eventStream }) => [id, eventStream.value]);
+    }
+
+    function advanceOneRefresh() {
+        vi.advanceTimersByTime(settings.get().streaming.events.eventControllerRefreshDelay);
+    }
+
+    beforeEach(() => {
+        vi.useFakeTimers();
+        context = {};
+        eventBus = EventBus(context).getInstance();
+        settings = Settings(context).getInstance();
+        playbackControllerMock = new PlaybackControllerMock();
         eventController = EventController(context).getInstance();
     });
 
-    afterEach(function () {
+    afterEach(() => {
         eventController.reset();
-        eventController = null;
+        vi.useRealTimers();
     });
 
-    describe('if not configured', function () {
-        it('should throw an exception when calling start', function () {
-            expect(eventController.start).to.throw('setConfig function has to be called previously');
-        });
-
-        it('should throw an exception when calling addInbandEvents', function () {
-            expect(eventController.addInbandEvents).to.throw('setConfig function has to be called previously');
-        });
-
-        it('should throw an exception when calling addInlineEvents', function () {
-            expect(eventController.addInlineEvents).to.throw('setConfig function has to be called previously');
+    describe('if not configured', () => {
+        it.each(['start', 'addInbandEvents', 'addInlineEvents'])('throws when calling %s', (method) => {
+            expect(eventController[method]).toThrow('setConfig function has to be called previously');
         });
     });
 
-    describe('if configured', function () {
-        beforeEach(function () {
-            eventController.reset();
+    describe('if configured', () => {
+        beforeEach(() => {
             eventController.setConfig({
-                manifestUpdater: manifestUpdaterMock,
+                manifestUpdater: new ManifestUpdaterMock(),
                 playbackController: playbackControllerMock,
                 settings
             });
         });
 
-        it('should add a single inband event with a value and trigger it', function (done) {
-            const schemeIdUri = 'schemeIdUri';
-            const value = 'value';
-            const periodId = 'periodId';
-            let events = [{
-                eventStream: {
-                    timescale: 1,
-                    schemeIdUri: schemeIdUri,
-                    period: {
-                        id: periodId
-                    }
-                },
-                id: 'event0',
-                value,
-                calculatedPresentationTime: 0
-            }];
+        describe('addInbandEvents', () => {
+            it.each([
+                ['with', { value: 'value' }],
+                ['without', {}]
+            ])('triggers a single inband event %s a value', (_, fields) => {
+                const onEvent = listenTo(SCHEME_ID_URI);
 
-            let onInbandEvent = function (e) {
-                try {
-                    expect(e.event.id).to.equal('event0');
-                    eventBus.off(schemeIdUri, onInbandEvent);
-                    done();
-                } catch (error) {
-                    done(error);
-                }
-            };
+                eventController.addInbandEvents([createEvent(fields)], PERIOD_ID);
 
-            eventBus.on(schemeIdUri, onInbandEvent, this);
+                expect(triggeredEvents(onEvent).map(({ id }) => id)).toEqual(['event0']);
+            });
 
-            eventController.addInbandEvents(events, periodId);
-            eventController.start();
-        });
+            it('triggers two inband events with the same id and different values', () => {
+                const onEvent = listenTo(SCHEME_ID_URI);
+                const events = [createEvent({ value: 'value1' }), createEvent({ value: 'value2' })];
 
-        it('should add a single inband event without a value and trigger it', function (done) {
-            const schemeIdUri = 'schemeIdUri';
-            const periodId = 'periodId';
-            let events = [{
-                eventStream: {
-                    timescale: 1,
-                    schemeIdUri: schemeIdUri,
-                    period: {
-                        id: periodId
-                    }
-                },
-                id: 'event0',
-                calculatedPresentationTime: 0
-            }];
+                eventController.addInbandEvents(events, PERIOD_ID);
 
-            let onInbandEvent = function (e) {
-                try {
-                    expect(e.event.id).to.equal('event0');
-                    eventBus.off(schemeIdUri, onInbandEvent);
-                    done();
-                } catch (error) {
-                    done(error);
-                }
-            };
+                expect(idsAndValues(triggeredEvents(onEvent))).toEqual([['event0', 'value1'], ['event0', 'value2']]);
+            });
 
-            eventBus.on(schemeIdUri, onInbandEvent, this);
+            it('triggers two inband events with different ids and the same value', () => {
+                const onEvent = listenTo(SCHEME_ID_URI);
+                const events = [createEvent({ value: 'value1' }), createEvent({ value: 'value1', id: 'event1' })];
 
-            eventController.addInbandEvents(events, periodId);
-            eventController.start();
-        });
+                eventController.addInbandEvents(events, PERIOD_ID);
 
-        it('should add a two inband events with different values and same id and trigger them', function (done) {
-            const schemeIdUri = 'schemeIdUri';
-            const periodId = 'periodId';
-            let events = [
+                expect(idsAndValues(triggeredEvents(onEvent))).toEqual([['event0', 'value1'], ['event1', 'value1']]);
+            });
+
+            it('triggers two inband events with different scheme ids and the same id and value', () => {
+                const onFirstEvent = listenTo('inbandEvent1');
+                const onSecondEvent = listenTo('inbandEvent2');
+                const events = [
+                    createEvent({ schemeIdUri: 'inbandEvent1', value: 'value1' }),
+                    createEvent({ schemeIdUri: 'inbandEvent2', value: 'value1' })
+                ];
+
+                eventController.addInbandEvents(events, PERIOD_ID);
+
+                expect(idsAndValues(triggeredEvents(onFirstEvent))).toEqual([['event0', 'value1']]);
+                expect(idsAndValues(triggeredEvents(onSecondEvent))).toEqual([['event0', 'value1']]);
+                expect(triggeredEvents(onFirstEvent)[0].eventStream.schemeIdUri).toBe('inbandEvent1');
+                expect(triggeredEvents(onSecondEvent)[0].eventStream.schemeIdUri).toBe('inbandEvent2');
+            });
+
+            it('triggers only the first of two events with the same scheme id, value and id', () => {
+                const onEvent = listenTo(SCHEME_ID_URI);
+                const events = [
+                    createEvent({ value: 'value1', messageData: '1' }),
+                    createEvent({ value: 'value1', messageData: '2' })
+                ];
+
+                eventController.addInbandEvents(events, PERIOD_ID);
+
+                expect(triggeredEvents(onEvent).map(({ messageData }) => messageData)).toEqual(['1']);
+            });
+
+            it('triggers an inband event in on-receive mode when added and in on-start mode at its presentation time', () => {
+                const onReceive = listenTo(SCHEME_ID_URI, MediaPlayerEvents.EVENT_MODE_ON_RECEIVE);
+                const onStart = listenTo(SCHEME_ID_URI, MediaPlayerEvents.EVENT_MODE_ON_START);
+
+                eventController.addInbandEvents([createEvent({ calculatedPresentationTime: 20 })], PERIOD_ID);
+                eventController.start();
+                advanceOneRefresh();
+
+                expect(triggeredEvents(onReceive).map(({ id }) => id)).toEqual(['event0']);
+                expect(onStart).not.toHaveBeenCalled();
+
+                playbackControllerMock.setTime(20);
+                advanceOneRefresh();
+
+                expect(triggeredEvents(onStart).map(({ id }) => id)).toEqual(['event0']);
+            });
+
+            it('does not trigger an inband event with unknown (NaN) duration whose presentation time has passed', () => {
+                const onStart = listenTo(SCHEME_ID_URI, MediaPlayerEvents.EVENT_MODE_ON_START);
+                playbackControllerMock.setTime(20);
+                const event = createEvent({ calculatedPresentationTime: 10, duration: NaN });
+
+                eventController.addInbandEvents([event], PERIOD_ID);
+                eventController.start();
+                advanceOneRefresh();
+
+                expect(onStart).not.toHaveBeenCalled();
+            });
+
+            it('triggers MANIFEST_VALIDITY_CHANGED immediately for a manifest validity expiration event', () => {
+                const onValidityChanged = listenTo(MediaPlayerEvents.MANIFEST_VALIDITY_CHANGED);
+
+                eventController.addInbandEvents([MANIFEST_EXPIRED_EVENT], PERIOD_ID);
+
+                expect(onValidityChanged).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                    id: MANIFEST_EXPIRED_EVENT.id,
+                    validUntil: MANIFEST_EXPIRED_EVENT.calculatedPresentationTime,
+                    newDuration: MANIFEST_EXPIRED_EVENT.calculatedPresentationTime + MANIFEST_EXPIRED_EVENT.duration
+                }));
+            });
+
+            it('does not trigger MANIFEST_VALIDITY_CHANGED again for an event with an id received before', () => {
+                const onValidityChanged = listenTo(MediaPlayerEvents.MANIFEST_VALIDITY_CHANGED);
+
+                eventController.addInbandEvents([MANIFEST_EXPIRED_EVENT], PERIOD_ID);
+                eventController.addInbandEvents([MANIFEST_EXPIRED_EVENT], PERIOD_ID);
+
+                expect(onValidityChanged).toHaveBeenCalledOnce();
+            });
+
+            [
+                { title: 'a string', toMessageData: (url) => url },
+                { title: 'a Uint8Array', toMessageData: (url) => new TextEncoder().encode(url) },
                 {
-                    eventStream: {
-                        timescale: 1,
-                        schemeIdUri: schemeIdUri,
-                        value: 'value1',
-                        period: {
-                            id: periodId
-                        }
-                    },
-                    id: 'event0',
-                    calculatedPresentationTime: 0
-                },
-                {
-                    eventStream: {
-                        timescale: 1,
-                        schemeIdUri: schemeIdUri,
-                        value: 'value2',
-                        period: {
-                            id: periodId
-                        }
-                    },
-                    id: 'event0',
-                    calculatedPresentationTime: 0
-                }];
-            let eventCounter = 0;
-
-            let onInbandEvent = function (e) {
-                try {
-                    eventCounter += 1;
-                    expect(e.event.id).to.equal('event0');
-                    if (eventCounter === 2) {
-                        eventBus.off(schemeIdUri, onInbandEvent);
-                        done();
-                    }
-                } catch (error) {
-                    done(error);
+                    title: 'a Uint8Array of another window',
+                    toMessageData: (url) => uint8ArrayFromOtherWindow(new TextEncoder().encode(url))
                 }
-            };
+            ].forEach(({ title, toMessageData }) => {
+                it(`sends the callback request to the URL of a callback event whose message data is ${title}`, () => {
+                    const url = 'https://callback.example.com/event';
+                    const open = vi.spyOn(XMLHttpRequest.prototype, 'open');
+                    vi.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(() => {});
+                    const event = createEvent({
+                        schemeIdUri: 'urn:mpeg:dash:event:callback:2015',
+                        value: 1,
+                        messageData: toMessageData(url)
+                    });
 
-            eventBus.on(schemeIdUri, onInbandEvent, this);
+                    eventController.addInbandEvents([event], PERIOD_ID);
+                    eventController.start();
+                    advanceOneRefresh();
 
-            eventController.addInbandEvents(events, periodId);
-            eventController.start();
+                    expect(open.mock.calls.map(([, requestUrl]) => requestUrl)).toEqual([url]);
+                });
+            });
         });
 
-        it('should add a two inband events with different ids and same values and trigger them', function (done) {
-            const schemeIdUri = 'schemeIdUri';
-            const periodId = 'periodId';
-            let events = [
-                {
-                    eventStream: {
-                        timescale: 1,
-                        schemeIdUri: schemeIdUri,
-                        value: 'value1',
-                        period: {
-                            id: periodId
-                        }
-                    },
-                    id: 'event0',
-                    calculatedPresentationTime: 0
-                },
-                {
-                    eventStream: {
-                        timescale: 1,
-                        schemeIdUri: schemeIdUri,
-                        value: 'value1',
-                        period: {
-                            id: periodId
-                        }
-                    },
-                    id: 'event1',
-                    calculatedPresentationTime: 0
-                }];
-            let eventCounter = 0;
+        describe('addInlineEvents', () => {
+            it('triggers an added inline event', () => {
+                const onEvent = listenTo(SCHEME_ID_URI);
 
-            let onInbandEvent = function (e) {
-                try {
-                    eventCounter += 1;
-                    expect(e.event.eventStream.value).to.equal('value1');
-                    if (eventCounter === 2) {
-                        eventBus.off(schemeIdUri, onInbandEvent);
-                        done();
-                    }
-                } catch (error) {
-                    done(error);
-                }
-            };
+                eventController.addInlineEvents([createEvent({ value: 'value' })], PERIOD_ID);
+                eventController.start();
+                advanceOneRefresh();
 
-            eventBus.on(schemeIdUri, onInbandEvent, this);
+                expect(triggeredEvents(onEvent).map(({ id }) => id)).toEqual(['event0']);
+            });
 
-            eventController.addInbandEvents(events, periodId);
-            eventController.start();
-        });
+            it('replaces an inline event added twice and triggers the update once', () => {
+                const onEvent = listenTo(SCHEME_ID_URI);
+                const events = [createEvent({ messageData: '1' }), createEvent({ messageData: '2' })];
 
-        it('should add a two inband events with different scheme ids and same id and value fields and trigger them', function (done) {
-            const periodId = 'periodId';
-            let events = [
-                {
-                    eventStream: {
-                        timescale: 1,
-                        schemeIdUri: 'inbandEvent1',
-                        value: 'value1',
-                        period: {
-                            id: periodId
-                        }
-                    },
-                    id: 'event0',
-                    calculatedPresentationTime: 0
-                },
-                {
-                    eventStream: {
-                        timescale: 1,
-                        schemeIdUri: 'inbandEvent2',
-                        value: 'value1',
-                        period: {
-                            id: periodId
-                        }
-                    },
-                    id: 'event0',
-                    calculatedPresentationTime: 0
-                }];
-            let eventCounter = 0;
+                eventController.addInlineEvents(events, PERIOD_ID);
+                eventController.start();
+                advanceOneRefresh();
 
-            let onInbandEvent = function (e) {
-                try {
-                    eventCounter += 1;
-                    expect(e.event.id).to.equal('event0');
-                    if (eventCounter === 2) {
-                        eventBus.off('inbandEvent1', onInbandEvent, this);
-                        eventBus.off('inbandEvent2', onInbandEvent, this);
-                        done();
-                    }
-                } catch (error) {
-                    done(error);
-                }
-            };
+                expect(triggeredEvents(onEvent).map(({ messageData }) => messageData)).toEqual(['2']);
+            });
 
-            eventBus.on('inbandEvent1', onInbandEvent, this);
-            eventBus.on('inbandEvent2', onInbandEvent, this);
+            it('triggers an inline event that has already started and is still running', () => {
+                const onStart = listenTo(SCHEME_ID_URI, MediaPlayerEvents.EVENT_MODE_ON_START);
+                const event = createEvent({ calculatedPresentationTime: 10, duration: 20 });
 
-            eventController.addInbandEvents(events, periodId);
-            eventController.start();
-        });
+                eventController.addInlineEvents([event], PERIOD_ID);
+                eventController.start();
+                playbackControllerMock.setTime(20);
+                advanceOneRefresh();
 
-        it('should add only one out of two similar events and trigger it', function (done) {
-            const schemeIdUri = 'schemeIdUri';
-            const periodId = 'periodId';
-            let events = [
-                {
-                    eventStream: {
-                        timescale: 1,
-                        schemeIdUri: schemeIdUri,
-                        value: 'value1',
-                        period: {
-                            id: periodId
-                        }
-                    },
-                    id: 'event0',
-                    messageData: '1',
-                    calculatedPresentationTime: 0
-                },
-                {
-                    eventStream: {
-                        timescale: 1,
-                        schemeIdUri: schemeIdUri,
-                        value: 'value1',
-                        period: {
-                            id: periodId
-                        }
-                    },
-                    id: 'event0',
-                    messageData: '2',
-                    calculatedPresentationTime: 0
-                }];
+                expect(triggeredEvents(onStart).map(({ id }) => id)).toEqual(['event0']);
+            });
 
-            let onInbandEvent = function (e) {
-                try {
-                    expect(e.event.id).to.equal('event0');
-                    expect(e.event.messageData).to.equal('1');
-                    eventBus.off(schemeIdUri, onInbandEvent);
-                    done();
-                } catch (error) {
-                    done(error);
-                }
-            };
+            it('does not trigger an inline event whose start plus duration has already passed', () => {
+                const onStart = listenTo(SCHEME_ID_URI, MediaPlayerEvents.EVENT_MODE_ON_START);
+                const event = createEvent({ calculatedPresentationTime: 10, duration: 5 });
 
-            eventBus.on(schemeIdUri, onInbandEvent, this);
+                eventController.addInlineEvents([event], PERIOD_ID);
+                eventController.start();
+                playbackControllerMock.setTime(20);
+                advanceOneRefresh();
 
-            eventController.addInbandEvents(events, periodId);
-            eventController.start();
-        });
+                expect(onStart).not.toHaveBeenCalled();
+                expect(eventController.getInlineEvents()).toEqual({});
+            });
 
-        it('should trigger added inline events', function (done) {
-            const schemeIdUri = 'schemeIdUri';
-            const value = 'value';
-            const periodId = 'periodId';
-            let events = [{
-                eventStream: {
-                    timescale: 1,
-                    schemeIdUri: schemeIdUri,
-                    period: {
-                        id: periodId
-                    }
-                },
-                id: 'event0',
-                value,
-                calculatedPresentationTime: 0
-            }];
+            it('triggers an inline event in on-receive mode only once when added twice', () => {
+                const onReceive = listenTo(SCHEME_ID_URI, MediaPlayerEvents.EVENT_MODE_ON_RECEIVE);
+                const events = [createEvent({ calculatedPresentationTime: 10, duration: 5 })];
 
-            let onInlineEvent = function (e) {
-                try {
-                    expect(e.event.id).to.equal('event0');
-                    eventBus.off(schemeIdUri, onInlineEvent);
-                    done();
-                } catch (error) {
-                    done(error);
-                }
-            };
+                eventController.addInlineEvents(events, PERIOD_ID);
+                eventController.addInlineEvents(events, PERIOD_ID);
 
-            eventBus.on(schemeIdUri, onInlineEvent, this);
-
-            eventController.addInlineEvents(events, periodId);
-            eventController.start();
-        });
-
-        it('should add inline event twice, updating first event', function (done) {
-            const schemeIdUri = 'schemeIdUri';
-            const value = 'value';
-            const periodId = 'periodId';
-            let events = [
-                {
-                    eventStream: {
-                        timescale: 1,
-                        schemeIdUri: schemeIdUri,
-                        period: {
-                            id: periodId
-                        }
-                    },
-                    id: 'event0',
-                    value,
-                    messageData: '1',
-                    calculatedPresentationTime: 0
-                },
-                {
-                    eventStream: {
-                        timescale: 1,
-                        schemeIdUri: schemeIdUri,
-                        period: {
-                            id: periodId
-                        }
-                    },
-                    id: 'event0',
-                    value,
-                    messageData: '2',
-                    calculatedPresentationTime: 0
-                }];
-
-            let onInlineEvent = function (e) {
-                try {
-                    expect(e.event.id).to.equal('event0');
-                    expect(e.event.messageData).to.equal('2');
-                    eventBus.off(schemeIdUri, onInlineEvent);
-                    done();
-                } catch (error) {
-                    done(error);
-                }
-            };
-
-            eventBus.on(schemeIdUri, onInlineEvent, this);
-
-            eventController.addInlineEvents(events, periodId);
-            eventController.start();
-        });
-
-        it('should trigger added inband events in on-receive and on-start mode', function (done) {
-            const schemeIdUri = 'schemeIdUri';
-            const periodId = 'periodId';
-            let events = [{
-                eventStream: {
-                    timescale: 1,
-                    schemeIdUri: schemeIdUri,
-                    period: {
-                        id: periodId
-                    }
-                },
-                id: 'event0',
-                calculatedPresentationTime: 20
-            }];
-
-            // Recorded here and checked in onStartEvent, which reports failures through done
-            let receivedEventIds = [];
-            let onReceiveEvent = function (e) {
-                receivedEventIds.push(e.event.id);
-                eventBus.off(schemeIdUri, onReceiveEvent);
-            };
-
-            eventBus.on(schemeIdUri, onReceiveEvent, this, { mode: MediaPlayerEvents.EVENT_MODE_ON_RECEIVE });
-
-            let onStartEvent = function (e) {
-                try {
-                    expect(receivedEventIds).to.deep.equal(['event0']);
-                    expect(e.event.id).to.equal('event0');
-                    eventBus.off(schemeIdUri, onStartEvent);
-                    expect(playbackControllerMock.getTime()).to.equal(20);
-                    playbackControllerMock.setTime(0);
-                    done();
-                } catch (error) {
-                    done(error);
-                }
-            };
-            eventBus.on(schemeIdUri, onStartEvent, this, { mode: MediaPlayerEvents.EVENT_MODE_ON_START });
-
-            eventController.addInbandEvents(events, periodId);
-            eventController.start();
-
-            playbackControllerMock.setTime(20);
-        });
-
-        it('should trigger an inline event that has already been started and is still running', function (done) {
-            const schemeIdUri = 'schemeIdUri';
-            const periodId = 'periodId';
-            let events = [{
-                eventStream: {
-                    timescale: 3,
-                    schemeIdUri: schemeIdUri,
-                    period: {
-                        id: periodId
-                    }
-                },
-                id: 'event0',
-                calculatedPresentationTime: 10,
-                duration: 20
-            }];
-
-            let onStartEvent = function (e) {
-                try {
-                    expect(e.event.id).to.equal('event0');
-                    eventBus.off(schemeIdUri, onStartEvent);
-                    expect(playbackControllerMock.getTime()).to.equal(20);
-                    playbackControllerMock.setTime(0);
-                    done();
-                } catch (error) {
-                    done(error);
-                }
-            };
-            eventBus.on(schemeIdUri, onStartEvent, this, { mode: MediaPlayerEvents.EVENT_MODE_ON_START });
-
-            eventController.addInlineEvents(events, periodId);
-            eventController.start();
-
-            playbackControllerMock.setTime(20);
-        });
-
-        it('should not trigger an inline event for which the start + duration has already expired', function () {
-            let triggerCount = 0;
-            const schemeIdUri = 'schemeIdUri';
-            const periodId = 'periodId';
-            let events = [{
-                eventStream: {
-                    timescale: 3,
-                    schemeIdUri: schemeIdUri,
-                    period: {
-                        id: periodId
-                    }
-                },
-                id: 'event0',
-                calculatedPresentationTime: 10,
-                duration: 5
-            }];
-            const onStartEvent = function () {
-                triggerCount++;
-            };
-
-            eventBus.on(schemeIdUri, onStartEvent, this, { mode: MediaPlayerEvents.EVENT_MODE_ON_START });
-
-            eventController.addInlineEvents(events, periodId);
-            eventController.start();
-
-            playbackControllerMock.setTime(20);
-
-            expect(triggerCount).to.equal(0);
-            eventBus.off(schemeIdUri, onStartEvent, this);
-            playbackControllerMock.setTime(0);
-        });
-
-        it('should not trigger an inband event with unknown (NaN) duration for which the presentation time has already passed', function () {
-            let triggerCount = 0;
-            const schemeIdUri = 'schemeIdUri';
-            const periodId = 'periodId';
-            let events = [{
-                eventStream: {
-                    timescale: 1,
-                    schemeIdUri: schemeIdUri,
-                    period: {
-                        id: periodId
-                    }
-                },
-                id: 'event0',
-                calculatedPresentationTime: 10,
-                duration: NaN
-            }];
-            const onStartEvent = function () {
-                triggerCount++;
-            };
-
-            eventBus.on(schemeIdUri, onStartEvent, this, { mode: MediaPlayerEvents.EVENT_MODE_ON_START });
-
-            playbackControllerMock.setTime(20);
-            eventController.addInbandEvents(events, periodId);
-            eventController.start();
-
-            expect(triggerCount).to.equal(0);
-            eventBus.off(schemeIdUri, onStartEvent, this);
-            playbackControllerMock.setTime(0);
-        });
-
-        it('should not fire inline events in onReceive mode twice', function () {
-            let triggerCount = 0;
-            const schemeIdUri = 'schemeIdUri';
-            const periodId = 'periodId';
-            let events = [{
-                eventStream: {
-                    timescale: 3,
-                    schemeIdUri: schemeIdUri,
-                    period: {
-                        id: periodId
-                    }
-                },
-                id: 'event0',
-                calculatedPresentationTime: 10,
-                duration: 5
-            }];
-            const onReceiveEvent = function () {
-                triggerCount++;
-            };
-
-            eventBus.on(schemeIdUri, onReceiveEvent, this, { mode: MediaPlayerEvents.EVENT_MODE_ON_RECEIVE });
-
-            eventController.addInlineEvents(events, periodId);
-            eventController.addInlineEvents(events, periodId);
-
-
-            expect(triggerCount).to.equal(1);
-            eventBus.off(schemeIdUri, onReceiveEvent, this);
-        });
-
-        it('should fire MANIFEST_VALIDITY_CHANGED events immediately', function (done) {
-            const manifestValidityExpiredHandler = function (event) {
-                expect(event.id).to.equal(manifestExpiredEventStub.id);
-                expect(event.validUntil).to.equal(manifestExpiredEventStub.calculatedPresentationTime);
-                expect(event.newDuration).to.equal((
-                    manifestExpiredEventStub.calculatedPresentationTime + manifestExpiredEventStub.duration
-                ));
-
-                eventBus.off(MediaPlayerEvents.MANIFEST_VALIDITY_CHANGED, manifestValidityExpiredHandler, this);
-                done();
-            };
-
-            eventBus.on(MediaPlayerEvents.MANIFEST_VALIDITY_CHANGED, manifestValidityExpiredHandler, this);
-
-            eventController.addInbandEvents([manifestExpiredEventStub], 'periodId');
-        });
-
-        it('should not fire manifest validity expiration events if an event with that ID has already been received', function () {
-            let triggerCount = 0;
-            const manifestValidityExpiredHandler = function () {
-                triggerCount++;
-            };
-
-            eventBus.on(MediaPlayerEvents.MANIFEST_VALIDITY_CHANGED, manifestValidityExpiredHandler, this);
-
-            eventController.addInbandEvents([manifestExpiredEventStub], 'periodId');
-            eventController.addInbandEvents([manifestExpiredEventStub], 'periodId');
-
-            expect(triggerCount).to.equal(1);
-
-            eventBus.off(MediaPlayerEvents.MANIFEST_VALIDITY_CHANGED, manifestValidityExpiredHandler, this);
+                expect(onReceive).toHaveBeenCalledOnce();
+            });
         });
     });
 });

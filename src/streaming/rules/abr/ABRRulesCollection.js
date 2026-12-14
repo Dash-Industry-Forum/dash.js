@@ -57,11 +57,17 @@ function ABRRulesCollection(config) {
     let instance,
         qualitySwitchRules,
         abandonFragmentRules,
+        builtInQualitySwitchRules,
+        builtInAbandonFragmentRules,
+        customRulesByName,
         shouldUseBolaRuleByMediaType;
 
     function initialize() {
         qualitySwitchRules = [];
         abandonFragmentRules = [];
+        builtInQualitySwitchRules = [];
+        builtInAbandonFragmentRules = [];
+        customRulesByName = new Map();
         shouldUseBolaRuleByMediaType = {};
         _updateRules();
 
@@ -75,41 +81,76 @@ function ABRRulesCollection(config) {
     function _updateRules() {
         let qualitySwitchRulesList = Object.values(Constants.QUALITY_SWITCH_RULES)
         qualitySwitchRulesList.forEach((ruleName) => {
-            qualitySwitchRules = _handleRuleUpdate(ruleName, qualitySwitchRules)
+            builtInQualitySwitchRules = _handleRuleUpdate(ruleName, builtInQualitySwitchRules)
         })
 
         let abandonFragmentRulesList = Object.values(Constants.ABANDON_FRAGMENT_RULES)
         abandonFragmentRulesList.forEach((ruleName) => {
-            abandonFragmentRules = _handleRuleUpdate(ruleName, abandonFragmentRules)
+            builtInAbandonFragmentRules = _handleRuleUpdate(ruleName, builtInAbandonFragmentRules)
         })
 
-        // add custom ABR rules if any
-        const customRules = customParametersModel.getAbrCustomRules();
-        customRules.forEach(function (rule) {
-            if (rule.type === Constants.RULES_TYPES.QUALITY_SWITCH_RULES) {
-                qualitySwitchRules.push(rule.rule(context).create());
-            }
-
-            if (rule.type === Constants.RULES_TYPES.ABANDON_FRAGMENT_RULES) {
-                abandonFragmentRules.push(rule.rule(context).create());
-            }
-        });
+        _updateCustomRules();
+        const customRules = Array.from(customRulesByName.values());
+        const customQualitySwitchRules = customRules
+            .filter(entry => entry.type === Constants.RULES_TYPES.QUALITY_SWITCH_RULES)
+            .map(entry => entry.instance);
+        const customAbandonFragmentRules = customRules
+            .filter(entry => entry.type === Constants.RULES_TYPES.ABANDON_FRAGMENT_RULES)
+            .map(entry => entry.instance);
 
         // If we still got no rule for quality switch use Throughput and Bola
-        if (qualitySwitchRules.length === 0) {
-            qualitySwitchRules.push(
+        if (builtInQualitySwitchRules.length === 0 && customQualitySwitchRules.length === 0) {
+            builtInQualitySwitchRules.push(
                 BolaRule(context).create({
                     dashMetrics: dashMetrics,
                     mediaPlayerModel: mediaPlayerModel,
                     settings: settings
                 })
             );
-            qualitySwitchRules.push(
+            builtInQualitySwitchRules.push(
                 ThroughputRule(context).create({
                     dashMetrics: dashMetrics
                 })
             );
         }
+
+        qualitySwitchRules = builtInQualitySwitchRules.concat(customQualitySwitchRules);
+        abandonFragmentRules = builtInAbandonFragmentRules.concat(customAbandonFragmentRules);
+    }
+
+    /**
+     * Brings the custom rule instances in line with the custom rules of the app: creates an instance for a new rule,
+     * replaces the instance of a rule whose factory or type the app changed, and drops the instance of a removed rule.
+     * Custom rules are kept apart from the built-in rules, so deactivating a built-in rule never removes a custom rule
+     * with the same class name.
+     * @private
+     */
+    function _updateCustomRules() {
+        const appRules = customParametersModel.getAbrCustomRules();
+        const appRuleNames = new Set(appRules.map(rule => rule.rulename));
+
+        customRulesByName.forEach((entry, rulename) => {
+            if (!appRuleNames.has(rulename)) {
+                _resetRule(entry.instance);
+                customRulesByName.delete(rulename);
+            }
+        });
+
+        appRules.forEach((rule) => {
+            const entry = customRulesByName.get(rule.rulename);
+            if (entry && entry.rule === rule.rule && entry.type === rule.type) {
+                return;
+            }
+            if (entry) {
+                // reset the old instance before creating the new one, in case the factory hands out a shared object
+                _resetRule(entry.instance);
+            }
+            customRulesByName.set(rule.rulename, {
+                type: rule.type,
+                rule: rule.rule,
+                instance: rule.rule(context).create()
+            });
+        });
     }
 
     function _handleRuleUpdate(ruleName, rulesCollection) {
@@ -169,6 +210,17 @@ function ABRRulesCollection(config) {
         }
     }
 
+    /**
+     * Resets a rule that leaves the collection, so it releases its event listeners and state
+     * @param {object} rule
+     * @private
+     */
+    function _resetRule(rule) {
+        if (rule.reset) {
+            rule.reset();
+        }
+    }
+
     function _arrayContainsRule(arr, ruleName) {
         return arr.filter((rule) => {
             return rule.getClassName() === ruleName
@@ -176,6 +228,7 @@ function ABRRulesCollection(config) {
     }
 
     function _removeRuleFromArray(arr, ruleName) {
+        arr.filter(rule => rule.getClassName() === ruleName).forEach(_resetRule);
         return arr.filter((rule) => {
             return rule.getClassName() !== ruleName
         })
@@ -285,6 +338,9 @@ function ABRRulesCollection(config) {
         });
         qualitySwitchRules = [];
         abandonFragmentRules = [];
+        builtInQualitySwitchRules = [];
+        builtInAbandonFragmentRules = [];
+        customRulesByName = new Map();
         shouldUseBolaRuleByMediaType = {}
         eventBus.off(Events.SETTING_UPDATED_ABR_ACTIVE_RULES, _onAbrSettingsActiveRulesUpdated, instance);
     }

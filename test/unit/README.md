@@ -107,6 +107,10 @@ describe('BlacklistController', () => {
 - Keep a hand-written mock in `mocks/` only when the collaborator holds real state (for example `VideoModelMock`).
   Otherwise pass an object with `vi.fn()` members.
 - Use `vi.useFakeTimers()` instead of waiting for real time, and `async`/`await` instead of `done` callbacks.
+- Do not mock whole modules with `vi.mock()` or `vi.doMock()`; the lint rules reject them. In browser mode they depend
+  on request interception, which is not reliable when the full suite runs. Replace a dash.js module with
+  `FactoryMaker.extend('<FactoryName>', () => stub, false, context)`, spy on objects with `vi.spyOn()`, or use the
+  real library and assert its effect.
 - Unit tests never use real MSE or EME; mock `MediaSource`, `SourceBuffer` and `MediaKeys`.
 - Events that `MediaPlayer` adds to `Events` (`Events.extend(MediaPlayerEvents)`) are available in every test file;
   the setup file applies that wiring.
@@ -118,9 +122,8 @@ Do not commit `it.only`, `it.skip` or commented-out tests. When a test needs a b
 
 ## Lint rules
 
-`npm run lint` checks the test files with `@vitest/eslint-plugin` (see `eslint.config.mjs`). Files that still use
-`done` callbacks or contain tests without an assertion are listed in `DONE_CALLBACK_FILES` and `NO_EXPECT_FILES`.
-Converting a file means removing it from these lists; nothing is added to them.
+`npm run lint` checks the test files with `@vitest/eslint-plugin` (see `eslint.config.mjs`). Every test file follows
+the rules; no file is exempt from `vitest/no-done-callback` or `vitest/expect-expect`.
 
 ## Coverage
 
@@ -135,5 +138,8 @@ Converting a file means removing it from these lists; nothing is added to them.
   unless they hold a default parameter value.
 - No source file is excluded from coverage. If one has to be, list it in `COVERAGE_EXCLUDE` in
   `test/unit/config/coverage-files.mjs` with the reason. Use `/* istanbul ignore next */` only with a comment that explains why.
+- Every file in `src/` must be reachable through imports from a bundle entry point. `npm run test:scripts` fails for
+  a file that none reaches, because tests and lint accept dead code. Remove it, or list it in `ALLOWED_UNREACHABLE` in
+  `test/unit/config/unused-modules.mjs` with the reason.
 - Tests must not start real network requests: they finish at a random time and make coverage differ between runs.
   Fake XHR (`fakeXhr` from `nise`) or mock the loader.
