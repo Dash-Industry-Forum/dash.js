@@ -52,6 +52,7 @@
       "name": "Shaka Demo Assets: Angel-One Widevine",
       "type": "vod",
       "url": "https://storage.googleapis.com/shaka-demo-assets/angel-one-widevine/dash.mpd",
+      "includedTestfiles": ["all", "playback-advanced/segment-base-lazy-sidx"],
       "drm": {
         "com.widevine.alpha": {
           "serverURL": "https://cwip-shaka-proxy.appspot.com/no_auth"
@@ -328,6 +329,7 @@
       "name": "Shaka Demo Assets: Angel-One Widevine",
       "type": "vod",
       "url": "https://storage.googleapis.com/shaka-demo-assets/angel-one-widevine/dash.mpd",
+      "includedTestfiles": ["all", "playback-advanced/segment-base-lazy-sidx"],
       "drm": {
         "com.widevine.alpha": {
           "serverURL": "https://cwip-shaka-proxy.appspot.com/no_auth"
