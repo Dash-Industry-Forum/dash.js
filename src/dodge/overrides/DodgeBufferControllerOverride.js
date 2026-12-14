@@ -29,29 +29,20 @@
  *  POSSIBILITY OF SUCH DAMAGE.
  */
 
-import { getDodgeDebug } from '../utils/DodgeDebug.js';
-import { closeHoleBefore, readTrackTiming, shiftToBufferEnd } from '../utils/HoleCloser.js';
-import { getSeekResumeIndex } from '../utils/SeekResume.js';
+import { getDodgeDebug } from '../utils/PlayerServices.js';
+import { createStreamEnd } from '../buffer/StreamEnd.js';
+import { createSegmentAppender } from '../buffer/SegmentAppender.js';
+import { getNominalDurationInSeconds, getNominalIndex, getSeekResumeIndex } from '../plan/NominalTime.js';
+import {
+    getBufferedRanges,
+    getJoinedRangeAt,
+    getLastRange,
+    getNextRangeStart,
+    getRangeEndBefore,
+    toRangePairs
+} from '../buffer/BufferRanges.js';
+import Constants from '../../streaming/constants/Constants.js';
 import { HTTPRequest } from '../../streaming/vo/metrics/HTTPRequest.js';
-
-// How far short of a segment's start the playhead must be, once playback is
-// under way, for a better copy of it to go in. Some browsers (e.g., Chrome)
-// decode ahead of the playhead, and replacing frames they have already read
-// pause the picture until a keyframe it can use arrives.
-const UPGRADE_LEAD_IN_SECONDS = 0.5;
-
-// How far ahead of the playhead an overlap a quality overwrite brings is moved
-// away, at least. Some browsers' (e.g., Chrome's) video streams read ahead of the
-// playhead, and while playback stalls they read the whole buffer, which then holds
-// up to the stall threshold, so the lead is at least that (_getOverlapLeadInSeconds);
-// further ahead, MSE takes out the overlapped frames before the stream has read
-// them, and nothing is lost but those frames.
-const OVERLAP_LEAD_IN_SECONDS = 2;
-
-// The widest overlap moved away. Representations whose segments start at different
-// frames overlap by a few frames on a quality override; a wider overlap is not one,
-// and moving a segment that far would put its picture behind the sound.
-const OVERLAP_SHIFT_MAX_IN_SECONDS = 0.25;
 
 // How finely a defended stream's level is reported: a level is the plan's nominal durations ahead of the playhead
 // clock, which each member reaches through sums over its own media's positions, whose floating-point error differs.
@@ -60,61 +51,36 @@ const LEVELS_PER_SECOND = 1e6;
 // A defended stream's playhead stalls with this much real media left.
 const PLAYHEAD_STALL_THRESHOLD_IN_SECONDS = 1;
 
-// How often a stream whose end waits for the end of the plan looks at the playhead clock: a pause or a change of the
-// playback rate between two looks moves when the clock gets there.
-const PLAN_END_CHECK_IN_SECONDS = 0.25;
-
-// How far past the end of its media, or its declared duration where that lies later, a defended source holds the
-// media source's duration until the end of the plan. WebKit takes media whose buffered range ends exactly at the
-// duration to play on to it (MediaSourcePrivate::hasFutureTime), so any distance would do; a quarter of a second
-// keeps clear of frame times' rounding.
-const DURATION_PAST_MEDIA_IN_SECONDS = 0.25;
-
-// How far past the largest end of the media the element is put at the end of the plan, past every media
-// type's media: Firefox, put at the very end of an audio that ends after the video, plays it out through its audio
-// output before it ends, 0.25 s later than a millisecond past it.
-const END_SEEK_PAST_MEDIA_IN_SECONDS = 0.001;
-
 // A real playhead this close to the end of the media is there (the element's times carry rounding).
 const MEDIA_END_TOLERANCE_IN_SECONDS = 0.001;
 
 // An element this close to the end of the media it plays stands there: it is put at the next period's start.
 const PERIOD_HOLE_EDGE_IN_SECONDS = 0.05;
-// The DOMException code of a QuotaExceededError, as BufferController reads it off a failed append.
-const QUOTA_EXCEEDED_ERROR_CODE = 22;
-// How long an append the SourceBuffer still has no room for waits, after the media behind the playhead was cleared
-// for it, before it is tried again: the playhead has moved on and more is behind it.
-const QUOTA_RETRY_IN_MS = 1000;
-// What is kept behind the playhead when the SourceBuffer has no room, at least: the least dash.js keeps after a
-// QuotaExceededError (BufferController._handleQuotaExceededError's bufferToKeep). The segment at the playhead is kept
-// too (_getQuotaClearEndInSeconds).
-const QUOTA_KEEP_BEHIND_IN_SECONDS = 1;
 
 /**
- * Dodge override, adds mock buffer support to BufferController.
+ * Dodge override for BufferController: the level a defended stream reports, and what decides it (the mock buffer,
+ * the playhead clock, seeks and switches that clear the buffer, the trailing phase and when buffering completes).
  *
- * `currentMockBuffer` accumulates over time and is synced to the vanilla
- * BufferController via _parentSetMockBuffer.call(parent,). The parent's updateBufferLevel()
- * adds mockBuffer to the reported buffer level.
- *
- * Two separate mechanisms update it:
- *  - onBufferCycleLoaded: increments by (segmentDuration - actualDuration) after
- *    each non-trailing buffer cycle, absorbing variance in segment durations.
- *    This value can be negative if a segment is longer than the MPD duration.
- *  - onPaddingLoaded: increments by segmentDuration once for each trailing
- *    index a trailing buffer cycle releases, covering the virtual buffer time
- *    after all playable content.
+ * The mock buffer, which the parent adds to the level it reports (setMockBuffer),
+ * has two parts:
+ *  - the duration variance: onBufferCycleLoaded adds (segmentDuration - actualDuration)
+ *    for each released segment, so the level follows the plan's nominal durations,
+ *    not the segments' own. It is negative where a segment is longer than the MPD
+ *    duration.
+ *  - the trailing credit: onPaddingLoaded credits segmentDuration once for each
+ *    trailing index a trailing buffer directive releases, the time past the end of
+ *    the content that the trailing padding stands for.
  *
  * Beside it, a segment a buffer directive releases is credited its nominal duration
  * from its release until its append ends: the level counts it from the response, as
- * the scheduler's tick after the response does (PACE-13), not from the end of an
+ * the scheduler's tick after the response does, not from the end of an
  * append, which takes each member of a set its own time. As the append adds to the
  * buffered end the credit gives way by as much, since a browser may report the
  * segment buffered before the append has ended, and once it ends the variance
  * above takes the rest of its place.
  *
  * The playhead a defended stream's level is measured against is the one a
- * player without holes would have (utils/PlayheadClock.js), not the real one: a
+ * player without holes would have (playback/PlayheadClock.js), not the real one: a
  * seek across a hole holds the real playhead while the decoder restarts, which can
  * leak information when videos are defended. updateBufferLevel tells that clock
  * where the buffer ends, the mock buffer included, and _getPlayheadLag hands the
@@ -135,20 +101,10 @@ const QUOTA_KEEP_BEHIND_IN_SECONDS = 1;
  * a longer member's media can end short of the plan's last segment. Once the media
  * source has ended there, the element is put at the end of its media.
  *
- * A defended video segment that would start a few frames after the buffer's end,
- * where a quality override or the encode leaves a hole, has its first frame moved
- * back to that end before it is appended (utils/HoleCloser.js), so the
- * decoder plays across and no seek, with its pause, is needed.
- * 
- * Alternate-representation init segments are also cached locally here (not the
- * same as dash.js's native caching), which allows for quality overrides in the
- * extended manifest - intentionally downloading segments from a sibling
- * representation (of the same media type/period). This can, for example,
- * be used to conceal large segments by fetching a smaller version.
+ * How segments go into the SourceBuffer (one at a time, quality overrides, holes
+ * closed, upgrades, no room) is buffer/SegmentAppender.js's.
  */
 function DodgeBufferControllerOverride(config) {
-
-    config = config || {};
     const context = this.context;
     const parent = this.parent;
     const _parentReset = parent.reset;
@@ -178,31 +134,20 @@ function DodgeBufferControllerOverride(config) {
     const settings = config.settings;
 
     let logger,
-        currentMockBuffer,
-        // the part of the mock buffer the trailing indices credited in this trailing phase brought; the rest is the
-        // variance the content's segments banked.
-        trailingCreditInSeconds,
-        // the trailing phase has begun and its credit is in the mock buffer; it goes when the stream leaves the
-        // phase through a seek back into content.
+        // the mock buffer: the duration variance the released segments banked and the trailing credit, summed in the
+        // order they came, less what upgrades added to the buffered end.
+        mockBufferInSeconds,
+        // trailing index -> the nominal duration its buffer directive credited in this trailing phase: a switch can
+        // request one again.
+        trailingCredits,
+        // the trailing phase has begun; it ends where the stream leaves it through a seek back into content.
         isInTrailingPhase,
-        altInitCache,
-        // representation id -> {timescale, defaultSampleDurationInTicks, presentationOffsetInTicks} from its init.
-        trackTimings,
-        // segment index -> bandwidth of the copy currently in the SourceBuffer: where the representation changes
-        // between neighboring segments (ABR or a quality override), and whether a refetched copy is better.
-        appendedBandwidths,
-        // indices whose bytes were rewritten (hole closed or shifted); an upgrade must not overwrite their start.
-        movedBack,
-        // segment index -> a better copy of the segment waiting until the next segment is upgraded too.
-        heldUpgrades,
-        // the better copy whose append is under way: the segment it replaces, and where the buffer at the playhead
-        // ended when the append began; null when none is.
-        upgradeInFlight,
-        // a promise chain that serializes every append (releases, inits, upgrades) in order.
-        appendChain,
-        // counts the clears of the buffer (a seek to where nothing is buffered, a switch that replaces it): an append
-        // chained before one is not made after it.
-        appendGeneration,
+        // the mock buffer when the buffer was last cleared, the variance banked for the media cleared: until the next
+        // release sets the variance from where its own media ends, what the mock buffer holds past it is trailing
+        // credit the plan has brought since. null while the variance describes the media buffered.
+        staleMockBufferInSeconds,
+        // how segments go into the SourceBuffer (buffer/SegmentAppender.js).
+        appender,
         // set while the handler is trailing; keeps the parent's completion hidden after the last trailing request goes
         // out, until its response arrives, and through a seek out of the phase.
         completionDeferred,
@@ -215,20 +160,9 @@ function DodgeBufferControllerOverride(config) {
         // the parent reported completion while the handler still had cycles to request; hidden until a response
         // arrives after the last request, or until the trailing deferral releases it.
         completionHeld,
-        // trailing indices whose buffer directive has been credited in this trailing phase: a switch can request
-        // one again.
-        creditedTrailingIndices,
         // released segments whose append has not ended, by the request that fetched each: its nominal duration
         // and, once its append has begun, the buffered end it began from.
         releaseCredits,
-        // the append generation each release was handed to the append chain in, by the request that fetched it.
-        releaseGenerations,
-        // a seek to where nothing was buffered cleared the media the variance was banked for; the next release
-        // sets it from where its own media ends.
-        isVarianceStale,
-        // the mock buffer when the seek cleared the media, the variance banked for it: until the next release, what
-        // the mock buffer holds past it is trailing credit the plan has brought since.
-        staleMockBufferInSeconds,
         // the media was cleared for a seek of the viewer's, not a switch that replaces the buffer.
         isClearedForSeek,
         // a switch has replaced the buffer and dash.js has not yet given the seek target for the media it asks for.
@@ -250,13 +184,8 @@ function DodgeBufferControllerOverride(config) {
         isBeforeFirstRelease,
         // where this stream last told the playhead clock its media and the mock buffer end; NaN until it has.
         reportedEndInSeconds,
-        // chunks of this stream the SourceBuffer had no room for, until they are appended again.
-        quotaRejected,
-        // chunks the append chain has handed to the SourceBuffer, each with the number of its appends not yet settled:
-        // only these are appended again.
-        handedOver,
-        // the timer that looks again whether the playhead clock has got to the end of the plan (holdsStreamEnd).
-        planEndTimer,
+        // where the stream ends (buffer/StreamEnd.js).
+        streamEnd,
         // the timer that puts the element at the start of this stream's period once the media before it has played
         // (playFromPeriodStart), and where the element stood when it was set.
         periodStartTimer,
@@ -267,26 +196,31 @@ function DodgeBufferControllerOverride(config) {
 
     function setup() {
         logger = debug.getLogger({ __dashjs_factory_name: 'DodgeBufferControllerOverride' });
-        currentMockBuffer = 0;
-        trailingCreditInSeconds = 0;
+        mockBufferInSeconds = 0;
+        trailingCredits = new Map();
         isInTrailingPhase = false;
-        altInitCache = new Map();
-        trackTimings = new Map();
-        appendedBandwidths = new Map();
-        movedBack = new Set();
-        heldUpgrades = new Map();
-        upgradeInFlight = null;
-        appendChain = Promise.resolve();
-        appendGeneration = 0;
+        staleMockBufferInSeconds = null;
+        appender = createSegmentAppender({
+            parent,
+            parentAppendInit: (e) => _parentOnInitFragmentLoaded.call(parent, e),
+            capabilities,
+            settings,
+            playbackController,
+            type,
+            logger,
+            isDefended: _isDefended,
+            getPlayheadClock: _getPlayheadClock,
+            getNominalDurationInSeconds: _getNominalDurationInSeconds,
+            getNominalStartInSeconds: _getNominalStartInSeconds,
+            onReleaseAppendBegin: _beginReleaseAppend,
+            onUpgradeAppended: _takeOutUpgrade,
+            setLastInitializedRepresentation: _setLastInitializedRepresentation
+        });
         completionDeferred = false;
         homeInitRepresentationId = null;
         completionReleased = false;
         completionHeld = false;
-        creditedTrailingIndices = new Set();
         releaseCredits = new Map();
-        releaseGenerations = new WeakMap();
-        isVarianceStale = false;
-        staleMockBufferInSeconds = 0;
         isClearedForSeek = false;
         isReplacementTargetPending = false;
         isAwaitingResumedMedia = false;
@@ -294,34 +228,34 @@ function DodgeBufferControllerOverride(config) {
         nominalBaseInSeconds = NaN;
         isBeforeFirstRelease = true;
         reportedEndInSeconds = NaN;
-        planEndTimer = null;
+        streamEnd = createStreamEnd({
+            parent,
+            parentSetIsBufferingCompleted: (value) => _parentSetIsBufferingCompleted.call(parent, value),
+            playbackController,
+            streamInfo,
+            logger,
+            isDefended: _isDefended,
+            getPlayheadClock: _getPlayheadClock,
+            isBufferingCompleted: getIsBufferingCompleted,
+            getReportedEndInSeconds: () => reportedEndInSeconds,
+            markPlaybackAtPlanEnd: () => context._dodgeHandler.markPlaybackAtPlanEnd()
+        });
         periodStartTimer = null;
         periodStartWaitedAt = NaN;
         highestSeekFromInSeconds = NaN;
-        quotaRejected = new Set();
-        handedOver = new Map();
     }
 
     function reset(errored, keepBuffers) {
-        currentMockBuffer = 0;
-        trailingCreditInSeconds = 0;
+        mockBufferInSeconds = 0;
+        trailingCredits.clear();
         isInTrailingPhase = false;
-        altInitCache.clear();
-        trackTimings.clear();
-        appendedBandwidths.clear();
-        movedBack.clear();
-        heldUpgrades.clear();
-        upgradeInFlight = null;
-        appendChain = Promise.resolve();
-        appendGeneration += 1;
+        staleMockBufferInSeconds = null;
+        appender.reset();
         completionDeferred = false;
         homeInitRepresentationId = null;
         completionReleased = false;
         completionHeld = false;
-        creditedTrailingIndices.clear();
         releaseCredits.clear();
-        isVarianceStale = false;
-        staleMockBufferInSeconds = 0;
         isClearedForSeek = false;
         isReplacementTargetPending = false;
         isAwaitingResumedMedia = false;
@@ -329,10 +263,7 @@ function DodgeBufferControllerOverride(config) {
         nominalBaseInSeconds = NaN;
         isBeforeFirstRelease = true;
         reportedEndInSeconds = NaN;
-        quotaRejected.clear();
-        handedOver.clear();
-        clearTimeout(planEndTimer);
-        planEndTimer = null;
+        streamEnd.reset();
         clearTimeout(periodStartTimer);
         periodStartTimer = null;
         periodStartWaitedAt = NaN;
@@ -343,7 +274,7 @@ function DodgeBufferControllerOverride(config) {
     /**
      * A seek to where nothing is buffered: StreamProcessor calls this only
      * then, and dash.js clears the buffer around the target. The variance
-     * banked so far (PACE-6) is where the media cleared ended against where
+     * banked so far is where the media cleared ended against where
      * its segments end nominally, summed segment by segment, and the media
      * appended from the target on starts wherever its first segment does,
      * so the next release sets the variance afresh. dash.js also aborts what
@@ -355,7 +286,7 @@ function DodgeBufferControllerOverride(config) {
      * not when the first content cycle loads. With the playhead at the end of
      * the content, that credit is the whole level, within a segment of the
      * target, where the scheduler does not request: the first content
-     * cycle would never be requested (END-9).
+     * cycle would never be requested.
      * @returns {Promise}
      */
     function prepareForPlaybackSeek() {
@@ -401,9 +332,9 @@ function DodgeBufferControllerOverride(config) {
     function _awaitResumedMedia(cleared) {
         isAwaitingResumedMedia = true;
         isReplacementClearPending = true;
-        const generation = appendGeneration;
+        const generation = appender.getGeneration();
         return Promise.resolve(cleared).then((result) => {
-            if (generation === appendGeneration) {
+            if (generation === appender.getGeneration()) {
                 isReplacementClearPending = false;
             }
             return result;
@@ -420,9 +351,9 @@ function DodgeBufferControllerOverride(config) {
      * After a switch that replaces the buffer, dash.js gives the real playhead as where the media it asks for begins
      * (StreamProcessor._bufferClearedForReplacement), and once that media is appended moves the element to it where
      * it begins within a segment of that target (_adjustSeekTarget). The plan resumes at the playhead clock, which
-     * the member's own holes and stalls can have put more than a segment ahead of the real playhead: the element
-     * stood where nothing is buffered for good. The target is the clock where the clock is ahead, so the element
-     * is moved to the resumed media, as it is within a segment.
+     * the member's own holes and stalls can have put more than a segment ahead of the real playhead, and the element
+     * would stand where nothing is buffered for good. The target is the clock where the clock is ahead, so the
+     * element is moved to the resumed media, as it is within a segment.
      * @param {number} value
      */
     function setSeekTarget(value) {
@@ -445,18 +376,15 @@ function DodgeBufferControllerOverride(config) {
     // variance afresh from its own duration. And SourceBufferSink.abort() drops the appends queued behind the one
     // in progress without settling them, so what is appended next does not wait for what was chained before.
     function _forgetClearedMedia(isForSeek) {
-        appendGeneration += 1;
+        appender.cut();
         isClearedForSeek = isForSeek;
         nominalBaseInSeconds = NaN;
-        appendChain = Promise.resolve();
-        quotaRejected.clear();
-        isVarianceStale = true;
         releaseCredits.clear();
         if (isInTrailingPhase || completionReleased) {
             _leaveTrailingPhase();
             completionReleased = false;
         }
-        staleMockBufferInSeconds = currentMockBuffer;
+        staleMockBufferInSeconds = mockBufferInSeconds;
         _syncMockBuffer();
     }
 
@@ -465,20 +393,28 @@ function DodgeBufferControllerOverride(config) {
     // the meantime counts: a seek into the trailing padding of an earlier period shorter than its set's, declared at
     // the set's length, resumes the plan in that padding, and no release of content comes before the period's end.
     function _getCountedMockBufferInSeconds() {
-        return isVarianceStale ? currentMockBuffer - staleMockBufferInSeconds : currentMockBuffer;
+        return staleMockBufferInSeconds === null ? mockBufferInSeconds :
+            mockBufferInSeconds - staleMockBufferInSeconds;
+    }
+
+    function _getTrailingCreditInSeconds() {
+        let creditInSeconds = 0;
+        trailingCredits.forEach((durationInSeconds) => {
+            creditInSeconds += durationInSeconds;
+        });
+        return creditInSeconds;
     }
 
     // The stream leaves the trailing phase: the credit for padding past the content's end goes, with the trailing
     // indices it was given for, so that the plan's padding credits them anew when it reaches them again. The variance
     // the content's segments banked stays: a switch that resumes in the content leaves the phase with the buffer
-    // kept, and with the variance gone the level, and where the plan ends, were off by it against a set-mate that
+    // kept, and with the variance gone the level, and where the plan ends, would be off by it against a set-mate that
     // never trailed there. After a seek that clears the buffer the next release sets the variance afresh, and until
-    // then the variance of the media the seek took out stays counted for nothing (staleMockBufferInSeconds).
+    // then the variance of the media the seek took out counts for nothing (staleMockBufferInSeconds).
     function _leaveTrailingPhase() {
-        currentMockBuffer -= trailingCreditInSeconds;
-        trailingCreditInSeconds = 0;
+        mockBufferInSeconds -= _getTrailingCreditInSeconds();
+        trailingCredits.clear();
         isInTrailingPhase = false;
-        creditedTrailingIndices.clear();
         _syncMockBuffer();
     }
 
@@ -509,201 +445,19 @@ function DodgeBufferControllerOverride(config) {
      * @returns {boolean} True when nothing further is expected.
      */
     function getIsBufferingCompleted() {
-        if (dashHandler && dashHandler.getIsTrailing && dashHandler.getIsTrailing()) {
+        if (dashHandler && dashHandler.getIsTrailing()) {
             return false;
         }
         if (completionDeferred || completionHeld) {
             return false;
         }
         const completed = _parentGetIsBufferingCompleted.call(parent);
-        if (completed && dashHandler && dashHandler.hasUnrequestedCycles && dashHandler.hasUnrequestedCycles()) {
+        if (completed && dashHandler && dashHandler.hasUnrequestedCycles()) {
             logger.debug('Buffering completed with cycles still unrequested, holding the completion');
             completionHeld = true;
             return false;
         }
         return completed;
-    }
-
-    /**
-     * Whether this stream's end waits for the end of the plan.
-     *
-     * Stream ends the media source once every stream reports its buffering
-     * completed, and the element's `ended` follows once the playhead gets to the
-     * end of what is buffered. Left alone, that moment shows where the member's
-     * content ends: a shorter member has its last trailing padding in early, and
-     * a longer member's media can end short of the plan's last segment. So the
-     * end waits until the playhead clock gets to the end of the plan (where this
-     * stream's media and mock buffer end), or stops for want of another media
-     * type's media: every member's clock is there at the same moment. Only
-     * the last period's end waits.
-     *
-     * Stream decides only at a BUFFERING_COMPLETED, so while the end waits a
-     * timer looks at the clock again and fires the completion once it is there.
-     * If the clock gets to the end between two looks (a change of the playback
-     * rate), the answer stays yes until the timer's look: answered no before,
-     * StreamController's own look, every 200 ms, could end playback before
-     * the element is put at the end of the plan (playToTheEnd).
-     *
-     * Asked by DodgeStreamProcessorOverride.isBufferingCompleted and
-     * DodgeHandler.holdsPlaybackEnd.
-     *
-     * @returns {boolean}
-     */
-    function holdsStreamEnd() {
-        const secondsToEnd = _getSecondsToPlanEnd();
-        if (!(secondsToEnd > 0)) {
-            return secondsToEnd === 0 && planEndTimer !== null;
-        }
-        _watchPlanEnd(secondsToEnd);
-        return true;
-    }
-
-    // Wall-clock seconds until the playhead clock gets to the end of the plan, for a defended stream in the last
-    // period whose buffering has completed; Infinity while that is not known yet, before playback starts or while an
-    // earlier period plays (the stream tells the clock where its media ends only once its period plays); NaN for any
-    // other stream. Ended before the end of the plan is known, the media source would end before the element is put
-    // at the end of the plan.
-    function _getSecondsToPlanEnd() {
-        const playheadClock = _getPlayheadClock();
-        if (!playheadClock || !getIsBufferingCompleted() || (streamInfo && streamInfo.isLast === false)) {
-            return NaN;
-        }
-        const nowInSeconds = Date.now() / 1000;
-        if (isNaN(reportedEndInSeconds) || isNaN(playheadClock.getTime(nowInSeconds))) {
-            return Infinity;
-        }
-        return playheadClock.getSecondsToStop(reportedEndInSeconds, nowInSeconds);
-    }
-
-    function _watchPlanEnd(secondsToEnd) {
-        if (planEndTimer !== null) {
-            return;
-        }
-        planEndTimer = setTimeout(_onPlanEndTimer, Math.min(secondsToEnd, PLAN_END_CHECK_IN_SECONDS) * 1000);
-    }
-
-    // The completion is fired again where the clock has got to the end of the plan, and nothing is fired where it
-    // has gone (a seek to where nothing is buffered): the stream's end waits again once buffering completes again.
-    function _onPlanEndTimer() {
-        planEndTimer = null;
-        const secondsToEnd = _getSecondsToPlanEnd();
-        if (secondsToEnd > 0) {
-            _watchPlanEnd(secondsToEnd);
-        } else if (secondsToEnd === 0) {
-            logger.debug('The playhead clock got to the end of the plan, ending the stream');
-            _parentSetIsBufferingCompleted.call(parent, true);
-        }
-    }
-
-    /**
-     * Put the element at the end of its media once the playhead clock has gotten
-     * to the end of the plan.
-     *
-     * Left alone, the element ends where its real playhead gets to the end of the
-     * media, which runs behind the clock by what the member's own seeks across
-     * holes and stalls cost it: each member would end after the end of the plan by
-     * its own amount. The internal seek, which dash.js does not take for a seek of
-     * the viewer's, has the element fire `ended`, and dash.js's PLAYBACK_ENDED
-     * follows, at the same moment in every member.
-     *
-     * DodgeHandler calls this at STREAM_BUFFERING_COMPLETED for each media type's
-     * stream, before StreamController ends the media source in the same task; the
-     * first call moves the element, and DodgeHandler is told first, so dash.js's
-     * own end of playback and the gap controller leave the element alone.
-     * - The seek comes before the end of the media source: WebKitGTK takes a seek
-     *   after it for a new start, and fired no `ended` or played the media again.
-     * - The target is a millisecond past the largest end of what the SourceBuffers
-     *   hold, so past every media type's media. The duration is held past the media
-     *   until then (_keepDurationPastMedia), and the end of the media source brings
-     *   it back.
-     * - A media source that has ended already (a seek of the viewer's back within
-     *   what is buffered leaves it so) has the element put at its duration.
-     */
-    function playToTheEnd() {
-        const mediaSource = parent.getMediaSource();
-        if (!mediaSource || !playbackController || _getSecondsToPlanEnd() !== 0) {
-            return;
-        }
-        let endInSeconds = NaN;
-        let isEndedHere = false;
-        if (mediaSource.readyState === 'ended') {
-            endInSeconds = mediaSource.duration;
-        } else if (_isEndOfStreamDue(mediaSource)) {
-            endInSeconds = _getLargestBufferedEnd(mediaSource) + END_SEEK_PAST_MEDIA_IN_SECONDS;
-        } else if (_holdsNoMediaToEnd(mediaSource)) {
-            const mediaEndInSeconds = _getLargestBufferedEnd(mediaSource);
-            endInSeconds = isNaN(mediaEndInSeconds) ? mediaSource.duration :
-                mediaEndInSeconds + END_SEEK_PAST_MEDIA_IN_SECONDS;
-            isEndedHere = true;
-        }
-        if (isNaN(endInSeconds)) {
-            return;
-        }
-        context._dodgeHandler.markPlaybackAtPlanEnd();
-        const timeInSeconds = playbackController.getTime();
-        if (isEndedHere && timeInSeconds === endInSeconds) {
-            endInSeconds -= END_SEEK_PAST_MEDIA_IN_SECONDS;
-        }
-        if (timeInSeconds !== endInSeconds) {
-            logger.info('The playhead clock got to the end of the plan, the element put at the end of its media from ' +
-                timeInSeconds);
-            playbackController.seek(endInSeconds, false, true);
-        }
-        if (isEndedHere) {
-            mediaSource.endOfStream();
-        }
-    }
-
-    // Whether StreamController's end of the media source will end it (MediaSourceController.signalEndOfStream): open,
-    // and every SourceBuffer idle and holding media.
-    function _isEndOfStreamDue(mediaSource) {
-        if (mediaSource.readyState !== 'open') {
-            return false;
-        }
-        const buffers = mediaSource.sourceBuffers || [];
-        for (let i = 0; i < buffers.length; i++) {
-            if (buffers[i].updating || buffers[i].buffered.length === 0) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    // Whether a SourceBuffer of an open media source holds nothing, none updating: after a seek of the viewer's past
-    // the end of the member's own content, the plan resumes in its trailing padding, which appends nothing.
-    // StreamController ends no such media source, so playToTheEnd ends it itself, at the end of the plan. The element
-    // is moved first, by an internal seek: ending the media source moves the element, which dash.js takes for a seek
-    // of the viewer's unless an internal seek is under way. The seek goes a millisecond short of its target where
-    // the element stands there already, since dash.js seeks nowhere for the element's own position.
-    function _holdsNoMediaToEnd(mediaSource) {
-        if (mediaSource.readyState !== 'open') {
-            return false;
-        }
-        const buffers = mediaSource.sourceBuffers || [];
-        let isEmpty = false;
-        for (let i = 0; i < buffers.length; i++) {
-            if (buffers[i].updating) {
-                return false;
-            }
-            isEmpty = isEmpty || buffers[i].buffered.length === 0;
-        }
-        return isEmpty;
-    }
-
-    // MediaSource.endOfStream() sets the duration to the largest end of what the SourceBuffers hold; NaN where none
-    // holds anything.
-    function _getLargestBufferedEnd(mediaSource) {
-        let endInSeconds = NaN;
-        const buffers = mediaSource.sourceBuffers;
-        for (let i = 0; i < buffers.length; i++) {
-            const ranges = buffers[i].buffered;
-            if (ranges.length === 0) {
-                continue;
-            }
-            const end = ranges.end(ranges.length - 1);
-            endInSeconds = isNaN(endInSeconds) ? end : Math.max(endInSeconds, end);
-        }
-        return endInSeconds;
     }
 
     /**
@@ -722,7 +476,7 @@ function DodgeBufferControllerOverride(config) {
 
     /**
      * A defended stream's playhead stalls before the picture runs out: at an open-GOP
-     * segment's end, Chrome's decoder could stop for good after an underflow (PLAY-3).
+     * segment's end, Chrome's decoder could stop for good after an underflow.
      * Not where the media ahead ends at a gap wider than smallGapLimit that more media
      * follows: dash.js's gap controller jumps that only from within gaps.threshold of it,
      * and its seek restarts the decoder anyway.
@@ -730,7 +484,7 @@ function DodgeBufferControllerOverride(config) {
      * @return {number}
      */
     function _getPlayheadStallThreshold(stallThreshold) {
-        const isDefended = dashHandler && dashHandler.getIsDefended && dashHandler.getIsDefended();
+        const isDefended = _isDefended();
         if (!isDefended || _isBeforeWideGap()) {
             return stallThreshold;
         }
@@ -745,7 +499,7 @@ function DodgeBufferControllerOverride(config) {
             return false;
         }
         const timeInSeconds = playbackController.getTime();
-        const ranges = _bufferedRanges();
+        const ranges = toRangePairs(getBufferedRanges(parent));
         let i = ranges.findIndex(([start, end]) => timeInSeconds >= start && timeInSeconds < end);
         if (i < 0) {
             return false;
@@ -758,9 +512,9 @@ function DodgeBufferControllerOverride(config) {
 
     /**
      * ABR's buffer state, and BUFFER_EMPTY and BUFFER_LOADED, follow the level the scheduler
-     * reads, measured against the playhead clock (PACE-11), so they change at the same point of
+     * reads, measured against the playhead clock, so they change at the same point of
      * the plan in every member of a set. Decided from real media, as the playhead's stall is,
-     * they followed each member's own segment lengths, and so did ABR's decisions (PLAY-3).
+     * they would follow each member's own segment lengths, and so would ABR's decisions.
      * @param {number} stallLevelInSeconds
      * @param {number} bufferLevelInSeconds
      * @return {number}
@@ -779,7 +533,7 @@ function DodgeBufferControllerOverride(config) {
      * @returns {boolean}
      */
     function isTrailingPhaseOpen() {
-        if (dashHandler && dashHandler.getIsTrailing && dashHandler.getIsTrailing()) {
+        if (dashHandler && dashHandler.getIsTrailing()) {
             return true;
         }
         return !!(completionDeferred || completionReleased);
@@ -789,8 +543,7 @@ function DodgeBufferControllerOverride(config) {
     // has cycles to request. After the last trailing cycle is requested it is not trailing either, with
     // nothing left.
     function _hasLeftTrailingPhase() {
-        return !!dashHandler && !(dashHandler.getIsTrailing && dashHandler.getIsTrailing()) &&
-            !!(dashHandler.hasUnrequestedCycles && dashHandler.hasUnrequestedCycles());
+        return !!dashHandler && !dashHandler.getIsTrailing() && !!dashHandler.hasUnrequestedCycles();
     }
 
     /**
@@ -814,11 +567,11 @@ function DodgeBufferControllerOverride(config) {
         // The plan has nothing left to fetch, where a longer member has its last segment in. The parent looks whether
         // the period is buffered at an append, which a member that trails no longer makes, and where its scheduler next
         // finds no request to send: left to that, the period's buffering, and in a source of several periods the next
-        // period's loading, came later in a member that trails. The parent's look is made here instead, once the
-        // appends under way have ended.
-        const generation = appendGeneration;
-        appendChain.then(() => {
-            if (generation === appendGeneration && !completionDeferred && dashHandler &&
+        // period's loading, would come later in a member that trails. The parent's look is made here instead, once
+        // the appends under way have ended.
+        const generation = appender.getGeneration();
+        appender.afterQueuedAppends(() => {
+            if (generation === appender.getGeneration() && !completionDeferred && dashHandler &&
                     !_parentGetIsBufferingCompleted.call(parent) && parent.segmentRequestingCompleted) {
                 logger.debug('Trailing cycles finished, looking whether the period is buffered');
                 parent.segmentRequestingCompleted(dashHandler.getCurrentIndex());
@@ -832,8 +585,7 @@ function DodgeBufferControllerOverride(config) {
      * deferral owns the completion from there and releases it itself.
      */
     function _releaseHeldCompletion() {
-        if (!completionHeld || !dashHandler || dashHandler.hasUnrequestedCycles() ||
-                (dashHandler.getIsTrailing && dashHandler.getIsTrailing())) {
+        if (!completionHeld || !dashHandler || dashHandler.hasUnrequestedCycles() || dashHandler.getIsTrailing()) {
             return;
         }
         completionHeld = false;
@@ -861,7 +613,7 @@ function DodgeBufferControllerOverride(config) {
         // A release whose append was under way when the buffer was cleared (a seek of the viewer's, a switch that
         // replaces the buffer) is media the clear takes out: it banks nothing, and leaves the first release after the
         // clear to set the variance from where its own media ends.
-        if (releaseGenerations.has(e.request) && releaseGenerations.get(e.request) !== appendGeneration) {
+        if (appender.isCutRelease(e.request)) {
             return;
         }
         const desiredDuration = chunk.representation.segmentDuration;
@@ -879,63 +631,11 @@ function DodgeBufferControllerOverride(config) {
     }
 
     /**
-     * Hold the duration of a defended source's open media source
-     * DURATION_PAST_MEDIA_IN_SECONDS past the later of the declared duration and
-     * the largest end of its media, until the end of the plan.
+     * Called once a released segment's append has ended (_onAppendEnded). Adds
+     * the difference between its nominal and its actual duration to the duration
+     * variance, which is negative where a segment is longer than segmentDuration;
+     * the first release after a clear sets the variance afresh instead.
      *
-     * WebKit's element ends where its playhead gets to the media source's
-     * duration, the media source open or not; Chrome's and Firefox's wait for the
-     * end of the stream. dash.js sets the duration the MPD gives, where a member's
-     * own media ends, which for a shorter member is before its trailing padding
-     * has gone out. With the duration held, the element waits at the end of its
-     * media in every browser, and MediaSource.endOfStream() brings the duration
-     * back to the end of the media.
-     *
-     * Called on every level update, so from the stream's first one on, and after
-     * an operation that MediaSource refuses a duration during (a SourceBuffer
-     * updating) has ended. Media that ends past the declared duration moves the
-     * duration only where less than END_SEEK_PAST_MEDIA_IN_SECONDS of it would be
-     * left past the media: a member's last audio frame often ends a few
-     * milliseconds past the declared duration, and following it would fire
-     * `durationchange` at the append that brings that member's media to its end.
-     */
-    function _keepDurationPastMedia() {
-        if (!(dashHandler && dashHandler.getIsDefended && dashHandler.getIsDefended())) {
-            return;
-        }
-        const mediaSource = parent.getMediaSource();
-        if (!mediaSource || mediaSource.readyState !== 'open') {
-            return;
-        }
-        const declaredInSeconds = streamInfo && streamInfo.manifestInfo ? streamInfo.manifestInfo.duration : NaN;
-        let mediaEndInSeconds = 0;
-        const buffers = mediaSource.sourceBuffers || [];
-        for (let i = 0; i < buffers.length; i++) {
-            if (buffers[i].updating) {
-                return;
-            }
-            const ranges = buffers[i].buffered;
-            if (ranges.length > 0) {
-                mediaEndInSeconds = Math.max(mediaEndInSeconds, ranges.end(ranges.length - 1));
-            }
-        }
-        let endInSeconds = isFinite(declaredInSeconds) ? declaredInSeconds : 0;
-        if (mediaEndInSeconds + END_SEEK_PAST_MEDIA_IN_SECONDS > endInSeconds + DURATION_PAST_MEDIA_IN_SECONDS) {
-            endInSeconds = mediaEndInSeconds;
-        }
-        const durationInSeconds = endInSeconds + DURATION_PAST_MEDIA_IN_SECONDS;
-        if (endInSeconds > 0 && !(mediaSource.duration >= durationInSeconds)) {
-            logger.debug('The media source\'s duration put past the end of the media, at ' + durationInSeconds);
-            mediaSource.duration = durationInSeconds;
-        }
-    }
-
-    /**
-     * Called after a non-trailing buffer cycle completes. Increments the mock
-     * buffer by the difference between the nominal and actual segment duration,
-     * absorbing variance. The value can be negative when a segment is slightly
-     * longer than segmentDuration.
-     * 
      * The segment's release credit ends here, as its real duration and the
      * variance take its place, so the level does not move.
      * @param {Object} e
@@ -947,7 +647,7 @@ function DodgeBufferControllerOverride(config) {
         if (e.request) {
             releaseCredits.delete(e.request);
         }
-        // The trailing phase begins when the last content cycle is requested (END-1), so the last segment's
+        // The trailing phase begins when the last content cycle is requested, so the last segment's
         // append can end in it: that adds the segment's variance to what the phase carries. Only a content
         // cycle requested after a seek out of the phase leaves it.
         if (_hasLeftTrailingPhase()) {
@@ -957,15 +657,17 @@ function DodgeBufferControllerOverride(config) {
                 _leaveTrailingPhase();
             }
         }
-        
-        const rebasedInSeconds = isVarianceStale || isBeforeFirstRelease ? _getVarianceFromEnd(e.request) : NaN;
-        isVarianceStale = false;
+
+        // Trailing padding credited before this append ended stays credited: which of the two comes first is each
+        // member's own timing.
+        const rebasedInSeconds = staleMockBufferInSeconds !== null || isBeforeFirstRelease ?
+            _getVarianceFromEnd(e.request) : NaN;
+        staleMockBufferInSeconds = null;
         isBeforeFirstRelease = false;
         if (isNaN(rebasedInSeconds)) {
-            currentMockBuffer += e.representation.segmentDuration - e.actualDuration;
+            mockBufferInSeconds += e.representation.segmentDuration - e.actualDuration;
         } else {
-            currentMockBuffer = rebasedInSeconds;
-            trailingCreditInSeconds = 0;
+            mockBufferInSeconds = rebasedInSeconds + _getTrailingCreditInSeconds();
         }
         _syncMockBuffer();
         // Report the corrected level.
@@ -1008,7 +710,7 @@ function DodgeBufferControllerOverride(config) {
      */
     function hasBufferAtTime(time) {
         const gaps = settings.get().streaming.gaps;
-        const isDefended = !!(dashHandler && dashHandler.getIsDefended && dashHandler.getIsDefended());
+        const isDefended = _isDefended();
         if (isDefended && _isBeyondKeptMedia(time)) {
             return false;
         }
@@ -1018,15 +720,15 @@ function DodgeBufferControllerOverride(config) {
         if (isDefended && _isPastFinishedPlan(time)) {
             return true;
         }
-        if (isDefended && gaps.jumpGaps && parent.getRangeAt && !_hasMediaBefore(time) &&
+        if (isDefended && gaps.jumpGaps && !_hasMediaBefore(time) &&
                 time < _getNominalStartOfFirstMedia()) {
             return false;
         }
         if (isDefended) {
             const toleranceInSeconds = gaps.jumpGaps ? gaps.smallGapLimit : 0;
-            const last = _getLastBufferedRange(toleranceInSeconds);
+            const last = getLastRange(getBufferedRanges(parent), toleranceInSeconds);
             if (last && time >= last.start) {
-                return time < _bridgeUpgrade(last.end, toleranceInSeconds) + _getReleaseCreditInSeconds() +
+                return time < appender.bridgeUpgrade(last.end, toleranceInSeconds) + _getReleaseCreditInSeconds() +
                     _getCountedMockBufferInSeconds();
             }
             // A shorter member resumed in the trailing padding of a period shorter than its set's holds no media there,
@@ -1040,7 +742,7 @@ function DodgeBufferControllerOverride(config) {
         if (_parentHasBufferAtTime.call(parent, time)) {
             return true;
         }
-        if (!isDefended || !gaps.jumpGaps || !parent.getRangeAt) {
+        if (!isDefended || !gaps.jumpGaps) {
             return false;
         }
         const nextStartInSeconds = _getNominalStartOfNextMedia(time);
@@ -1071,8 +773,8 @@ function DodgeBufferControllerOverride(config) {
      * @param {number} timeInSeconds
      */
     function playFromKeptTarget(timeInSeconds) {
-        const isDefended = !!(dashHandler && dashHandler.getIsDefended && dashHandler.getIsDefended());
-        if (!isDefended || !playbackController || !parent.getRangeAt || !_isAudioOrVideo()) {
+        const isDefended = _isDefended();
+        if (!isDefended || !playbackController || !_isAudioOrVideo()) {
             return;
         }
         // dash.js's own setSeekTarget: through `parent`, FactoryMaker's merge reaches this override's, which takes a
@@ -1081,7 +783,7 @@ function DodgeBufferControllerOverride(config) {
         if (parent.getRangeAt(timeInSeconds, 0)) {
             return;
         }
-        const startInSeconds = _getNextMediaStartInSeconds(timeInSeconds);
+        const startInSeconds = getNextRangeStart(getBufferedRanges(parent), timeInSeconds);
         if (isNaN(startInSeconds)) {
             _parentSetSeekTarget.call(parent, timeInSeconds);
             return;
@@ -1095,20 +797,18 @@ function DodgeBufferControllerOverride(config) {
 
     // dash.js moves the element to a seek's target for audio and video only (BufferController._adjustSeekTarget).
     function _isAudioOrVideo() {
-        return type === 'audio' || type === 'video';
+        return type === Constants.AUDIO || type === Constants.VIDEO;
     }
 
     // Whether `time` lies at the end of a plan that has gone out in full, or past it (DashHandler).
     function _isPastFinishedPlan(time) {
-        const representation = representationController && representationController.getCurrentRepresentation ?
-            representationController.getCurrentRepresentation() : null;
-        return !!(dashHandler && dashHandler.isPastFinishedPlan && dashHandler.isPastFinishedPlan(representation, time));
+        const representation = _getCurrentRepresentation();
+        return !!dashHandler && dashHandler.isPastFinishedPlan(representation, time);
     }
 
     // Whether media is buffered that ends at or before `time`.
     function _hasMediaBefore(time) {
-        const sink = parent.getBuffer ? parent.getBuffer() : null;
-        const ranges = sink && sink.getAllBufferRanges ? sink.getAllBufferRanges() : null;
+        const ranges = getBufferedRanges(parent);
         return !!ranges && ranges.length > 0 && ranges.end(0) <= time;
     }
 
@@ -1116,32 +816,19 @@ function DodgeBufferControllerOverride(config) {
     // to the representation's segments, a few frames either side of which a member's own encoding puts it. NaN with
     // no such range or no segment duration.
     function _getNominalStartOfNextMedia(time) {
-        return _getNominalStartOfMediaAt(_getNextMediaStartInSeconds(time));
+        return _getNominalStartOfMediaAt(getNextRangeStart(getBufferedRanges(parent), time));
     }
 
     // The nominal start of the segment whose media is the first buffered: NaN with nothing buffered.
     function _getNominalStartOfFirstMedia() {
-        const sink = parent.getBuffer ? parent.getBuffer() : null;
-        const ranges = sink && sink.getAllBufferRanges ? sink.getAllBufferRanges() : null;
+        const ranges = getBufferedRanges(parent);
         return _getNominalStartOfMediaAt(ranges && ranges.length > 0 ? ranges.start(0) : NaN);
-    }
-
-    // Where the first buffered range after `time` starts: NaN with none.
-    function _getNextMediaStartInSeconds(time) {
-        const sink = parent.getBuffer ? parent.getBuffer() : null;
-        const ranges = sink && sink.getAllBufferRanges ? sink.getAllBufferRanges() : null;
-        for (let i = 0; ranges && i < ranges.length; i++) {
-            if (ranges.start(i) > time) {
-                return ranges.start(i);
-            }
-        }
-        return NaN;
     }
 
     // The nominal start of the segment whose media starts at `startInSeconds`.
     function _getNominalStartOfMediaAt(startInSeconds) {
         const duration = _getNominalDurationInSeconds();
-        const periodStartInSeconds = streamInfo && streamInfo.start > 0 ? streamInfo.start : 0;
+        const periodStartInSeconds = _getPeriodStartInSeconds();
         if (isNaN(startInSeconds) || !(duration > 0)) {
             return NaN;
         }
@@ -1157,14 +844,12 @@ function DodgeBufferControllerOverride(config) {
      */
     function _isBeyondKeptMedia(time) {
         const dodgeHandler = context._dodgeHandler;
-        const seekFromInSeconds = dodgeHandler && dodgeHandler.getViewerSeekFrom ?
-            dodgeHandler.getViewerSeekFrom() : NaN;
+        const seekFromInSeconds = dodgeHandler ? dodgeHandler.getViewerSeekFrom() : NaN;
         // Asked more than once at one seek, so only ever raised: the same answer each time.
         if (isNaN(highestSeekFromInSeconds) || seekFromInSeconds > highestSeekFromInSeconds) {
             highestSeekFromInSeconds = seekFromInSeconds;
         }
-        const representation = representationController && representationController.getCurrentRepresentation ?
-            representationController.getCurrentRepresentation() : null;
+        const representation = _getCurrentRepresentation();
         const segmentInSeconds = representation && representation.segmentDuration > 0 ?
             representation.segmentDuration : 0;
         return time < highestSeekFromInSeconds - settings.get().streaming.buffer.bufferToKeep + segmentInSeconds;
@@ -1184,11 +869,10 @@ function DodgeBufferControllerOverride(config) {
      * @private
      */
     function _isFollowedByLoadingPeriod() {
-        if (!streamInfo || streamInfo.isLast !== false || !dashHandler || !dashHandler.isDefendedPlanFinished) {
+        if (!streamInfo || streamInfo.isLast !== false || !dashHandler) {
             return false;
         }
-        const representation = representationController && representationController.getCurrentRepresentation ?
-            representationController.getCurrentRepresentation() : null;
+        const representation = _getCurrentRepresentation();
         return dashHandler.isDefendedPlanFinished(representation, NaN);
     }
 
@@ -1202,30 +886,12 @@ function DodgeBufferControllerOverride(config) {
      * @returns {Array}
      */
     function getAllRangesWithSafetyFactor(seekTime) {
-        const isDefended = !!(dashHandler && dashHandler.getIsDefended && dashHandler.getIsDefended());
+        const isDefended = _isDefended();
         if (!isDefended) {
             return _parentGetAllRangesWithSafetyFactor.call(parent, seekTime);
         }
         highestSeekFromInSeconds = NaN;
         return _parentGetAllRangesWithSafetyFactor.call(parent, NaN);
-    }
-
-    /**
-     * The last buffered range, holes up to `toleranceInSeconds` bridged; null when nothing is buffered.
-     * @param {number} toleranceInSeconds
-     * @returns {{start: number, end: number}|null}
-     */
-    function _getLastBufferedRange(toleranceInSeconds) {
-        const sink = parent.getBuffer ? parent.getBuffer() : null;
-        const ranges = sink && sink.getAllBufferRanges ? sink.getAllBufferRanges() : null;
-        if (!ranges || ranges.length === 0) {
-            return null;
-        }
-        let startInSeconds = ranges.start(ranges.length - 1);
-        for (let i = ranges.length - 2; i >= 0 && startInSeconds - ranges.end(i) <= toleranceInSeconds; i--) {
-            startInSeconds = ranges.start(i);
-        }
-        return { start: startInSeconds, end: ranges.end(ranges.length - 1) };
     }
 
     /**
@@ -1235,7 +901,7 @@ function DodgeBufferControllerOverride(config) {
      * media kept through a seek, whose variance the mock buffer still holds.
      */
     function _getVarianceFromEnd(request) {
-        if (!request || !parent.getRangeAt || isNaN(request.startTime) || !(request.duration > 0)) {
+        if (!request || isNaN(request.startTime) || !(request.duration > 0)) {
             return NaN;
         }
         const nominalEndInSeconds = request.startTime + request.duration;
@@ -1257,12 +923,13 @@ function DodgeBufferControllerOverride(config) {
      * @returns {boolean}
      */
     function isTrailingIndexCredited(trailingIndex) {
-        return creditedTrailingIndices.has(trailingIndex);
+        return trailingCredits.has(trailingIndex);
     }
 
     /**
-     * Called when a padding cycle is finished. Increment the mock buffer for
-     * trailing cycles; reset it if trailing ended due to a seek.
+     * Called when a padding cycle's response is in. Credits a trailing buffer
+     * directive's trailing index; a padding cycle of the content after a seek out
+     * of the trailing phase leaves the phase.
      *
      * A trailing buffer directive credits a nominal segment once for the trailing index
      * it releases. A switch in the trailing padding resumes bursts back and requests
@@ -1285,10 +952,9 @@ function DodgeBufferControllerOverride(config) {
             return;
         }
 
-        if (e.buffer && e.trailingIndex >= 0 && !creditedTrailingIndices.has(e.trailingIndex)) {
-            creditedTrailingIndices.add(e.trailingIndex);
-            currentMockBuffer += e.representation.segmentDuration;
-            trailingCreditInSeconds += e.representation.segmentDuration;
+        if (e.buffer && e.trailingIndex >= 0 && !trailingCredits.has(e.trailingIndex)) {
+            trailingCredits.set(e.trailingIndex, e.representation.segmentDuration);
+            mockBufferInSeconds += e.representation.segmentDuration;
             _syncMockBuffer();
             // Report it at once, as an appended segment's level is reported: the
             // audio scheduler's target reads the video level last reported.
@@ -1300,62 +966,38 @@ function DodgeBufferControllerOverride(config) {
         // final cycle, and this is that cycle's response. Nothing is left to
         // fetch, so release the completion the getter above has been hiding.
         if (completionDeferred &&
-                dashHandler && dashHandler.getIsTrailing && !dashHandler.getIsTrailing()) {
+                dashHandler && !dashHandler.getIsTrailing()) {
             _releaseBufferingCompleted();
         }
     }
 
     /**
-     * Override init fragment loading for alternate representation init cycles.
-     * The defense can provide init cycles that fetch another representation's
-     * init segment so it can later be used in quality overrides. Those inits
-     * must be cached under the alternate representation's ID but not
-     * appended to the home SourceBuffer.
-     *
-     * We detect the alternate case by chunk.homeRepresentationId: the override
-     * in DodgeDashHandlerOverride sets it when cycle.quality resolves to a
-     * different representation than the home representation. For alternate
-     * inits we save to Dodge's cache; for normal inits we save + delegate.
+     * An init segment, cached for quality overrides and appended unless it is an alternate representation's
+     * (buffer/SegmentAppender.js). A home init segment can lift the completion a switch's old representation deferred
+     * (_onHomeInit).
+     * @param {Object} e
+     * @returns {Promise|undefined}
      */
     function _onInitFragmentLoaded(e) {
         const chunk = e.chunk;
-        if (chunk && chunk.homeRepresentationId) {
-            altInitCache.set(chunk.representation.id, chunk);
-            return;
-        }
-        if (chunk && chunk.representation) {
-            altInitCache.set(chunk.representation.id, chunk);
+        if (chunk && chunk.representation && !chunk.homeRepresentationId) {
             _onHomeInit(chunk.representation.id);
         }
-
-        const generation = appendGeneration;
-        const isCut = () => generation !== appendGeneration;
-        appendChain = appendChain
-            .then(() => {
-                // SourceBufferSink drops a chunk's bytes when its append fails.
-                const bytes = chunk ? chunk.bytes : null;
-                return _handOverWhenIdle(() => (isCut() ? undefined : _handOver(chunk,
-                    () => _parentOnInitFragmentLoaded.call(parent, e))))
-                    .then(() => _appendAgainWhileNoRoom(chunk, bytes, null, isCut));
-            })
-            .catch((err) => {
-                // One failed release must not poison the chain for the rest.
-                logger.warn('Init fragment append failed, defense may not progress: ' + (err && err.message ? err.message : err));
-            });
-        return appendChain;
+        return appender.appendInitSegment(e);
     }
 
     /**
-     * A home init segment: at a switch outside the trailing phase, the deferral the representation left had set goes.
-     * Which padding trails at the end of a plan is the representation's: a member's own segment can be the last
-     * request of the final cycle group at one representation and not at another. A deferral that plan set and a
-     * seek left in place waits for trailing padding the plan of the new representation may not have, and the
-     * member's playback would never end; where it has some, its trailing phase defers the completion again.
+     * A home init segment for another representation, outside the trailing phase, lifts the completion deferred for
+     * the trailing padding of the representation before. Which padding trails at the end of a plan is the
+     * representation's: a member's own segment can be the last request of the final cycle group at one representation
+     * and not at another. A deferral that plan set and a seek left in place waits for trailing padding the plan of the
+     * new representation may not have, and the member's playback would never end; where it has some, its trailing
+     * phase defers the completion again.
      * @param {string} representationId
      */
     function _onHomeInit(representationId) {
         if (homeInitRepresentationId !== null && representationId !== homeInitRepresentationId && completionDeferred &&
-                dashHandler && dashHandler.getIsTrailing && !dashHandler.getIsTrailing()) {
+                dashHandler && !dashHandler.getIsTrailing()) {
             logger.debug('Lifting the completion deferred for the trailing padding of ' + homeInitRepresentationId +
                 ', which the switch to ' + representationId + ' leaves unfetched');
             completionDeferred = false;
@@ -1364,38 +1006,22 @@ function DodgeBufferControllerOverride(config) {
     }
 
     /**
-     * Releases are serialized. The event bus does not await its handlers, so
-     * a flush that releases several segments starts every handler back to back.
-     * Without a chain, the quality override sandwich below (changeType, alternate
-     * init, media, changeType, home init) interleaves with the next release:
-     * media lands under the alternate codec, before its own init segment, and
-     * out of segment order. Serializing keeps each release whole and preserves
-     * the order the events were fired in, which DodgeHandler has already sorted
-     * by segment index.
+     * A released segment: counted in the level from now (_creditRelease) and appended in release order
+     * (buffer/SegmentAppender.js). A release whose append ended without onBufferCycleLoaded (it failed, stalled or
+     * measured nothing) gives its credit back.
+     * @param {Object} e
+     * @returns {Promise}
      */
     function _onMediaFragmentLoaded(e) {
         _creditRelease(e);
-        const generation = appendGeneration;
-        if (e.request) {
-            releaseGenerations.set(e.request, generation);
-        }
-        appendChain = appendChain
-            .then(() => (generation === appendGeneration ? _appendMediaFragment(e, generation) : undefined))
-            .catch((err) => {
-                // One failed release must not poison the chain for the rest.
-                logger.warn('Media fragment append failed, defense may not progress: ' + (err && err.message ? err.message : err));
-            })
-            // A release whose append ended without onBufferCycleLoaded (it failed,
-            // stalled or measured nothing) gives its credit back.
-            .then(() => _endReleaseCredit(e.request));
-        return appendChain;
+        return appender.appendRelease(e, () => _endReleaseCredit(e.request));
     }
 
     /**
      * Count a segment a buffer directive released in the level now, at its response:
      * the scheduler's next tick is due a wait after the response, and the append
      * may not have ended by then, on a member's own schedule.
-     * 
+     *
      * Only the releases whose append corrects the mock buffer by their real
      * duration (BufferController._onAppended): onBufferCycleLoaded ends the credit
      * where that correction begins.
@@ -1403,7 +1029,7 @@ function DodgeBufferControllerOverride(config) {
     function _creditRelease(e) {
         const chunk = e.chunk;
         const request = e.request;
-        if (!dashHandler || !dashHandler.getIsDefended || !dashHandler.getIsDefended() || !request ||
+        if (!_isDefended() || !request ||
                 !request.buffer || request.trail || !chunk || chunk.segmentType !== HTTPRequest.MEDIA_SEGMENT_TYPE ||
                 !chunk.representation || !(chunk.representation.segmentDuration > 0)) {
             return;
@@ -1424,10 +1050,10 @@ function DodgeBufferControllerOverride(config) {
 
     // The end of the media the level's real part counts, which a release's append moves: the end of what the
     // SourceBuffer holds, or, for a period ahead of the playhead, its own media from its start, none before its first
-    // segment has gone in (_getOwnMediaEndInSeconds). Measured against the SourceBuffer's end there, the credit gave
-    // way as the period's first segment went in while its own media still counted none, and, with a hole after the
-    // earlier period's media, by the hole too: the level dipped in a member whose append was under way at a tick
-    // and not in a set-mate whose append had ended.
+    // segment has gone in (_getOwnMediaEndInSeconds). Measured against the SourceBuffer's end there, the credit would
+    // give way as the period's first segment goes in while its own media still counts none, and, with a hole after
+    // the earlier period's media, by the hole too: the level would dip in a member whose append is under way at a
+    // tick and not in a set-mate whose append has ended.
     function _getCountedEndInSeconds() {
         const timeInSeconds = playbackController ? playbackController.getTime() : NaN;
         if (_isAheadOfPlayhead(timeInSeconds)) {
@@ -1438,11 +1064,10 @@ function DodgeBufferControllerOverride(config) {
     }
 
     // With nothing buffered, after a seek that cleared the buffer, where the level counts the media from: the nominal
-    // start the plan resumed for (_reportBufferedEnd). Counted from 0, a release's credit fell by the whole of its
-    // media's position once its append's first frames were in, and the clock stood until the append had ended.
+    // start the plan resumed for (_reportBufferedEnd). Counted from 0, a release's credit would fall by the whole of
+    // its media's position once its append's first frames are in, and the clock would stand until the append ends.
     function _getBufferedEndInSeconds() {
-        const sink = parent.getBuffer ? parent.getBuffer() : null;
-        const ranges = sink && sink.getAllBufferRanges ? sink.getAllBufferRanges() : null;
+        const ranges = getBufferedRanges(parent);
         if (ranges && ranges.length > 0) {
             return ranges.end(ranges.length - 1);
         }
@@ -1472,456 +1097,27 @@ function DodgeBufferControllerOverride(config) {
     }
 
     /**
-     * Override media fragment loading to handle quality override cycles.
-     * When a chunk carries a homeRepresentationId, the media bytes come from
-     * an alternate representation and require the matching init segment.
-     * 
-     * Sandwich the media append between changeType() + init segment switches:
-     *   changeType(alt) -> append(altInit) -> append(media)
-     *   -> changeType(home) -> append(homeInit)
-     * 
-     * The changeType() calls reset the SourceBuffer's parser state to
-     * WAITING_FOR_SEGMENT so each init is parsed as an initialization segment
-     * rather than as a (malformed) media segment.
-     * 
-     * Stalls if either init is missing. When changeType is available
-     * (capability supported AND setting enabled), wraps the sandwich with
-     * changeType calls; otherwise appends init/media/init without them.
-     */
-    async function _appendMediaFragment(e, generation) {
-        const isCut = () => generation !== appendGeneration;
-        const chunk = e.chunk;
-        if (chunk && chunk.representation && chunk.segmentType === HTTPRequest.MEDIA_SEGMENT_TYPE) {
-            // A fresh append of this index replaces whatever copy was there:
-            // record its bandwidth, forget any earlier rewrite; _closeHole/_shiftOverlap
-            // below re-add it to movedBack if they rewrite this copy.
-            appendedBandwidths.set(chunk.index, chunk.representation.bandwidth);
-            movedBack.delete(chunk.index);
-        }
-
-        if (chunk.homeRepresentationId) {
-            const alternateRepId = chunk.representation.id;
-            const homeRepId = chunk.homeRepresentationId;
-
-            const alternateInit = altInitCache.get(alternateRepId)
-                || parent.getInitChunkFromCache(alternateRepId);
-            const homeInit = altInitCache.get(homeRepId)
-                || parent.getInitChunkFromCache(homeRepId);
-
-            if (!alternateInit || !homeInit) {
-                logger.warn('Init segment not cached for quality override (alternate=' + alternateRepId + ', home=' + homeRepId + '), stalling to preserve defense');
-                return;
-            }
-
-            const useChangeType = capabilities && capabilities.supportsChangeType()
-                && settings.get().streaming.buffer.useChangeType;
-
-            const alternateRep = alternateInit.representation;
-            const homeRep = homeInit.representation;
-            if (useChangeType && (!alternateRep || !homeRep)) {
-                logger.warn('Init segment missing representation reference for quality override and useChangeType is enabled, stalling to preserve defense');
-                return;
-            }
-
-            try {
-                if (useChangeType) {
-                    await parent.changeType(alternateRep);
-                }
-                await _appendWithRoom(() => alternateInit, null, isCut);
-                if (isCut()) {
-                    return;
-                }
-
-                // That append made StreamProcessor record the alternate
-                // representation as the one the SourceBuffer is initialized for,
-                // and start the schedule timer. Put the home representation back
-                // before yielding again: a tick that ran now would see the home
-                // representation as needing an init segment, find its init cycles
-                // used up, and replay the whole sequence on the wire. This runs in
-                // the microtask that follows the append, so it lands ahead of the
-                // timer. The home init append below records the same thing again.
-                _setLastInitializedRepresentation(homeRepId);
-
-                // Quality-override media (a segment fetched from a sibling rung)
-                // gets hole closing too.
-                await _appendWithRoom(() => {
-                    const overrideChunk = _closeHole(chunk);
-                    _beginReleaseAppend(e.request);
-                    return overrideChunk;
-                }, e.request, isCut);
-                if (isCut()) {
-                    return;
-                }
-                if (useChangeType) {
-                    await parent.changeType(homeRep);
-                }
-                await _appendWithRoom(() => homeInit, null, isCut);
-            } catch (err) {
-                logger.warn('Quality override failed; defense may not progress: ' + (err && err.message ? err.message : err));
-            }
-            return;
-        }
-        
-        // The normal path: every media segment goes through _closeHole
-        // (a no-op unless video, defended, and a hole or overlap).
-        return _appendWithRoom(() => {
-            const appendedChunk = _closeHole(chunk);
-            _beginReleaseAppend(e.request);
-            return appendedChunk;
-        }, e.request, isCut);
-    }
-
-    /**
-     * Append a chunk of the chain once the SourceBuffer is idle, and again while it
-     * has no room for it (_appendAgainWhileNoRoom). `prepare` gives the chunk, once.
-     *
-     * @param {function(): Object} prepare - Gives the chunk to append.
-     * @param {Object|null} request - The request that fetched it.
-     * @param {function(): boolean} isCut - Whether a clear of the buffer has come since it was chained.
-     * @returns {Promise}
-     */
-    async function _appendWithRoom(prepare, request, isCut) {
-        let chunk = null;
-        let bytes = null;
-        await _handOverWhenIdle(() => {
-            if (isCut()) {
-                return undefined;
-            }
-            chunk = prepare();
-            // SourceBufferSink drops a chunk's bytes when its append fails.
-            bytes = chunk.bytes;
-            return _handOver(chunk, () => parent.appendToBuffer(chunk, request));
-        });
-        return _appendAgainWhileNoRoom(chunk, bytes, request, isCut);
-    }
-
-    /**
-     * Hand a chunk of the chain to the SourceBuffer, marked as the chain's while
-     * its append is under way, so that _handleAppendedError takes over a
-     * QuotaExceededError of the chain's chunks alone. An init segment's chunk is
-     * appended again as the same object, so the marks are counted.
-     *
-     * @param {Object} chunk - The chunk.
-     * @param {function(): Promise} append - Begins its append.
-     * @returns {Promise}
-     */
-    function _handOver(chunk, append) {
-        handedOver.set(chunk, (handedOver.get(chunk) || 0) + 1);
-        const forget = () => {
-            const left = handedOver.get(chunk) - 1;
-            if (left > 0) {
-                handedOver.set(chunk, left);
-            } else {
-                handedOver.delete(chunk);
-            }
-        };
-        return Promise.resolve(append()).then(forget, (err) => {
-            forget();
-            throw err;
-        });
-    }
-
-    /**
-     * The SourceBuffer's buffered ranges, as [start, end] pairs.
-     *
-     * @returns {Array<Array<number>>}
-     */
-    function _bufferedRanges() {
-        const sink = parent.getBuffer ? parent.getBuffer() : null;
-        const ranges = sink && sink.getAllBufferRanges ? sink.getAllBufferRanges() : null;
-        const list = [];
-        for (let i = 0; ranges && i < ranges.length; i++) {
-            list.push([ranges.start(i), ranges.end(i)]);
-        }
-        return list;
-    }
-
-    /**
-     * Where a clear for room ends: QUOTA_KEEP_BEHIND_IN_SECONDS behind the playhead, and before the segment the
-     * playhead plays. MSE's removal runs on to the next keyframe after the end of the range it is given, so a clear
-     * ending inside that segment would take its frames out to its end, and the picture would skip a segment. dash.js's
-     * own clear keeps it (getClearRanges, from the start time of the request at the playhead). A segment's first frame
-     * sits within half a segment of its nominal start, so the segment the playhead plays begins after the nominal start
-     * of the segment that holds the time half a segment before the playhead, less half a segment: the clear ends there,
-     * where the next keyframe is that segment's or an earlier one's.
-     * @param {number} playheadInSeconds
-     * @return {number}
-     * @private
-     */
-    function _getQuotaClearEndInSeconds(playheadInSeconds) {
-        const keptBehindEndInSeconds = playheadInSeconds - QUOTA_KEEP_BEHIND_IN_SECONDS;
-        const durationInSeconds = _getNominalDurationInSeconds();
-        if (!(durationInSeconds > 0)) {
-            return keptBehindEndInSeconds;
-        }
-        const halfInSeconds = durationInSeconds / 2;
-        return Math.min(keptBehindEndInSeconds, _getNominalStartInSeconds(playheadInSeconds - halfInSeconds) - halfInSeconds);
-    }
-
-    /**
-     * Append again a chunk the SourceBuffer had no room for.
-     *
-     * dash.js answers a QuotaExceededError by lowering the buffer targets for good,
-     * stopping the scheduler, and resuming at the segment that did not fit. When
-     * the error comes depends on a member's own bytes, so the members of a set
-     * would schedule apart from then on. For a defended stream, the media behind
-     * the playhead is cleared but for the segment at the playhead and at least
-     * QUOTA_KEEP_BEHIND_IN_SECONDS, which changes nothing a request waits on, and
-     * the chunk is tried again, at once and then every QUOTA_RETRY_IN_MS while
-     * there is still no room.
-     *
-     * Meanwhile the chain holds what comes after the chunk, and the plan keeps
-     * its timing: the scheduler reads the mock buffer, which credits a segment
-     * from its release (_creditRelease). Only the real playhead can run out.
-     */
-    async function _appendAgainWhileNoRoom(chunk, bytes, request, isCut) {
-        let isNoRoomLogged = false;
-        for (let tries = 0; chunk && quotaRejected.has(chunk); tries++) {
-            quotaRejected.delete(chunk);
-            // At once, so that a chunk kept to be appended again later, an init segment's, has its bytes whatever
-            // ends the tries.
-            chunk.bytes = bytes;
-            if (isCut()) {
-                return;
-            }
-            if (tries > 0) {
-                await new Promise((resolve) => setTimeout(resolve, QUOTA_RETRY_IN_MS));
-                if (isCut()) {
-                    return;
-                }
-            }
-            const playheadInSeconds = playbackController.getTime();
-            const behindEndInSeconds = _getQuotaClearEndInSeconds(playheadInSeconds);
-            const ranges = _bufferedRanges();
-            const canClear = ranges.length > 0 && ranges[0][0] < behindEndInSeconds;
-            if (!canClear && !ranges.some(range => range[1] > playheadInSeconds) && !isNoRoomLogged) {
-                // Nothing behind the playhead to clear and nothing ahead of it to play: the stream's own media will
-                // make no room. dash.js's answer would lower its buffer targets for good at this member's own moment,
-                // so the chain holds the segment and tries again while the plan goes on, until a seek or a switch.
-                isNoRoomLogged = true;
-                logger.error('The SourceBuffer has no room for ' + type + ' segment ' + chunk.index + ' with nothing ' +
-                    'buffered around the playhead; holding it and trying again every ' + QUOTA_RETRY_IN_MS + ' ms');
-            }
-            if (canClear) {
-                await parent.clearBuffers([{ start: 0, end: behindEndInSeconds }]);
-            }
-            await _handOverWhenIdle(() => {
-                if (isCut()) {
-                    return undefined;
-                }
-                return _handOver(chunk, () => parent.appendToBuffer(chunk, request));
-            });
-        }
-    }
-
-    /**
-     * An append ended in an error. A QuotaExceededError of a chunk the append
-     * chain handed over, in a defended stream, is answered by appending the
-     * chunk again (_appendAgainWhileNoRoom), with the buffer targets left as
-     * they are; every other error is dash.js's, an append dash.js makes itself
-     * (an init segment from its cache) included.
-     *
+     * An append ended in an error: a QuotaExceededError of a defended stream's release is the appender's to answer
+     * (buffer/SegmentAppender.js), every other error dash.js's.
      * @param {Object} e - BufferController's append result, with its error.
      */
     function _handleAppendedError(e) {
-        if (e.error && e.error.code === QUOTA_EXCEEDED_ERROR_CODE && handedOver.has(e.chunk) && dashHandler &&
-                dashHandler.getIsDefended && dashHandler.getIsDefended()) {
-            logger.warn('The SourceBuffer has no room for ' + type + ' segment ' + (e.chunk ? e.chunk.index : '') +
-                '; clearing the media behind the playhead and appending it again, the buffer targets kept');
-            quotaRejected.add(e.chunk);
-            return;
+        if (!appender.takesAppendedError(e)) {
+            _parentHandleAppendedError.call(parent, e);
         }
-        _parentHandleAppendedError.call(parent, e);
     }
 
-    // SourceBufferSink.abort(), which every quality switch calls, empties the sink's queue of appends without settling
-    // them, and the chain waits for each append it hands over. An append handed over while the SourceBuffer is busy
-    // (dash.js's pruning removes media every bufferPruningInterval) waits in that queue and could be dropped there, the
-    // chain then waiting for good; handed over once the SourceBuffer is idle it begins at once, and an abort waits for
-    // it to end. The check and the hand-over run in one task, so no remove begins between them. updateend ends every
-    // operation of a SourceBuffer, and the sink's own appends wait for it too.
-    function _handOverWhenIdle(handOver) {
-        const sink = parent.getBuffer ? parent.getBuffer() : null;
-        const sourceBuffer = sink && sink.getBuffer ? sink.getBuffer() : null;
-        if (!sourceBuffer || !sourceBuffer.updating || typeof sourceBuffer.addEventListener !== 'function') {
-            return handOver();
-        }
-        return new Promise((resolve) => {
-            const onUpdateEnd = () => {
-                if (!sourceBuffer.updating) {
-                    sourceBuffer.removeEventListener('updateend', onUpdateEnd);
-                    resolve();
-                }
-            };
-            sourceBuffer.addEventListener('updateend', onUpdateEnd);
-        }).then(() => _handOverWhenIdle(handOver));
-    }
-
-    /**
-     * A segment the runtime fetched again after a resume, already in the buffer
-     * at another representation (DodgeHandler._collectUpgrade). Appended in
-     * place of the buffered copy when it is a better one, a higher bandwidth,
-     * and the decoder cannot have read it yet: the bytes were downloaded either
-     * way. It goes straight into the SourceBuffer, behind the releases already
-     * queued, so no append event fires and the scheduler does not hear of it;
-     * what it changes in the buffered time is taken back out of the mock
-     * buffer once it is in, so the plan's timing stays as it was.
-     *
-     * The copy must also end where the next buffered segment begins.
-     * Representations that do not share frame boundaries end a higher
-     * representation's segment after a lower representation's next one begins,
-     * and overwriting that segment's first frame takes it out of the buffer; so
-     * does overwriting a first frame the hole closer moved back. While the next
-     * segment is buffered that way the copy is held, and it goes in behind that
-     * segment's own better copy, from the same representation.
-     *
-     * Caller: DodgeHandler._collectUpgrade, with a segment re-downloaded after a
-     * quality switch (a "demoted" refetch whose bytes would otherwise be discarded
-     * as padding). Returns whether it went into the SourceBuffer now.
-     *
-     * @param {Object} chunk - The whole segment.
-     * @returns {Promise<boolean>} Whether it was appended now.
-     */
-    function appendUpgrade(chunk) {
-        // sink: dash.js's SourceBufferSink (wraps the MSE SourceBuffer);
-        // bufferedBandwidth: that of the copy now buffered for this index.
-        const sink = parent.getBuffer ? parent.getBuffer() : null;
-        const bufferedBandwidth = chunk && chunk.representation ? appendedBandwidths.get(chunk.index) : undefined;
-        // Drop held copies the playhead has come too close to: they can no
-        // longer go in safely.
-        heldUpgrades.forEach((held, index) => {
-            if (!_isAheadOfDecoder(held)) {
-                heldUpgrades.delete(index);
-            }
-        });
-        // Refuse: no sink, a quality-override chunk, never appended before,
-        // or not better.
-        if (!sink || !sink.append || chunk.homeRepresentationId || bufferedBandwidth === undefined ||
-                !(chunk.representation.bandwidth > bufferedBandwidth)) {
-            return Promise.resolve(false);
-        }
-        // Refuse when the decoder may already have read this segment
-        // (see _isAheadOfDecoder).
-        if (!_isAheadOfDecoder(chunk)) {
-            logger.debug('Kept the buffered copy of ' + type + ' segment ' + chunk.index + ': the playhead is at ' +
-                playbackController.getTime().toFixed(3));
-            return Promise.resolve(false);
-        }
-        // Hold when the next segment is from another representation or was
-        // rewritten: this copy could end past that segment's start and overwrite
-        // its first frame. It goes in later, right after that segment's own
-        // upgrade (end of this function).
-        const nextIndex = chunk.index + 1;
-        if (appendedBandwidths.has(nextIndex) &&
-                (appendedBandwidths.get(nextIndex) !== chunk.representation.bandwidth || movedBack.has(nextIndex))) {
-            const priorHeld = heldUpgrades.get(chunk.index);
-            if (!priorHeld || chunk.representation.bandwidth > priorHeld.representation.bandwidth) {
-                heldUpgrades.set(chunk.index, chunk);
-            }
-            logger.debug('Holding the better copy of ' + type + ' segment ' + chunk.index + ' until segment ' + nextIndex +
-                ' is from ' + chunk.representation.id);
-            return Promise.resolve(false);
-        }
-        // Accepted: this copy becomes the buffered one for its index.
-        heldUpgrades.delete(chunk.index);
-        movedBack.delete(chunk.index);
-        appendedBandwidths.set(chunk.index, chunk.representation.bandwidth);
-        const generation = appendGeneration;
-        const isCut = {};
-        const appended = appendChain
-            // Appended straight into the sink (not via appendToBuffer),
-            // so no BYTES_APPENDED event: the scheduler does not see it.
-            .then(() => _handOverWhenIdle(() => {
-                if (generation !== appendGeneration) {
-                    return isCut;
-                }
-                upgradeInFlight = {
-                    startInSeconds: chunk.start,
-                    endInSeconds: chunk.end,
-                    bufferedEndInSeconds: _getBufferedEndAtPlayhead()
-                };
-                return sink.append(chunk);
-            }))
-            .then((result) => {
-                if (result === isCut) {
-                    return false;
-                }
-                const endBeforeInSeconds = upgradeInFlight ? upgradeInFlight.bufferedEndInSeconds : NaN;
-                upgradeInFlight = null;
-                // Compensate: subtract what the copy added to where the buffer the level reads ends, so the level (and
-                // request timing) is unchanged. Not what it added to the buffered time: a copy that starts earlier than
-                // the one it replaces fills time before the playhead, which no level reads.
-                const endAfterInSeconds = _getBufferedEndAtPlayhead();
-                const addedInSeconds = isFinite(endBeforeInSeconds) && isFinite(endAfterInSeconds) ?
-                    endAfterInSeconds - endBeforeInSeconds : 0;
-                if (addedInSeconds) {
-                    currentMockBuffer -= addedInSeconds;
-                    _syncMockBuffer();
-                    updateBufferLevel();
-                }
-                // At warn, as dash.js logs a gap it jumps, so the default log level
-                // keeps it; the playhead says how much of the segment the better copy
-                // showed.
-                logger.warn('Upgraded ' + type + ' segment ' + chunk.index + ' to ' + chunk.representation.id +
-                    ' at playhead ' + (playbackController ? playbackController.getTime().toFixed(3) : 'NaN'));
-                return true;
-            })
-            .catch((err) => {
-                upgradeInFlight = null;
-                logger.warn('Upgrade of ' + type + ' segment ' + chunk.index + ' failed: ' + (err && err.message ? err.message : err));
-                return false;
-            });
-        appendChain = appended;
-        // Now that this segment is upgraded, release the previous segment's held copy
-        // if it is from the same rung (recursion: a refetch of several segments is
-        // applied from the last one back).
-        const heldBefore = heldUpgrades.get(chunk.index - 1);
-        if (heldBefore && heldBefore.representation.bandwidth === chunk.representation.bandwidth) {
-            heldUpgrades.delete(chunk.index - 1);
-            appendUpgrade(heldBefore);
-        }
-        return appended;
-    }
-
-    /**
-     * Where the buffer that runs on from the playhead ends now, bridging holes up to smallGapLimit as the gap
-     * controller would; -Infinity where nothing is buffered there.
-     */
-    function _getBufferedEndAtPlayhead() {
-        if (!parent.getRangeAt || !playbackController) {
-            return -Infinity;
-        }
-        const gaps = settings.get().streaming.gaps;
-        const range = parent.getRangeAt(playbackController.getTime(), gaps.jumpGaps ? gaps.smallGapLimit : NaN);
-        return range ? range.end : -Infinity;
-    }
-
-    /**
-     * Where the buffer read as ending at `endInSeconds` ends once the hole a better copy's append leaves is bridged.
-     * As the copy's first frame goes in, MSE takes the buffered copy's frames out up to the next keyframe, and the
-     * copy's own frames come in one by one, so read while the append is under way, the buffer ends inside the segment
-     * it replaces. A defended stream's level, which the scheduler, dash.js's dynamic ABR strategy, and the playhead
-     * clock read, would fall by up to a segment for as long as the append takes, which each member's own bytes set.
-     * The bridge goes to the end of what is buffered from the segment's end on, or to where the buffer ended when
-     * the append began; a buffer that ends short of the segment is left as it is.
-     *
-     * @param {number} endInSeconds - Where the buffer at the playhead ends, holes up to `tolerance` bridged.
-     * @param {number} tolerance - The largest hole bridged (NaN: none).
-     * @returns {number}
-     */
-    function _bridgeUpgrade(endInSeconds, tolerance) {
-        const slackInSeconds = isNaN(tolerance) ? 0 : tolerance;
-        if (!upgradeInFlight || endInSeconds < upgradeInFlight.startInSeconds - slackInSeconds ||
-                endInSeconds >= upgradeInFlight.endInSeconds) {
-            return endInSeconds;
-        }
-        const after = parent.getRangeAt ? parent.getRangeAt(upgradeInFlight.endInSeconds, tolerance) : null;
-        return Math.max(endInSeconds, upgradeInFlight.bufferedEndInSeconds, after ? after.end : -Infinity);
+    // A better copy of a segment has gone in: what it added to where the buffer at the playhead ends comes out of the
+    // mock buffer, so the level, and the plan's timing, stay as they were.
+    function _takeOutUpgrade(addedInSeconds) {
+        mockBufferInSeconds -= addedInSeconds;
+        _syncMockBuffer();
+        updateBufferLevel();
     }
 
     /**
      * Real buffered seconds ahead of `time` for the parent's level and stall level, the hole a better copy's append
-     * leaves bridged while it is under way (_bridgeUpgrade).
+     * leaves bridged while it is under way (SegmentAppender.js, bridgeUpgrade).
      *
      * A defended period whose start the real playhead has not reached counts its own media, from its start
      * (_getOwnMediaEndInSeconds).
@@ -1935,10 +1131,10 @@ function DodgeBufferControllerOverride(config) {
             return Math.max(_getOwnMediaEndInSeconds(tolerance) - time, 0);
         }
         const lengthInSeconds = _parentGetRealBufferLength.call(parent, time, tolerance);
-        if (!upgradeInFlight) {
+        if (!appender.hasUpgradeInFlight()) {
             return lengthInSeconds;
         }
-        return Math.max(lengthInSeconds, _bridgeUpgrade(time + lengthInSeconds, tolerance) - time);
+        return Math.max(lengthInSeconds, appender.bridgeUpgrade(time + lengthInSeconds, tolerance) - time);
     }
 
     /**
@@ -1963,7 +1159,7 @@ function DodgeBufferControllerOverride(config) {
      * @returns {number}
      */
     function _getRealLengthForLevelInSeconds(time, tolerance, realLengthInSeconds) {
-        if (!_getPlayheadClock() || !parent.getRangeAt || !_isActivePeriod() || _isAheadOfPlayhead(time)) {
+        if (!_getPlayheadClock() || !_isActivePeriod() || _isAheadOfPlayhead(time)) {
             return realLengthInSeconds;
         }
         const range = _getRangeAtElement(time, tolerance);
@@ -1973,155 +1169,11 @@ function DodgeBufferControllerOverride(config) {
         if (range) {
             return realLengthInSeconds;
         }
-        const mediaEndInSeconds = _getMediaEndBefore(time);
+        const mediaEndInSeconds = getRangeEndBefore(getBufferedRanges(parent), time);
         if (!isNaN(mediaEndInSeconds)) {
-            return _bridgeUpgrade(mediaEndInSeconds, tolerance) - time;
+            return appender.bridgeUpgrade(mediaEndInSeconds, tolerance) - time;
         }
         return isNaN(nominalBaseInSeconds) ? realLengthInSeconds : nominalBaseInSeconds - time;
-    }
-
-    /**
-     * Whether a better copy of `chunk` can go in without replacing frames the
-     * decoder may have read: anywhere short of the segment's end before playback
-     * begins, or resumes after a seek of the viewer's, and during playback only
-     * while the playhead is UPGRADE_LEAD_IN_SECONDS or more short of the start.
-     */
-    function _isAheadOfDecoder(chunk) {
-        if (!playbackController) {
-            return true;
-        }
-        const playheadInSeconds = playbackController.getTime();
-        if (!(playheadInSeconds < chunk.end)) {
-            return false;
-        }
-        const playheadClock = _getPlayheadClock();
-        const isUnderWay = !playheadClock || playheadClock.isUnderWay();
-        return !isUnderWay || playheadInSeconds <= chunk.start - UPGRADE_LEAD_IN_SECONDS;
-    }
-
-    /**
-     * The media timescale of a representation's track, from its init segment,
-     * once that has been seen.
-     * 
-     * Cached per representation: parse its init segment once (from Dodge's
-     * alt-init cache or dash.js's init cache).
-     */
-    function _getTrackTiming(representationId) {
-        if (!trackTimings.has(representationId)) {
-            const init = altInitCache.get(representationId) ||
-                (parent.getInitChunkFromCache ? parent.getInitChunkFromCache(representationId) : null);
-            const timing = init && init.bytes ? readTrackTiming(init.bytes) : null;
-            if (!timing) {
-                return null;
-            }
-            trackTimings.set(representationId, timing);
-        }
-        return trackTimings.get(representationId);
-    }
-
-    /**
-     * The chunk to append for a media segment: for a defended video stream
-     * whose segment would start after the buffer's end by no more than the gap
-     * controller's `smallGapLimit`, a copy with its first frame moved back to
-     * that end; otherwise the chunk itself. The buffer level does not change
-     * with it: such a hole counts as buffered already.
-     * 
-     * Returns the chunk to append (rewritten copy or the original). Only for
-     * defended video media segments with bytes.
-     */
-    function _closeHole(chunk) {
-        if (type !== 'video' || !dashHandler || !dashHandler.getIsDefended || !dashHandler.getIsDefended() ||
-                !chunk || chunk.segmentType !== HTTPRequest.MEDIA_SEGMENT_TYPE || !chunk.bytes ||
-                !chunk.representation) {
-            return chunk;
-        }
-        // sourceBuffer: the MSE SourceBuffer itself (needed for timestampOffset);
-        // timing: the representation's init data.
-        const sink = parent.getBuffer ? parent.getBuffer() : null;
-        const sourceBuffer = sink && sink.getBuffer ? sink.getBuffer() : null;
-        const timing = _getTrackTiming(chunk.representation.id);
-        if (!sourceBuffer || !timing) {
-            return chunk;
-        }
-        // Copy the SourceBuffer's buffered TimeRanges into plain [start, end]
-        // pairs for HoleCloser.
-        const buffered = sink.getAllBufferRanges();
-        const ranges = [];
-        for (let i = 0; buffered && i < buffered.length; i++) {
-            ranges.push([buffered.start(i), buffered.end(i)]);
-        }
-        // Try to close a hole first (the segment starts after the buffer's end 
-        // by <= smallGapLimit, default 1.5 s in dash.js).
-        const closed = closeHoleBefore(chunk.bytes, {
-            timescale: timing.timescale,
-            defaultSampleDurationInTicks: timing.defaultSampleDurationInTicks,
-            presentationOffsetInTicks: timing.presentationOffsetInTicks,
-            timestampOffset: sourceBuffer.timestampOffset || 0,
-            ranges,
-            maxGapInSeconds: settings.get().streaming.gaps.smallGapLimit
-        });
-        // No hole closed: maybe the opposite case, an overlap.
-        if (!closed) {
-            return _shiftOverlap(chunk, timing, sourceBuffer.timestampOffset || 0, ranges);
-        }
-        // At warn, as dash.js logs a gap it jumps.
-        logger.warn('Closed a hole of ' + closed.gapInSeconds.toFixed(6) + ' s before ' + type + ' segment ' + chunk.index +
-            ' of ' + chunk.representation.id);
-        // Mark the index as rewritten; append a shallow copy of the chunk with
-        // the rewritten bytes (the original stays intact).
-        movedBack.add(chunk.index);
-        const copy = Object.assign(Object.create(Object.getPrototypeOf(chunk)), chunk);
-        copy.bytes = closed.bytes.buffer;
-        return copy;
-    }
-
-    /**
-     * A defended video segment from another representation than the
-     * segment before it, which would begin inside the buffered range, up to
-     * OVERLAP_SHIFT_MAX_IN_SECONDS before its end, with the playhead at most
-     * _getOverlapLeadInSeconds() short of it and playback under way: appended
-     * moved later by the overlap, to begin at the buffer's end.
-     *
-     * @param {Object} chunk - The media segment about to be appended.
-     * @param {Object} timing - Its track's timing (`readTrackTiming`).
-     * @param {number} timestampOffset - The SourceBuffer's timestampOffset.
-     * @param {Array<Array<number>>} ranges - The buffered ranges.
-     * @returns {Object} The chunk to append.
-     */
-    function _shiftOverlap(chunk, timing, timestampOffset, ranges) {
-        const previousBandwidth = appendedBandwidths.get(chunk.index - 1);
-        const playheadClock = _getPlayheadClock();
-        if (previousBandwidth === undefined || previousBandwidth === chunk.representation.bandwidth ||
-                !playbackController || !playheadClock || !playheadClock.isUnderWay()) {
-            return chunk;
-        }
-        const shifted = shiftToBufferEnd(chunk.bytes, {
-            timescale: timing.timescale,
-            defaultSampleDurationInTicks: timing.defaultSampleDurationInTicks,
-            presentationOffsetInTicks: timing.presentationOffsetInTicks,
-            timestampOffset,
-            ranges,
-            maxShiftInSeconds: OVERLAP_SHIFT_MAX_IN_SECONDS
-        });
-        if (!shifted || playbackController.getTime() < shifted.startInSeconds - _getOverlapLeadInSeconds()) {
-            return chunk;
-        }
-        logger.warn('Moved ' + type + ' segment ' + chunk.index + ' of ' + chunk.representation.id + ' later by ' +
-            shifted.shiftInSeconds.toFixed(6) + ' s, to begin at the buffer\'s end');
-        movedBack.add(chunk.index);
-        const copy = Object.assign(Object.create(Object.getPrototypeOf(chunk)), chunk);
-        copy.bytes = shifted.bytes.buffer;
-        return copy;
-    }
-
-    // How far ahead of the playhead an overlap is moved away: OVERLAP_LEAD_IN_SECONDS, or the stall threshold
-    // BufferController stalls playback at where a page sets it higher.
-    function _getOverlapLeadInSeconds() {
-        const bufferSettings = settings.get().streaming.buffer;
-        const isLowLatency = !!(playbackController.getLowLatencyModeEnabled &&
-            playbackController.getLowLatencyModeEnabled());
-        const stallThreshold = isLowLatency ? bufferSettings.lowLatencyStallThreshold : bufferSettings.stallThreshold;
-        return Math.max(OVERLAP_LEAD_IN_SECONDS, stallThreshold);
     }
 
     /**
@@ -2131,9 +1183,10 @@ function DodgeBufferControllerOverride(config) {
      */
     function _setLastInitializedRepresentation(representationId) {
         const dodgeHandler = context._dodgeHandler;
-        if (dodgeHandler && dodgeHandler.setLastInitializedRepresentation) {
+        if (dodgeHandler) {
             // This stream's: a multi-period presentation loads its next period while the one before it plays.
-            dodgeHandler.setLastInitializedRepresentation(type, representationId, streamInfo ? streamInfo.id : undefined);
+            dodgeHandler.setLastInitializedRepresentation(type, representationId,
+                streamInfo ? streamInfo.id : undefined);
         }
     }
 
@@ -2141,14 +1194,14 @@ function DodgeBufferControllerOverride(config) {
         _parentSetMockBuffer.call(parent, _getCountedMockBufferInSeconds() + _getReleaseCreditInSeconds());
     }
 
-    // The shared playhead clock (utils/PlayheadClock.js), for defended
+    // The shared playhead clock (playback/PlayheadClock.js), for defended
     // streams only; null otherwise.
     function _getPlayheadClock() {
         const dodgeHandler = context._dodgeHandler;
-        if (!dashHandler || !dashHandler.getIsDefended || !dashHandler.getIsDefended()) {
+        if (!_isDefended()) {
             return null;
         }
-        return dodgeHandler && dodgeHandler.getPlayheadClock ? dodgeHandler.getPlayheadClock() : null;
+        return dodgeHandler ? dodgeHandler.getPlayheadClock() : null;
     }
 
     // Whether this stream's level is measured against the playhead clock. The handler knows the stream is defended
@@ -2157,17 +1210,14 @@ function DodgeBufferControllerOverride(config) {
     // (DodgeHandler.isDefendedRepresentation). Only the level: the stream tells the clock where its buffer ends from
     // its first request on.
     function _isLevelOnClock() {
-        if (!dashHandler || !dashHandler.getIsDefended) {
-            return false;
-        }
-        if (dashHandler.getIsDefended()) {
-            return true;
-        }
+        return _isDefended() || _isSelectedRepresentationDefended();
+    }
+
+    // Whether a defense covers the representation the stream processor selected
+    // (DodgeHandler.isDefendedRepresentation).
+    function _isSelectedRepresentationDefended() {
         const dodgeHandler = context._dodgeHandler;
-        const representation = representationController && representationController.getCurrentRepresentation ?
-            representationController.getCurrentRepresentation() : null;
-        return !!(dodgeHandler && dodgeHandler.isDefendedRepresentation &&
-            dodgeHandler.isDefendedRepresentation(representation));
+        return !!dodgeHandler && dodgeHandler.isDefendedRepresentation(_getCurrentRepresentation());
     }
 
     /**
@@ -2180,15 +1230,13 @@ function DodgeBufferControllerOverride(config) {
      */
     function _getSimulatedTime(playheadInSeconds) {
         const dodgeHandler = context._dodgeHandler;
-        const playheadClock = _isLevelOnClock() && dodgeHandler && dodgeHandler.getPlayheadClock ?
-            dodgeHandler.getPlayheadClock() : null;
+        const playheadClock = _isLevelOnClock() && dodgeHandler ? dodgeHandler.getPlayheadClock() : null;
         const simulatedInSeconds = playheadClock ? playheadClock.getTime(Date.now() / 1000, playheadInSeconds) : NaN;
         // With no element yet (preload()), there is no time to measure from: the parent measures from the target.
         if (!isNaN(simulatedInSeconds) || typeof playheadInSeconds !== 'number' || !isFinite(playheadInSeconds)) {
             return isNaN(simulatedInSeconds) ? playheadInSeconds : simulatedInSeconds;
         }
-        const startInSeconds = playheadClock && dodgeHandler.getClockStartInSeconds ?
-            dodgeHandler.getClockStartInSeconds() : NaN;
+        const startInSeconds = playheadClock ? dodgeHandler.getClockStartInSeconds() : NaN;
         return isNaN(startInSeconds) ? playheadInSeconds : startInSeconds;
     }
 
@@ -2207,7 +1255,7 @@ function DodgeBufferControllerOverride(config) {
      */
     function _reportBufferedEnd(playheadInSeconds) {
         const playheadClock = _getPlayheadClock();
-        if (!playheadClock || !parent.getRangeAt || !_isActivePeriod()) {
+        if (!playheadClock || !_isActivePeriod()) {
             return;
         }
         const clockInSeconds = playheadClock.getTime(Date.now() / 1000, playheadInSeconds);
@@ -2216,7 +1264,7 @@ function DodgeBufferControllerOverride(config) {
         // smallGapLimit (as the gap controller would).
         const toleranceInSeconds = gaps.jumpGaps ? gaps.smallGapLimit : NaN;
         const range = _getRangeAtElement(playheadInSeconds, toleranceInSeconds);
-        let mediaEndInSeconds = range ? range.end : _getMediaEndBefore(playheadInSeconds);
+        let mediaEndInSeconds = range ? range.end : getRangeEndBefore(getBufferedRanges(parent), playheadInSeconds);
         if (isAwaitingResumedMedia && !_isInResumedMedia(range)) {
             // After a switch that replaced the buffer, the media the switch left lies behind the real playhead, which
             // each member's own holes and stalls held back, and a player without holes plays the media the plan
@@ -2243,7 +1291,8 @@ function DodgeBufferControllerOverride(config) {
         if (_isAheadOfPlayhead(playheadInSeconds)) {
             mediaEndInSeconds = _getOwnMediaEndInSeconds(toleranceInSeconds);
         }
-        const realEndInSeconds = _bridgeUpgrade(mediaEndInSeconds, toleranceInSeconds) + _getReleaseCreditInSeconds();
+        const realEndInSeconds = appender.bridgeUpgrade(mediaEndInSeconds, toleranceInSeconds) +
+            _getReleaseCreditInSeconds();
         // Until the first release after a seek to where nothing was buffered, the variance banked describes media
         // the seek cleared, and a player without holes stands at the target.
         const mockBufferInSeconds = _getCountedMockBufferInSeconds();
@@ -2253,20 +1302,20 @@ function DodgeBufferControllerOverride(config) {
         // what is at the target until the clear has gone through, the clock with it, and every later request would go
         // out that much sooner: how long is the browser's, and whether there is media there the member's own
         // pruning's.
-        if (isClearedForSeek && isVarianceStale && releaseCredits.size === 0 && mockBufferInSeconds === 0 &&
-                !isNaN(clockInSeconds)) {
+        if (isClearedForSeek && staleMockBufferInSeconds !== null && releaseCredits.size === 0 &&
+                mockBufferInSeconds === 0 && !isNaN(clockInSeconds)) {
             reportedEndInSeconds = Math.min(reportedEndInSeconds, clockInSeconds);
         }
         playheadClock.setEnd(type, _getEndAcrossPeriodEnd(reportedEndInSeconds, toleranceInSeconds));
     }
 
     // A period other than the last ends where the clock gets to its end, and the next period's streams tell the clock
-    // where their media ends once that period plays (DodgeHandler, at PERIOD_SWITCH_COMPLETED). Where this period's media
-    // runs without a hole into the next period's, loaded ahead into the same SourceBuffers, the end of that range took the
-    // clock past the period's end, while a set-mate whose period is shorter than the set's, its trailing padding carrying
-    // it to the period's end and a hole after its media, had the clock stand there until the switch: the switch's own time
-    // apart, kept for the rest of the session. An end at the period's end or past it is the end of the media from the
-    // period's end on, the next period's where it is in, in every member.
+    // where their media ends once that period plays (DodgeHandler, at PERIOD_SWITCH_COMPLETED). Where this period's
+    // media runs without a hole into the next period's, loaded ahead into the same SourceBuffers, the end of that range
+    // would take the clock past the period's end, while a set-mate whose period is shorter than the set's, its trailing
+    // padding carrying it to the period's end and a hole after its media, has the clock stand there until the switch:
+    // the switch's own time apart, kept for the rest of the session. An end at the period's end or past it is the end
+    // of the media from the period's end on, the next period's where it is in, in every member.
     function _getEndAcrossPeriodEnd(endInSeconds, toleranceInSeconds) {
         const periodEndInSeconds = streamInfo ? streamInfo.start + streamInfo.duration : NaN;
         if (!streamInfo || streamInfo.isLast !== false || !isFinite(periodEndInSeconds) ||
@@ -2307,14 +1356,14 @@ function DodgeBufferControllerOverride(config) {
         // The element's ranges, not this stream's: the element stands where the first of its media types runs out, and
         // a hole in another type's media before the period's start holds it as one in this stream's would.
         const ranges = _getElementRanges();
-        const range = _getRangeAt(ranges, timeInSeconds);
+        const range = getJoinedRangeAt(ranges, timeInSeconds);
         if (range && range.end >= startInSeconds - MEDIA_END_TOLERANCE_IN_SECONDS) {
             return false;
         }
         // An element that has not moved since the last look stands, whatever its ranges say.
         const leftInSeconds = range ? range.end - timeInSeconds : 0;
         if (leftInSeconds > PERIOD_HOLE_EDGE_IN_SECONDS && timeInSeconds !== periodStartWaitedAt) {
-            const rate = playbackController.getPlaybackRate ? playbackController.getPlaybackRate() : 1;
+            const rate = playbackController.getPlaybackRate();
             periodStartWaitedAt = timeInSeconds;
             periodStartTimer = setTimeout(playFromPeriodStart, leftInSeconds * 1000 / (rate > 0 ? rate : 1));
             return true;
@@ -2330,22 +1379,7 @@ function DodgeBufferControllerOverride(config) {
     // The element's buffered ranges (DodgeHandler.getElementBufferedRanges).
     function _getElementRanges() {
         const dodgeHandler = context._dodgeHandler;
-        return dodgeHandler && dodgeHandler.getElementBufferedRanges ? dodgeHandler.getElementBufferedRanges() : null;
-    }
-
-    // The range of `ranges` holding `timeInSeconds`, joined to the ranges that follow it without a gap; null where
-    // none holds it.
-    function _getRangeAt(ranges, timeInSeconds) {
-        for (let i = 0; ranges && i < ranges.length; i++) {
-            if (timeInSeconds >= ranges.start(i) && timeInSeconds < ranges.end(i)) {
-                let endInSeconds = ranges.end(i);
-                for (let j = i + 1; j < ranges.length && ranges.start(j) <= endInSeconds; j++) {
-                    endInSeconds = Math.max(endInSeconds, ranges.end(j));
-                }
-                return { start: ranges.start(i), end: endInSeconds };
-            }
-        }
-        return null;
+        return dodgeHandler ? dodgeHandler.getElementBufferedRanges() : null;
     }
 
     // The period's start, or the element's first media where that begins within smallGapLimit after the start.
@@ -2378,12 +1412,12 @@ function DodgeBufferControllerOverride(config) {
     // before the stream's first release, since what is buffered at the start then is the earlier period's media. Its
     // last audio frame can end a few milliseconds past the start, where the append window lets it, and a member whose
     // earlier period is shorter than its set's has its padding there instead: counted, the period's level before its
-    // first segment read about 10 ms apart in audio between such a member and the others.
+    // first segment would differ in audio between such a member and the others.
     function _getOwnMediaEndInSeconds(tolerance) {
         if (isBeforeFirstRelease) {
             return streamInfo.start;
         }
-        const range = parent.getRangeAt ? parent.getRangeAt(streamInfo.start, tolerance) : null;
+        const range = parent.getRangeAt(streamInfo.start, tolerance);
         return range ? Math.max(range.end, streamInfo.start) : streamInfo.start;
     }
 
@@ -2397,10 +1431,8 @@ function DodgeBufferControllerOverride(config) {
      * controller, so it is PlaybackController's.
      */
     function _isActivePeriod() {
-        const streamController = playbackController && playbackController.getStreamController ?
-            playbackController.getStreamController() : null;
-        const activeStreamInfo = streamController && streamController.getActiveStreamInfo ?
-            streamController.getActiveStreamInfo() : null;
+        const streamController = playbackController ? playbackController.getStreamController() : null;
+        const activeStreamInfo = streamController ? streamController.getActiveStreamInfo() : null;
         return !activeStreamInfo || !streamInfo || activeStreamInfo.id === streamInfo.id;
     }
 
@@ -2408,7 +1440,7 @@ function DodgeBufferControllerOverride(config) {
      * The buffered range at the element, holes up to `tolerance` bridged as the gap controller bridges them, or null.
      * dash.js's getRangeAt also takes a range whose start lies within the tolerance of the time where the range ends
      * before it: the media of a short last segment, its start within smallGapLimit of an element a seek put a quarter
-     * of a second past its end. That media ends before the element, as longer media does (_getMediaEndBefore).
+     * of a second past its end. That media ends before the element, as longer media does (getRangeEndBefore).
      * @param {number} timeInSeconds
      * @param {number} tolerance
      * @returns {object|null}
@@ -2425,35 +1457,15 @@ function DodgeBufferControllerOverride(config) {
         return resumed ? resumed.end : nominalBaseInSeconds;
     }
 
-    /**
-     * Where this stream's media ends when the real playhead is not in it: the end
-     * of the last buffered range before the playhead, or NaN when there is none.
-     * Some browsers (e.g., Chrome) play on with the sound after the video
-     * runs out, and in the trailing phase the credit holds a stall off, so the
-     * real playhead can pass the end of a media type's media; reported at the
-     * playhead, that type's end ran on with the sound.
-     */
-    function _getMediaEndBefore(playheadInSeconds) {
-        const sink = parent.getBuffer ? parent.getBuffer() : null;
-        const ranges = sink && sink.getAllBufferRanges ? sink.getAllBufferRanges() : null;
-        let endInSeconds = -Infinity;
-        for (let i = 0; ranges && i < ranges.length; i++) {
-            if (ranges.end(i) <= playheadInSeconds) {
-                endInSeconds = Math.max(endInSeconds, ranges.end(i));
-            }
-        }
-        return endInSeconds > -Infinity ? endInSeconds : NaN;
-    }
-
     // The start of the segment, or of the trailing index past the content, that holds `time`, at the duration the MPD
     // declares (DodgeDashHandlerOverride._getNominalIndex): where a resume for it begins in every member.
     function _getNominalStartInSeconds(time) {
         const duration = _getNominalDurationInSeconds();
-        const periodStartInSeconds = streamInfo && streamInfo.start > 0 ? streamInfo.start : 0;
+        const periodStartInSeconds = _getPeriodStartInSeconds();
         if (!(duration > 0)) {
             return time;
         }
-        return periodStartInSeconds + Math.floor((time - periodStartInSeconds) / duration + 1e-9) * duration;
+        return periodStartInSeconds + getNominalIndex(time, periodStartInSeconds, duration) * duration;
     }
 
     // The nominal start of the segment or trailing index the plan resumed for after the buffer was cleared, `time`
@@ -2462,7 +1474,7 @@ function DodgeBufferControllerOverride(config) {
     // switch that replaced the buffer, the one that holds the clock.
     function _getResumeStartInSeconds(time) {
         const duration = _getNominalDurationInSeconds();
-        const periodStartInSeconds = streamInfo && streamInfo.start > 0 ? streamInfo.start : 0;
+        const periodStartInSeconds = _getPeriodStartInSeconds();
         if (!isClearedForSeek || !(duration > 0)) {
             return _getNominalStartInSeconds(time);
         }
@@ -2471,16 +1483,28 @@ function DodgeBufferControllerOverride(config) {
 
     // A segment's duration as the MPD declares it, NaN where the stream has no representation yet.
     function _getNominalDurationInSeconds() {
-        const representation = representationController && representationController.getCurrentRepresentation ?
-            representationController.getCurrentRepresentation() : null;
-        return representation ? (representation.fragmentDuration > 0 ? representation.fragmentDuration :
-            representation.segmentDuration) : NaN;
+        return getNominalDurationInSeconds(_getCurrentRepresentation());
+    }
+
+    // Where this stream's period starts: 0 for a stream that does not know.
+    function _getPeriodStartInSeconds() {
+        return streamInfo && streamInfo.start > 0 ? streamInfo.start : 0;
+    }
+
+    // The representation the stream processor has selected; null before it has one.
+    function _getCurrentRepresentation() {
+        return representationController ? representationController.getCurrentRepresentation() : null;
+    }
+
+    // Whether a defense covers this stream.
+    function _isDefended() {
+        return !!dashHandler && dashHandler.getIsDefended();
     }
 
     /**
      * How far ahead of the real playhead the playhead this stream's level is
      * measured against runs. The parent subtracts it from the level.
-     * 
+     *
      * Read by BufferController.updateBufferLevel: level = real buffered ahead
      * + mock buffer - lag (lag = clock - real).
      * @returns {number}
@@ -2510,12 +1534,12 @@ function DodgeBufferControllerOverride(config) {
     /**
      * Update the buffer level: tell the playhead clock where this stream's media
      * ends, keep the trailing phase's state, and let the parent compute the level
-     * against the clock. The mock buffer changes only in onBufferCycleLoaded and
-     * onPaddingLoaded, and goes to zero where the stream leaves the trailing phase
-     * through a seek back into content.
+     * against the clock. The mock buffer changes in onBufferCycleLoaded and
+     * onPaddingLoaded and as an upgrade goes in; leaving the trailing phase through
+     * a seek back into content takes its trailing credit out.
      */
     function updateBufferLevel() {
-        _keepDurationPastMedia();
+        streamEnd.keepDurationPastMedia();
         if (playbackController && dashHandler) {
             _reportBufferedEnd(playbackController.getTime());
             if (dashHandler.getIsTrailing()) {
@@ -2553,15 +1577,15 @@ function DodgeBufferControllerOverride(config) {
         _getRealLengthForLevelInSeconds,
         _onAppendEnded,
         _onInitFragmentLoaded,
-        appendUpgrade,
+        appendUpgrade: (chunk) => appender.appendUpgrade(chunk),
         _onMediaFragmentLoaded,
         getIsBufferingCompleted,
         hasBufferAtTime,
         playFromKeptTarget,
         getAllRangesWithSafetyFactor,
-        holdsStreamEnd,
+        holdsStreamEnd: () => streamEnd.holdsStreamEnd(),
         isTrailingIndexCredited,
-        playToTheEnd,
+        playToTheEnd: () => streamEnd.playToTheEnd(),
         playFromPeriodStart,
         isTrailingPhaseOpen,
         reset,

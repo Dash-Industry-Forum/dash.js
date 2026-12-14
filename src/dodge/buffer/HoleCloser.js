@@ -69,11 +69,31 @@ function _parse(data) {
     }
 }
 
+// Parses a media segment to be rewritten; null also where a box came with a 64-bit size (size 1, its real size
+// following as largesize): codem-isoboxer writes every box size in 32 bits, so such a box would come out shorter and
+// move the data after it.
+function _parseForRewrite(data) {
+    const isoFile = _parse(data);
+    return isoFile && !isoFile.boxes.some((box) => box.size === 1) ? isoFile : null;
+}
+
+// A frame's duration where the trun carries none per frame: tfhd's default, else trex's (from the init).
+function _getDefaultDurationInTicks(tfhd, opts) {
+    return tfhd.default_sample_duration !== undefined ? tfhd.default_sample_duration :
+        opts.defaultSampleDurationInTicks;
+}
+
+// Where the browser places a presentation time, in SourceBuffer seconds: the edit list's media time taken out, the
+// SourceBuffer's timestampOffset added.
+function _toBufferSeconds(presentationInTicks, opts) {
+    return (presentationInTicks - (opts.presentationOffsetInTicks || 0)) / opts.timescale + opts.timestampOffset;
+}
+
 /**
  * The media timescale, trex's default sample duration, and the edit list's
  * media time (the offset taken out of every presentation time) of an init
  * segment's first track.
- * 
+ *
  * Called once per representation's init segment (cached by the caller);
  * the result feeds both functions below.
  *
@@ -111,7 +131,7 @@ export function readTrackTiming(data) {
  * earlier. The frames keep their durations and their order; the segment shows up to
  * `maxShiftInSeconds` late, and the next one, which is not moved, begins that much
  * before its end. The data does not move, since no box changes size.
- * 
+ *
  * The opposite case to closeHoleBefore: the new segment starts BEFORE the buffer's
  * end (overlap), so it is delayed as a whole by rewriting tfdt alone. Used only after
  * a quality overwrite, once playback has begun.
@@ -130,11 +150,8 @@ export function readTrackTiming(data) {
  *          by a tick to `maxShiftInSeconds` before its end, or is not in a shape this can rewrite.
  */
 export function shiftToBufferEnd(data, opts) {
-    const isoFile = _parse(data);
-    // A box that came with a 64-bit size would be written back in 32 bits.
-    // size === 1 marks a box whose real size follows as 64 bits (largesize);
-    // the writer would shrink it.
-    if (!isoFile || isoFile.boxes.some((box) => box.size === 1)) {
+    const isoFile = _parseForRewrite(data);
+    if (!isoFile) {
         return null;
     }
     const truns = isoFile.fetchAll('trun');
@@ -148,10 +165,7 @@ export function shiftToBufferEnd(data, opts) {
     }
     const trun = truns[0];
     const hasDurations = (trun.flags & TRUN_SAMPLE_DURATION_PRESENT) !== 0;
-    // Frame duration when the trun has none per frame: tfhd's default,
-    // else trex's (from the init).
-    const fallbackDurationInTicks = tfhd.default_sample_duration !== undefined ? tfhd.default_sample_duration :
-        opts.defaultSampleDurationInTicks;
+    const fallbackDurationInTicks = _getDefaultDurationInTicks(tfhd, opts);
     // Walk the frames in decode order to find the earliest presentation time.
     let firstShownInTicks = Infinity;
     let decodeTimeInTicks = tfdt.baseMediaDecodeTime;
@@ -160,9 +174,8 @@ export function shiftToBufferEnd(data, opts) {
             decodeTimeInTicks + (sample.sample_composition_time_offset || 0));
         decodeTimeInTicks += (hasDurations ? sample.sample_duration : fallbackDurationInTicks) || 0;
     }
-    // Where the browser would place the segment's first shown frame, in SourceBuffer seconds.
-    const startInSeconds =
-        (firstShownInTicks - (opts.presentationOffsetInTicks || 0)) / opts.timescale + opts.timestampOffset;
+    // Where the browser would place the segment's first shown frame.
+    const startInSeconds = _toBufferSeconds(firstShownInTicks, opts);
     // The buffered range the segment would start inside (strictly), if any.
     const range = opts.ranges.find(([s, e]) => startInSeconds > s && startInSeconds < e);
     // How far the segment must move to start exactly at that range's end.
@@ -182,8 +195,8 @@ export function shiftToBufferEnd(data, opts) {
 /**
  * Move a media segment's first frame back to the end of the buffered range it
  * follows, when it would start after that end by no more than `maxGapInSeconds`.
- * 
- * The hole case: the new segment starts AFTER the buffer's end. Fix: start its 
+ *
+ * The hole case: the new segment starts AFTER the buffer's end. Fix: start its
  * first frame earlier by the hole (tfdt - hole) and make that frame longer by the
  * hole, so every later frame keeps its time.
  *
@@ -200,10 +213,8 @@ export function shiftToBufferEnd(data, opts) {
  *          when there is nothing to close or the segment is not in a shape this can rewrite.
  */
 export function closeHoleBefore(data, opts) {
-    const isoFile = _parse(data);
-    // codem-isoboxer writes every box size in 32 bits, so a box that came with a
-    // 64-bit size would come out shorter and move the data after it.
-    if (!isoFile || isoFile.boxes.some((box) => box.size === 1)) {
+    const isoFile = _parseForRewrite(data);
+    if (!isoFile) {
         return null;
     }
     const moofs = isoFile.fetchAll('moof');
@@ -226,8 +237,7 @@ export function closeHoleBefore(data, opts) {
     }
     const samples = trun.samples;
     const hasDurations = (trun.flags & TRUN_SAMPLE_DURATION_PRESENT) !== 0;
-    const fallbackDurationInTicks = tfhd.default_sample_duration !== undefined ? tfhd.default_sample_duration :
-        opts.defaultSampleDurationInTicks;
+    const fallbackDurationInTicks = _getDefaultDurationInTicks(tfhd, opts);
     // Without any frame duration, the decode times cannot be computed: refuse.
     if (!hasDurations && !fallbackDurationInTicks) {
         return null;
@@ -250,9 +260,8 @@ export function closeHoleBefore(data, opts) {
         decodeTimeInTicks += durationsInTicks[i];
     }
 
-    // Where the browser would place the segment, in SourceBuffer seconds (edit list taken out).
-    const startInSeconds =
-        (firstShownInTicks - (opts.presentationOffsetInTicks || 0)) / opts.timescale + opts.timestampOffset;
+    // Where the browser would place the segment.
+    const startInSeconds = _toBufferSeconds(firstShownInTicks, opts);
     // Find the end of the buffered range just before the segment; if the segment starts inside a
     // range, there is no hole to close (an overlap is shiftToBufferEnd's case).
     let bufferEndInSeconds = -Infinity;
@@ -266,7 +275,7 @@ export function closeHoleBefore(data, opts) {
     }
     const gapInTicks = Math.round((startInSeconds - bufferEndInSeconds) * opts.timescale);
     // Refuse: nothing buffered before it, no hole (under a tick), a hole wider than maxGapInSeconds
-    // (a real gap in the content, not a rung change), a tfdt that would go negative, or a 32-bit
+    // (a real gap in the content, not a representation change), a tfdt that would go negative, or a 32-bit
     // duration overflow.
     if (!isFinite(bufferEndInSeconds) || gapInTicks < 1 || startInSeconds - bufferEndInSeconds > opts.maxGapInSeconds ||
             gapInTicks > tfdt.baseMediaDecodeTime || durationsInTicks[0] + gapInTicks > 0xffffffff) {

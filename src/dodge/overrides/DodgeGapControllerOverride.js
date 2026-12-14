@@ -45,7 +45,7 @@
  *   also while a shorter member of a set trails with real content remaining.
  * - The jump to the stream's end and the stall fix (`streaming.gaps.enableStallFix`,
  *   off by default: a seek `stallSeek` forward where playback stands inside buffered
- *    media) are never made: each is a seek at a moment the member's own decoder sets.
+ *   media) are never made: each is a seek at a moment the member's own decoder sets.
  * - Once the element has been put at the end of its media at the end of the
  *   plan, no gap is jumped: a jump that waited from before would seek the
  *   element again and have it end a second time.
@@ -62,17 +62,17 @@ function DodgeGapControllerOverride() {
     const _parentShouldIgnoreSeekingState = parent._shouldIgnoreSeekingState;
 
     function _shouldJumpGap(jump) {
+        // The player's DodgeHandler, which MediaPlayer.reset takes away.
         const dodgeHandler = context._dodgeHandler;
-        if (dodgeHandler && dodgeHandler.isPlaybackAtPlanEnd && dodgeHandler.isPlaybackAtPlanEnd()) {
-            return false;
+        if (!dodgeHandler) {
+            return true;
         }
-        if (dodgeHandler && dodgeHandler.holdsGapJump && dodgeHandler.holdsGapJump(jump)) {
+        if (dodgeHandler.isPlaybackAtPlanEnd() || dodgeHandler.holdsGapJump(jump)) {
             return false;
         }
         // A defended stream's end is the plan's: the jump to the stream's end, which PlaybackController
         // announces as a seek of the viewer's, and the stall fix are never made in defended playback.
-        if ((dodgeHandler && dodgeHandler.isDodgeActive && dodgeHandler.isDodgeActive()) ||
-                (dodgeHandler && dodgeHandler.holdsPlaybackEnd && dodgeHandler.holdsPlaybackEnd())) {
+        if (dodgeHandler.isDodgeActive() || dodgeHandler.holdsPlaybackEnd()) {
             return !!(jump && jump.isToNextRange);
         }
         return true;
@@ -84,8 +84,7 @@ function DodgeGapControllerOverride() {
      * before the next check: seek then, as soon as a check finds it behind.
      */
     function _shouldSeekCrossedGap() {
-        const dodgeHandler = context._dodgeHandler;
-        return !!(dodgeHandler && dodgeHandler.isDodgeActive && dodgeHandler.isDodgeActive());
+        return _isDodgeActive();
     }
 
     /**
@@ -94,14 +93,13 @@ function DodgeGapControllerOverride() {
      * left of the range before it. dash.js jumps a static stream's gap at once,
      * up to `gaps.threshold` before it, and the playhead gains the gap and the
      * rest of the range.
-     * 
+     *
      * For defended playback: wait the media time to the gap end (at the current
      * playback rate) before seeking, instead of dash.js's immediate jump, so no
      * content before the hole is skipped. Otherwise, dash.js's own wait.
      */
     function _gapJumpWaitMs(gap) {
-        const dodgeHandler = context._dodgeHandler;
-        if (dodgeHandler && dodgeHandler.isDodgeActive && dodgeHandler.isDodgeActive()) {
+        if (_isDodgeActive()) {
             return gap.timeUntilGapEnd * 1000 / gap.playbackRate;
         }
         return _parentGapJumpWaitMs.call(parent, gap);
@@ -119,9 +117,13 @@ function DodgeGapControllerOverride() {
         if (_parentShouldIgnoreSeekingState.call(parent)) {
             return true;
         }
+        return _isDodgeActive() && context._dodgeHandler.isSeekingBeforeHole();
+    }
+
+    // Whether a defense is active. The player's DodgeHandler is read at each call: MediaPlayer.reset takes it away.
+    function _isDodgeActive() {
         const dodgeHandler = context._dodgeHandler;
-        return !!(dodgeHandler && dodgeHandler.isDodgeActive && dodgeHandler.isDodgeActive() &&
-            dodgeHandler.isSeekingBeforeHole && dodgeHandler.isSeekingBeforeHole());
+        return !!dodgeHandler && dodgeHandler.isDodgeActive();
     }
 
     return {

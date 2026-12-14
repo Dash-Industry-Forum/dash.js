@@ -29,9 +29,8 @@
  *  POSSIBILITY OF SUCH DAMAGE.
  */
 
-import { getDodgeDebug } from '../utils/DodgeDebug.js';
-import { getDodgeSettings } from '../utils/DodgeSettings.js';
-import { applyRequestPadding } from '../utils/RequestPadding.js';
+import { getDodgeDebug, getDodgeSettings } from '../utils/PlayerServices.js';
+import { padSelectedRequest } from '../utils/RequestPadding.js';
 
 /**
  * Overrides XHRLoader.load() to apply request-level padding for Dodge
@@ -59,16 +58,11 @@ function DodgeXHRLoaderOverride() {
      */
     function load(commonMediaRequest, commonMediaResponse) {
         const dodgeHandler = context._dodgeHandler;
-        const request = commonMediaRequest.customData ? commonMediaRequest.customData.request : undefined;
-        if (dodgeHandler && dodgeHandler.shouldPadRequest(request)) {
-            const isPadded = applyRequestPadding(commonMediaRequest, settings, logger);
-            // A request whose own length would reach the wire is not sent where the handler refuses it.
-            if (!isPadded && dodgeHandler.refuseUnpaddedRequest &&
-                    dodgeHandler.refuseUnpaddedRequest(request, commonMediaRequest.url)) {
-                return false;
-            }
+        if (!padSelectedRequest(dodgeHandler, commonMediaRequest, settings, logger)) {
+            return false;
         }
-        if (dodgeHandler && dodgeHandler.isCycleRequest && dodgeHandler.isCycleRequest(request)) {
+        const request = commonMediaRequest.customData ? commonMediaRequest.customData.request : undefined;
+        if (dodgeHandler && dodgeHandler.isCycleRequest(request)) {
             _timeOutWhenIdle(commonMediaRequest);
         }
         return _parentLoad.call(parent, commonMediaRequest, commonMediaResponse);
@@ -80,8 +74,8 @@ function DodgeXHRLoaderOverride() {
      *
      * dash.js applies fragmentRequestTimeout to the whole transfer. That suits
      * a single segment of the representation ABR chose, which is sized to the
-     * measured throughput. A cycle's size is fixed by the plan, so on a slow
-     * network, a large cycle can never finish within the timeout.
+     * measured throughput. A cycle's size is fixed by the extended manifest,
+     * so on a slow network, a large cycle may not finish within the timeout.
      *
      * XMLHttpRequest always measures its timeout from the start of the request,
      * but the value may be changed while the request is running. Each progress
@@ -94,7 +88,7 @@ function DodgeXHRLoaderOverride() {
     function _timeOutWhenIdle(commonMediaRequest) {
         const idleInMs = commonMediaRequest.timeout;
         const customData = commonMediaRequest.customData;
-        if (!(idleInMs > 0) || !customData) {
+        if (idleInMs <= 0 || !customData) {
             return;
         }
         const startInMs = Date.now();

@@ -29,15 +29,26 @@
  *  POSSIBILITY OF SUCH DAMAGE.
  */
 
+import { getDodgeDebug } from '../utils/PlayerServices.js';
+import { resolveNumericSetting } from '../utils/StrictMode.js';
+import { areBufferRangesReadable } from '../buffer/BufferRanges.js';
+import Constants from '../../streaming/constants/Constants.js';
+import FragmentModel from '../../streaming/models/FragmentModel.js';
+
+// How much later than the wait after the period before's last response a later period's first tick comes: the period
+// is loaded once the one before has finished buffering, where its last segment's append ends, which a segment of
+// several megabytes can take longer than the wait to reach. Loaded ahead, the period has time to spare.
+const PERIOD_FIRST_TICK_MARGIN_IN_MS = 500;
+
 /**
  * Dodge override for ScheduleController:
  *
  * 1. Stops a stream whose download failed for good; otherwise follows
  *    dash.js's verdict on stopping, in the trailing phase too.
- * 2. Enforces a random-walk delay on every schedule timer start when a
- *    Dodge defense is active. After a response, every restart aims at one
- *    moment, the response's time plus one draw of the delay, so the tick
- *    does not depend on when anything after the response happens.
+ * 2. Waits a drawn delay (dodge.scheduleWaitBase and scheduleWaitRandom) at
+ *    every schedule timer start of a defended stream. After a response, every
+ *    restart aims at one moment, the response's time plus the delay, so the
+ *    tick does not depend on when anything after the response happens.
  * 3. Refreshes the reported buffer level on every schedule tick of a defended
  *    stream, so a tick decides on the level at that moment in every phase, and
  *    at an audio tick the video level the audio target is read from.
@@ -48,19 +59,7 @@
  *
  * Registered via mediaPlayer.extend('ScheduleController', DodgeScheduleControllerOverride, true).
  */
-
-import { getDodgeDebug } from '../utils/DodgeDebug.js';
-import { resolveNumericSetting } from '../utils/StrictMode.js';
-import { areBufferRangesReadable } from '../utils/BufferRanges.js';
-import FragmentModel from '../../streaming/models/FragmentModel.js';
-
-// How much later than the wait after the period before's last response a later period's first tick comes: the period
-// is loaded once the one before has finished buffering, where its last segment's append ends, which a segment of
-// several megabytes can take longer than the wait to reach. Loaded ahead, the period has time to spare.
-const PERIOD_FIRST_TICK_MARGIN_IN_MS = 500;
-
 function DodgeScheduleControllerOverride(config) {
-    config = config || {};
     const context = this.context;
     const parent = this.parent;
     const _parentShouldClearScheduleTimer = parent._shouldClearScheduleTimer;
@@ -104,22 +103,19 @@ function DodgeScheduleControllerOverride(config) {
     /**
      * True when a download failure has permanently stalled this stream.
      *
-     * Reached through the DodgeHandler the player registered on the context,
-     * the same way DodgeGapControllerOverride reaches it. Absent when the
-     * module is not registered, which is the vanilla case.
+     * The DodgeHandler is the one the player registered on the context, read at each call as
+     * DodgeGapControllerOverride reads it: MediaPlayer.reset takes it away.
      */
     function _isStalled() {
         const dodgeHandler = context._dodgeHandler;
-        return !!(dodgeHandler && dodgeHandler.isStalled && streamInfo &&
-            dodgeHandler.isStalled(streamInfo.id, type));
+        return !!(dodgeHandler && streamInfo && dodgeHandler.isStalled(streamInfo.id, type));
     }
 
     // When the response that the wait before the next request runs from
     // arrived (DodgeHandler.getResponseTimeInMs), NaN when none is pending.
     function _getResponseTimeInMs() {
         const dodgeHandler = context._dodgeHandler;
-        return dodgeHandler && dodgeHandler.getResponseTimeInMs && streamInfo ?
-            dodgeHandler.getResponseTimeInMs(streamInfo.id, type) : NaN;
+        return dodgeHandler && streamInfo ? dodgeHandler.getResponseTimeInMs(streamInfo.id, type) : NaN;
     }
 
     /**
@@ -130,22 +126,24 @@ function DodgeScheduleControllerOverride(config) {
      * playhead clock now, as the video scheduler would read it.
      */
     function _refreshVideoLevelForAudio() {
-        if (type !== 'audio') {
+        if (type !== Constants.AUDIO) {
             return;
         }
         const dodgeHandler = context._dodgeHandler;
         // This stream's video: a multi-period presentation loads its next period while the one before it plays.
-        const videoBufferController = dodgeHandler && dodgeHandler.getBufferController
-            ? dodgeHandler.getBufferController('video', streamInfo ? streamInfo.id : undefined) : null;
-        if (videoBufferController && videoBufferController.updateBufferLevel &&
-                areBufferRangesReadable(videoBufferController)) {
-            videoBufferController.updateBufferLevel();
+        if (dodgeHandler) {
+            dodgeHandler.refreshBufferLevel(Constants.VIDEO, streamInfo ? streamInfo.id : undefined);
         }
+    }
+
+    // Whether a defense covers this stream.
+    function _isDefended() {
+        return !!dashHandler && dashHandler.getIsDefended();
     }
 
     function _shouldClearScheduleTimer() {
         const dodgeHandler = context._dodgeHandler;
-        if (dodgeHandler && dodgeHandler.clearResponseTime && streamInfo) {
+        if (dodgeHandler && streamInfo) {
             dodgeHandler.clearResponseTime(streamInfo.id, type);
         }
         dueTimeInMs = NaN;
@@ -160,18 +158,18 @@ function DodgeScheduleControllerOverride(config) {
             return true;
         }
 
-        // Refresh the reported buffer level before anything reads it, on every
-        // tick of a defended stream.
-        if (dashHandler && dashHandler.getIsDefended && dashHandler.getIsDefended() &&
-                bufferController && bufferController.updateBufferLevel && areBufferRangesReadable(bufferController)) {
+        // Refresh the reported buffer level before anything reads it, on every tick of a defended stream. A sidecar
+        // text track's controller (NotFragmentedTextBufferController) keeps no level.
+        if (_isDefended() && bufferController && bufferController.updateBufferLevel &&
+                areBufferRangesReadable(bufferController)) {
             bufferController.updateBufferLevel();
             _refreshVideoLevelForAudio();
         }
 
         // A defended stream sends one request at a time, and each response re-arms the timer (DodgeHandler).
         // dash.js restarts the timer at play under scheduleWhilePaused: false whatever is under way, and its scheduler
-        // never asks: a burst's next requests went out while a slow one was still loading, and the buffer directive
-        // then found a member's own piece in or not by where it lay in the burst.
+        // never asks: a burst's next requests would go out while a slow one is still loading, and the buffer directive
+        // would find a member's own piece in or not by where it lay in the burst.
         if (_isRequestUnderWay()) {
             return true;
         }
@@ -185,19 +183,23 @@ function DodgeScheduleControllerOverride(config) {
     // list before its response re-arms the timer, so no tick that response brings finds it.
     function _isRequestUnderWay() {
         const fragmentModel = config.fragmentModel;
-        return !!(fragmentModel && dashHandler && dashHandler.getIsDefended && dashHandler.getIsDefended() &&
-            fragmentModel.getRequests({ state: FragmentModel.FRAGMENT_MODEL_LOADING }).length > 0);
+        return !!fragmentModel && _isDefended() &&
+            fragmentModel.getRequests({ state: FragmentModel.FRAGMENT_MODEL_LOADING }).length > 0;
     }
 
-    // The handler learns that the stream is defended at its first request; before then, the representation the stream
-    // processor selected is looked up as the handler does.
-    function _isDefendedStream() {
-        if (dashHandler && dashHandler.getIsDefended && dashHandler.getIsDefended()) {
-            return true;
-        }
+    // Whether a defense covers this stream, or will from its first request: the handler learns that the stream is
+    // defended at that request, and before it the representation the stream processor selected is looked up as the
+    // handler does.
+    function _isDefendedOrWillBe() {
+        return _isDefended() || _isSelectedRepresentationDefended();
+    }
+
+    // Whether a defense covers the representation the stream processor selected
+    // (DodgeHandler.isDefendedRepresentation).
+    function _isSelectedRepresentationDefended() {
         const dodgeHandler = context._dodgeHandler;
         const representationController = config.representationController;
-        return !!(dodgeHandler && dodgeHandler.isDefendedRepresentation && representationController &&
+        return !!(dodgeHandler && representationController &&
             dodgeHandler.isDefendedRepresentation(representationController.getCurrentRepresentation()));
     }
 
@@ -215,9 +217,8 @@ function DodgeScheduleControllerOverride(config) {
         }
         hasStarted = true;
         const dodgeHandler = context._dodgeHandler;
-        const latestInMs = dodgeHandler && dodgeHandler.getLatestResponseTimeInMs ?
-            dodgeHandler.getLatestResponseTimeInMs() : NaN;
-        if (streamInfo && streamInfo.index > 0 && _isDefendedStream() && !isNaN(latestInMs)) {
+        const latestInMs = dodgeHandler ? dodgeHandler.getLatestResponseTimeInMs() : NaN;
+        if (streamInfo && streamInfo.index > 0 && _isDefendedOrWillBe() && !isNaN(latestInMs)) {
             firstTickDueInMs = latestInMs + _getScheduleWait() + PERIOD_FIRST_TICK_MARGIN_IN_MS;
         }
         return firstTickDueInMs;
@@ -229,24 +230,24 @@ function DodgeScheduleControllerOverride(config) {
             _parentStartScheduleTimer.call(parent, Math.max(value || 0, dueInMs - Date.now(), 0));
             return;
         }
-        if (dashHandler && dashHandler.getIsDefended && dashHandler.getIsDefended()) {
+        if (_isDefended()) {
             // While no tick has run since the last response, every restart aims at
             // the same moment, drawn once: the response's arrival plus the wait.
             // What happens after the response, such as its segments' appends,
             // takes each member of a set its own time, so it must not move
             // the tick.
             const responseTimeInMs = _getResponseTimeInMs();
-            let minDelay;
+            let minDelayInMs;
             if (isNaN(responseTimeInMs)) {
-                minDelay = _getScheduleWait();
+                minDelayInMs = _getScheduleWait();
             } else {
                 if (responseTimeInMs !== dueForResponseTimeInMs) {
                     dueForResponseTimeInMs = responseTimeInMs;
                     dueTimeInMs = responseTimeInMs + _getScheduleWait();
                 }
-                minDelay = Math.max(0, dueTimeInMs - Date.now());
+                minDelayInMs = Math.max(0, dueTimeInMs - Date.now());
             }
-            _parentStartScheduleTimer.call(parent, Math.max(value || 0, minDelay));
+            _parentStartScheduleTimer.call(parent, Math.max(value || 0, minDelayInMs));
         } else {
             _parentStartScheduleTimer.call(parent, value);
         }
@@ -263,7 +264,7 @@ function DodgeScheduleControllerOverride(config) {
      * @return {number}
      */
     function _getInitRequestsLeft(representation, isInitSegmentNeeded) {
-        if (!dashHandler || !dashHandler.getRemainingInitCycles) {
+        if (!dashHandler) {
             return -1;
         }
         let remaining = dashHandler.getRemainingInitCycles(representation);
@@ -280,7 +281,7 @@ function DodgeScheduleControllerOverride(config) {
      * @return {boolean}
      */
     function _isLongFormContent(representation) {
-        if (dashHandler && dashHandler.getIsDefended && dashHandler.getIsDefended()) {
+        if (_isDefended()) {
             return dashHandler.getDefendedPlanDurationInSeconds(representation) >
                 settings.get().streaming.buffer.longFormContentDurationThreshold;
         }
@@ -297,7 +298,7 @@ function DodgeScheduleControllerOverride(config) {
      * @return {boolean}
      */
     function _shouldWaitForStreaming() {
-        if (_isDefendedStream()) {
+        if (_isDefendedOrWillBe()) {
             return false;
         }
         return _parentShouldWaitForStreaming.call(parent);

@@ -51,6 +51,9 @@ const STOP_TOLERANCE_IN_SECONDS = 0.001;
  *
  * Times are wall-clock seconds (`nowInSeconds`) and media seconds.
  *
+ * One clock per player (DodgeHandler.getPlayheadClock). BufferController reads it to compute the buffer level of a
+ * defended stream: level = buffered end - clock time, instead of buffered end - video.currentTime.
+ *
  * @param {Object} [options]
  * @param {function(string): boolean} [options.isWaitedFor] - Whether the player
  *        plays a media type now, and so stops for want of its media; every type
@@ -58,9 +61,6 @@ const STOP_TOLERANCE_IN_SECONDS = 0.001;
  *        as text switched off, whose buffered end then goes unreported.
  * @returns {Object} The clock.
  */
-
-// One clock per player (DodgeHandler.getPlayheadClock). BufferController reads it to compute the buffer level
-// of a defended stream: level = buffered end - clock time, instead of buffered end - video.currentTime.
 export function createPlayheadClock({ isWaitedFor = () => true } = {}) {
     // isAnchored: the clock has a start position (set by the first play()).
     let isAnchored = false;
@@ -138,7 +138,7 @@ export function createPlayheadClock({ isWaitedFor = () => true } = {}) {
 
     /**
      * Called on PLAYBACK_PAUSED (DodgeHandler); the clock stops where it is.
-     * 
+     *
      * @param {number} nowInSeconds - Wall clock.
      */
     function pause(nowInSeconds) {
@@ -149,7 +149,7 @@ export function createPlayheadClock({ isWaitedFor = () => true } = {}) {
     /**
      * A new source: the clock starts again at the next `play`, and the
      * buffered ends are reported afresh.
-     * 
+     *
      * Called on a new extended manifest, a stream teardown and reset, and by
      * seek() before playback has started; the next play() re-anchors at the
      * new position.
@@ -203,7 +203,7 @@ export function createPlayheadClock({ isWaitedFor = () => true } = {}) {
 
     /**
      * Playback rate changes; time so far is accounted at the old rate first.
-     * 
+     *
      * @param {number} nowInSeconds - Wall clock.
      * @param {number} rate - The new playback rate.
      */
@@ -214,7 +214,7 @@ export function createPlayheadClock({ isWaitedFor = () => true } = {}) {
 
     /**
      * Where a player without holes would stop for want of `type`'s media.
-     * 
+     *
      * Reported by the Dodge buffer controller override whenever it updates a
      * defended stream's level: the real buffered end plus the mock buffer, whose
      * credit in the trailing phase stands for the media a longer member of the
@@ -277,7 +277,7 @@ export function createPlayheadClock({ isWaitedFor = () => true } = {}) {
      * Under `strictMode: false` an earlier period no plan covers plays before
      * any defended stream reports, and the next period's level, measured against
      * the clock while it loads, would read that period's length too high.
-     * 
+     *
      * @param {number} nowInSeconds - Wall clock.
      * @param {number} [playheadInSeconds] - The real playhead.
      * @returns {number} The clock's media time in seconds, or NaN before playback has started.

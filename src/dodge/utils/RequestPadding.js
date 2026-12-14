@@ -51,8 +51,8 @@ let warnedRandom = false;
  * carries in a `Host` header either way, so it would go out shorter than an
  * absolute request padded to the same target.
  *
- * The loader overrides call it for the requests DodgeHandler.shouldPadRequest()
- * selects; every request of a defended source.
+ * padSelectedRequest calls it, for the loader overrides, for the requests
+ * DodgeHandler.shouldPadRequest() selects: every request of a defended source.
  *
  * A target is drawn from [paddingLengthBase, paddingLengthBase + paddingLengthRandom],
  * so only a request no longer than paddingLengthBase, its padding parameter included,
@@ -92,7 +92,7 @@ export function applyRequestPadding(commonMediaRequest, settings, logger) {
     // headers. Each header contributes key.length + ': '.length + value.length
     // + '\r\n'.length = key.length + value.length + 4 bytes.
     // Resolve first: a relative URL measured as written omits the host, and
-    // `new URL` with no base throws on one outright, which used to skip the
+    // `new URL` with no base throws on one outright, which would skip the
     // padding for that request entirely.
     let resolved;
     try {
@@ -160,4 +160,23 @@ export function applyRequestPadding(commonMediaRequest, settings, logger) {
     commonMediaRequest.url = resolved.toString();
     // Padded to this draw; one longer than paddingLengthBase would miss a smaller draw.
     return size + overhead <= paddingLengthBase;
+}
+
+/**
+ * The loader overrides' step before a request is sent: pad it where DodgeHandler.shouldPadRequest() selects it.
+ *
+ * @param {Object|null} dodgeHandler - The player's DodgeHandler, if the module is loaded.
+ * @param {Object} commonMediaRequest - The CommonMediaRequest about to be sent.
+ * @param {Object} settings - dash.js Settings instance.
+ * @param {Object} logger - Logger instance for warnings.
+ * @returns {boolean} False where the request is not to be sent: its own length would reach the wire, and the handler
+ *          refuses it.
+ */
+export function padSelectedRequest(dodgeHandler, commonMediaRequest, settings, logger) {
+    const request = commonMediaRequest.customData ? commonMediaRequest.customData.request : undefined;
+    if (!dodgeHandler || !dodgeHandler.shouldPadRequest(request)) {
+        return true;
+    }
+    const isPadded = applyRequestPadding(commonMediaRequest, settings, logger);
+    return isPadded || !dodgeHandler.refuseUnpaddedRequest(request, commonMediaRequest.url);
 }

@@ -35,7 +35,7 @@
  * BOLA keeps a state per stream from the segments it sees loaded: the representation it is on, and a placeholder
  * buffer it grows and decays at each one. DodgeHandler fires dash.js's MEDIA_FRAGMENT_LOADED where a buffer directive
  * releases a segment, with the representation the segment's bytes came from, so a member that fetches a cycle group
- * from another representation would set BOLA on that one, and a shorter member in its trailing padding, which
+ * from another representation would set BOLA on that one; and a shorter member in its trailing padding, which
  * releases nothing, would stop decaying its placeholder where other videos go on. For a stream DodgeHandler reports,
  * BOLA sees its buffer directives instead: one at each data buffer directive, at a position every member of a set
  * shares, with the representation the stream plays.
@@ -80,7 +80,7 @@ function DodgeBolaRuleOverride() {
 
     // BOLA caps its placeholder buffer at a segment's arrival with the level dash.js last recorded, which a stream
     // records at moments of its own (its appends, the element's timeupdate): members of a set whose levels are equal
-    // at every moment would cap it differently. For a media type BOLA hears from buffer directives, the level is
+    // at every moment would cap it differently. For a media type BOLA sees from buffer directives, the level is
     // recorded again first, at the response or buffer directive every member reaches at the same moment.
     function _getLevelAtNewSegment(mediaType) {
         if (reportedTypes.has(mediaType)) {

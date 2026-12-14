@@ -30,7 +30,7 @@
  */
 
 import Constants from '../../streaming/constants/Constants.js';
-import { getDodgeSettings } from '../utils/DodgeSettings.js';
+import { getDodgeSettings } from '../utils/PlayerServices.js';
 
 /**
  * Dodge override for StreamProcessor.
@@ -53,8 +53,9 @@ function DodgeStreamProcessorOverride() {
     const _parentPrepareTrackSwitch = parent.prepareTrackSwitch;
     const _parentShouldWaitForPruning = parent._shouldWaitForPruning;
 
+    // Whether a defense covers the stream: a StreamProcessor whose reset has run has no DashHandler.
     function _isDefended(dashHandler) {
-        return !!(dashHandler && dashHandler.getIsDefended && dashHandler.getIsDefended());
+        return !!dashHandler && dashHandler.getIsDefended();
     }
 
     /**
@@ -99,16 +100,15 @@ function DodgeStreamProcessorOverride() {
 
     /**
      * dash.js's seek fix (`streaming.gaps.enableSeekFix`) moves the time a stream buffers at to the nearest segment
-     * where no request exists for it, as after a seek into a hole in the timeline. A defended stream whose plan has gone
-     * out has none because it is finished, not in a gap; moving the time would only loop with the gap controller.
+     * where no request exists for it, as after a seek into a hole in the timeline. A defended stream whose plan has
+     * gone out has none because it is finished, not in a gap; moving the time would only loop with the gap controller.
      * @param {object} representation
      * @param {number} time
      * @return {boolean}
      */
     function _isSeekFixAllowed(representation, time) {
         const dashHandler = parent.getDashHandler();
-        return !(dashHandler && dashHandler.isDefendedPlanFinished &&
-            dashHandler.isDefendedPlanFinished(representation, time));
+        return !(dashHandler && dashHandler.isDefendedPlanFinished(representation, time));
     }
 
     /**
@@ -162,6 +162,8 @@ function DodgeStreamProcessorOverride() {
                 dashHandler.restartInitCycles(parent.getRepresentation(), true, e.seekTime);
             } else {
                 isKept = true;
+                // A sidecar text track's controller (NotFragmentedTextBufferController) keeps no level and plays from
+                // nowhere: it has neither method.
                 if (bufferController.playFromKeptTarget) {
                     bufferController.playFromKeptTarget(e.seekTime);
                 }
@@ -198,15 +200,16 @@ function DodgeStreamProcessorOverride() {
      */
     function isBufferingCompleted() {
         const bufferController = parent.getBufferController();
+        // Asked of every stream processor, a sidecar text track's too, whose controller does not hold its end.
         return _parentIsBufferingCompleted.call(parent) &&
             !(bufferController && bufferController.holdsStreamEnd && bufferController.holdsStreamEnd());
     }
 
     /**
      * dash.js prunes the media behind the playhead in the background, every bufferPruningInterval, at moments of each
-     * member's own (its playhead, and what the page keeps behind it), and a request that waited for it went out a poll
-     * late in that member alone. A defended stream's requests follow its plan, not the buffered ranges, so it waits only
-     * for a removal that reaches the playhead or beyond, a seek's or a switch's clear.
+     * member's own (its playhead, and what the page keeps behind it), and a request that waited for it would go out a
+     * poll late in that member alone. A defended stream's requests follow its plan, not the buffered ranges, so it
+     * waits only for a removal that reaches the playhead or beyond, a seek's or a switch's clear.
      * @return {boolean}
      */
     function _shouldWaitForPruning() {

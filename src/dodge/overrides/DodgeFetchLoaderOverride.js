@@ -29,9 +29,8 @@
  *  POSSIBILITY OF SUCH DAMAGE.
  */
 
-import { getDodgeDebug } from '../utils/DodgeDebug.js';
-import { getDodgeSettings } from '../utils/DodgeSettings.js';
-import { applyRequestPadding } from '../utils/RequestPadding.js';
+import { getDodgeDebug, getDodgeSettings } from '../utils/PlayerServices.js';
+import { padSelectedRequest } from '../utils/RequestPadding.js';
 
 /**
  * Overrides FetchLoader.load() to apply request-level padding for Dodge
@@ -58,15 +57,8 @@ function DodgeFetchLoaderOverride() {
      * @param {CommonMediaResponse} commonMediaResponse
      */
     function load(commonMediaRequest, commonMediaResponse) {
-        const dodgeHandler = context._dodgeHandler;
-        const request = commonMediaRequest.customData ? commonMediaRequest.customData.request : undefined;
-        if (dodgeHandler && dodgeHandler.shouldPadRequest(request)) {
-            const isPadded = applyRequestPadding(commonMediaRequest, settings, logger);
-            // A request whose own length would reach the wire is not sent where the handler refuses it.
-            if (!isPadded && dodgeHandler.refuseUnpaddedRequest &&
-                    dodgeHandler.refuseUnpaddedRequest(request, commonMediaRequest.url)) {
-                return false;
-            }
+        if (!padSelectedRequest(context._dodgeHandler, commonMediaRequest, settings, logger)) {
+            return false;
         }
         return _parentLoad.call(parent, commonMediaRequest, commonMediaResponse);
     }

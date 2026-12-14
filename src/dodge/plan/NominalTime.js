@@ -30,12 +30,41 @@
  */
 
 /**
+ * Times in a defended stream's plan, at the segment duration the MPD declares. The members of an anonymity set share
+ * these, while their segments' own durations, and where their media starts and ends, differ.
+ */
+
+/**
  * How far past a segment's nominal start, the start included, a seek's target can lie and the plan still resume for
  * the segment before. The media source's duration is held a quarter of a second past the media, so a seek lands up to
  * that far past a member's own content, and a media type's media can end a little past its nominal end (an audio
  * frame where the frames fall).
  */
-export const SEEK_BACK_WINDOW_IN_SECONDS = 0.5;
+const SEEK_BACK_WINDOW_IN_SECONDS = 0.5;
+
+/**
+ * A segment's duration as the MPD declares it: the representation's `fragmentDuration` where it has one, its
+ * `segmentDuration` otherwise.
+ * @param {Object|null} representation
+ * @returns {number} NaN without a representation.
+ */
+export function getNominalDurationInSeconds(representation) {
+    if (!representation) {
+        return NaN;
+    }
+    return representation.fragmentDuration > 0 ? representation.fragmentDuration : representation.segmentDuration;
+}
+
+/**
+ * The nominal index of the segment, or of the trailing index past a member's content, that holds `timeInSeconds`.
+ * @param {number} timeInSeconds
+ * @param {number} periodStartInSeconds
+ * @param {number} durationInSeconds - The segment duration the MPD declares, above 0.
+ * @returns {number}
+ */
+export function getNominalIndex(timeInSeconds, periodStartInSeconds, durationInSeconds) {
+    return Math.floor((timeInSeconds - periodStartInSeconds) / durationInSeconds + 1e-9);
+}
 
 /**
  * The nominal index of the segment, or of the trailing index past a member's content, that a seek of the viewer's
@@ -50,7 +79,7 @@ export const SEEK_BACK_WINDOW_IN_SECONDS = 0.5;
  * @returns {number}
  */
 export function getSeekResumeIndex(timeInSeconds, periodStartInSeconds, durationInSeconds) {
-    const index = Math.floor((timeInSeconds - periodStartInSeconds) / durationInSeconds + 1e-9);
+    const index = getNominalIndex(timeInSeconds, periodStartInSeconds, durationInSeconds);
     const offsetInSeconds = timeInSeconds - periodStartInSeconds - index * durationInSeconds;
     return index >= 1 && offsetInSeconds <= SEEK_BACK_WINDOW_IN_SECONDS ? index - 1 : index;
 }

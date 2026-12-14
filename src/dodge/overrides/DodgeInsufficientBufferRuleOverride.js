@@ -35,11 +35,11 @@
  * The rule waits out its first segments after a start or a seek (segmentIgnoreCount), counting them as their appends
  * end. A defended stream's segments go in at moments of the member's own, so for a stream DodgeHandler reports, the
  * warm-up counts its buffer directives instead, as BOLA sees them (DodgeBolaRuleOverride): one at each data buffer
- * directive, at the same moment in every member of a set. Counting the segments released there would leave a shorter
+ * directive, at the same moment in every member of a set. Counting the segments released would leave a shorter
  * member's warm-up standing through its trailing padding, which releases nothing where a longer member releases its
  * segments, so after a seek of the viewer's there the longer member's rule would vote and the shorter member's not.
  * A stream no directive is reported for counts its releases (MEDIA_FRAGMENT_LOADED) while a defense is active, and
- * its appends otherwise, as dash.js does.
+ * its appends while a defense is not active, as dash.js does.
  *
  * Registered via mediaPlayer.extend('InsufficientBufferRule', DodgeInsufficientBufferRuleOverride, true).
  */
@@ -54,23 +54,19 @@ function DodgeInsufficientBufferRuleOverride() {
 
     dodgeHandler.addBufferDirectiveListener(_onBufferDirective);
 
-    function _isDodgeActive() {
-        return !!(dodgeHandler && dodgeHandler.isDodgeActive && dodgeHandler.isDodgeActive());
-    }
-
     function _onBufferDirective(e) {
         reported.add(e.streamId + ':' + e.mediaType);
         _parentOnBytesAppended.call(parent, { mediaType: e.mediaType, startTime: e.start });
     }
 
     function _onBytesAppended(e) {
-        if (!_isDodgeActive()) {
+        if (!dodgeHandler.isDodgeActive()) {
             _parentOnBytesAppended.call(parent, e);
         }
     }
 
     function _onMediaFragmentLoaded(e) {
-        if (_isDodgeActive() && e.chunk && !reported.has(e.streamId + ':' + e.mediaType)) {
+        if (dodgeHandler.isDodgeActive() && e.chunk && !reported.has(e.streamId + ':' + e.mediaType)) {
             _parentOnBytesAppended.call(parent, { mediaType: e.mediaType, startTime: e.chunk.start });
         }
     }

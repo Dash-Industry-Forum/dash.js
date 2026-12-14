@@ -29,28 +29,31 @@
  *  POSSIBILITY OF SUCH DAMAGE.
  */
 
-import DefenseRegistry, {
+import DefenseRegistry from '../DefenseRegistry.js';
+import {
     getResumeCycleIndex, getIncompleteFloor, getReleasedFloor, getBurstOrdinal, getBurstStart,
     getFirstTrailingIndex, getTrailingReleaseIndex, getPlanIndexCount, getFinalizedPlanIndexCount
-} from '../DefenseRegistry.js';
-import DashConstants from '../../dash/constants/DashConstants.js';
+} from '../plan/CyclePlan.js';
 import DodgeConstants from '../constants/DodgeConstants.js';
 import { createStrictModeReader } from '../utils/StrictMode.js';
-import { getSeekResumeIndex } from '../utils/SeekResume.js';
-import { processUriTemplate } from '../../dash/utils/SegmentsUtils.js';
-import FragmentRequest from '../../streaming/vo/FragmentRequest.js';
-import {HTTPRequest} from '../../streaming/vo/metrics/HTTPRequest.js';
+import { createCycleRequestBuilder } from '../requests/CycleRequestBuilder.js';
+import { getNominalDurationInSeconds, getNominalIndex, getSeekResumeIndex } from '../plan/NominalTime.js';
 import Events from '../../core/events/Events.js';
 import MediaPlayerEvents from '../../streaming/MediaPlayerEvents.js';
 
 /**
- * Dodge override, replaces DashHandler's request generation logic to use
- * cycles from an extended manifest.
+ * Dodge override for DashHandler: a defended stream's requests are the cycles
+ * of its plan, in order, from the extended manifest (DefenseRegistry), not
+ * the segments dash.js would pick. The requests themselves are built by
+ * requests/CycleRequestBuilder.js; this file decides which cycle goes next,
+ * and where the plan resumes after a switch, a seek or a failed request.
+ *
+ * A stream no defense covers is dash.js's, unless strict mode refuses it
+ * (_shouldBlockUndefended).
  *
  * Registered via mediaPlayer.extend('DashHandler', DodgeDashHandlerOverride, true).
  */
 function DodgeDashHandlerOverride(config) {
-    config = config || {};
     const context = this.context;
     const parent = this.parent;
     const _parentInitialize = parent.initialize;
@@ -77,56 +80,83 @@ function DodgeDashHandlerOverride(config) {
     const debug = config.debug;
 
     let logger,
-        getStrictMode;
+        getStrictMode,
+        // builds the FragmentRequests of the plan's cycles (requests/CycleRequestBuilder.js).
+        requestBuilder;
 
+    // The cursor: the plan of the representation in use, the last init and data cycles requested, and the last
+    // segment a real data cycle was for.
     let defendedStreamInfo,
         lastInitIndex,
         lastCycleIndex,
         lastSegment,
-        timelineSegments,
         mediaHasFinished,
         lastResolvedLabel,
         reportedLabels,
-        // Resume state: segment index below which segments are already in the buffer; their cycles go out as padding
-        // (demoted).
+        // Segment index below which segments are already in the buffer: their cycles go out as padding (demoted).
         resumeFloor,
-        // For progressive defended streams only: segment to resume at once the batch holding its cycles arrives.
-        pendingResume,
-        // {from, need, burst} of the last resume, so a switch right after a resume cannot resume earlier.
-        switchFloors,
-        // The floors a seek of the viewer's that clears the buffer set aside (restartInitCycles), or that a switch first
-        // seen while such a seek's resume is pending set aside: where the seek's resume lies past the plan while cycles
-        // remain, the plan goes on from where it was, and so do they (getSegmentRequestForTime).
-        floorsAtSeek,
-        // The requests built since the last resume, the last init and data requests among them (the data request
-        // until it is answered), and the init and data cycles to be requested again because the download of that
-        // request failed or a seek past the plan aborted it; null when there is none. A resume forgets them.
-        builtRequests,
-        lastInitRequest,
-        lastDataRequest,
-        retryInitIndex,
-        retryCycleIndex,
-        // A switch that replaces the buffer is under way: the next request is at the playhead, not where the outgoing
-        // representation's buffer directives had reached, and at the playhead clock's position, not the real
-        // playhead's.
-        isResumingAtClock,
-        // The resume a switch that replaces the buffer would have had from the outgoing representation's cursor, as
-        // any other switch has, in place of the playhead clock's, for the plan of the representation switched to last
-        // (updateDefendedStreamInfo): a seek that takes the clock's resume over and lies past the plan goes on from
-        // there (restartInitCycles).
-        replacedSwitchResume,
-        // A seek of the viewer's that the stream takes for unbuffered, which clears all of its buffer, is under
-        // way: the next request is for where it resumes (its target, or the segment before it, getSeekResumeIndex), not
-        // for dash.js's own seek to the end of the stream.
-        isResumingAtSeekTarget,
         // After a switch that replaced the buffer, or a seek that cleared it, which take the trailing credit out of the
         // level, the trailing index the resume is for: no trailing index below it is credited again, as a longer member
         // releases no segment below the one it needs. -Infinity otherwise.
         creditFloor;
 
+    // Where the plan resumes. Every resume is read off buffer directives, so it is the same in every member of an
+    // anonymity set; the transitions:
+    // - _resumeFor: the cursor is set back to the start of the burst that resumes a segment; switchFloors become this
+    //   resume's, and pendingResume, floorsAtSeek, and replacedSwitchResume go.
+    // - _takeSwitchResume (a change of representation, updateDefendedStreamInfo): the cursor is set where the new plan
+    //   resumes, and switchFloors become that resume's; or, while a switch that replaced the buffer waits for the
+    //   playhead clock, the resume is kept in replacedSwitchResume; or, while a seek that cleared the buffer has
+    //   yet to resume, it is applied and its floors kept in floorsAtSeek.
+    // - _resumeAtClock (a switch that replaced the buffer): isResumingAtClock until getSegmentRequestForTime resumes
+    //   at the playhead clock's segment.
+    // - _setAsideForSeek (a seek that cleared the buffer, restartInitCycles): isResumingAtSeekTarget until
+    //   getSegmentRequestForTime resumes at the target; switchFloors are set aside in floorsAtSeek, and come back only
+    //   where the target lies past the plan while cycles remain.
+    // - pendingResume (progressive plans only): the segment to resume for, where the plan is not generated as far as
+    //   the resume yet; getNextSegmentRequest sets the cursor once the batch holding its cycles arrives.
+    let pendingResume,
+        // {from, need, burst} of the last resume, so a switch right after a resume cannot resume earlier.
+        switchFloors,
+        // The floors a seek of the viewer's that clears the buffer set aside, or that a switch first seen while such
+        // a seek's resume is pending set aside: where the seek's resume lies past the plan while cycles remain, the
+        // plan goes on from where it was, and so do they.
+        floorsAtSeek,
+        // A switch that replaces the buffer is under way: the next request is at the playhead, not where the outgoing
+        // representation's buffer directives had reached, and at the playhead clock's position, not the real
+        // playhead's.
+        isResumingAtClock,
+        // The resume a switch that replaces the buffer would have had from the outgoing representation's cursor, as
+        // any other switch has, in place of the playhead clock's, for the plan of the representation switched to last:
+        // a seek that takes the clock's resume over and lies past the plan goes on from there.
+        replacedSwitchResume,
+        // A seek of the viewer's that the stream takes for unbuffered, which clears all of its buffer, is under
+        // way: the next request is for where it resumes (its target, or the segment before it, getSeekResumeIndex), not
+        // for dash.js's own seek to the end of the stream.
+        isResumingAtSeekTarget;
+
+    // The requests built since the last resume, the last init and data requests among them (the data request until it
+    // is answered), and the init and data cycles to be requested again because the download of that request failed or
+    // a seek past the plan aborted it; null when there is none. A resume forgets them.
+    let builtRequests,
+        lastInitRequest,
+        lastDataRequest,
+        retryInitIndex,
+        retryCycleIndex;
+
     function setup() {
         logger = debug.getLogger({ __dashjs_factory_name: 'DodgeDashHandlerOverride' });
         getStrictMode = createStrictModeReader(settings, logger, () => defenseRegistry.getStrictModeAtLoad());
+        requestBuilder = createCycleRequestBuilder({
+            parent,
+            settings,
+            adapter,
+            baseURLController,
+            urlUtils,
+            timelineConverter,
+            segmentsController,
+            logger
+        });
         _resetState();
         // MediaPlayerEvents, not the core Events: dash.js adds the player's events to the core Events instance at
         // run time (MediaPlayer), and the Dodge bundle carries a copy of that module it never adds them to.
@@ -137,12 +167,12 @@ function DodgeDashHandlerOverride(config) {
     }
 
     /**
-     * A switch that replaces the buffer (a switch of the audio track, or a
-     * quality switch the application forces to replace what is buffered):
+     * A switch that replaces the buffer (a switch of the audio track, or
+     * a quality switch the application forces to replace what is buffered):
      * dash.js clears the buffer and asks for media at the playhead, as after a
      * seek. Resumed where the outgoing representation's buffer directives had
-     * reached, the new plan left the stretch from the playhead to there
-     * unfetched, and playback stood there for good.
+     * reached, the new plan would leave the stretch from the playhead to
+     * there unfetched, and playback would stand there for good.
      * @param {Object} e
      */
     function _onBufferReplacementStarted(e) {
@@ -165,7 +195,7 @@ function DodgeDashHandlerOverride(config) {
             return;
         }
         const dodgeHandler = context._dodgeHandler;
-        if (dodgeHandler && dodgeHandler.dropQueued) {
+        if (dodgeHandler) {
             dodgeHandler.dropQueued(e.streamId, e.mediaType);
         }
         _resumeAtClock();
@@ -183,16 +213,15 @@ function DodgeDashHandlerOverride(config) {
     // The playhead clock's time, the same in every member of a set, or NaN before playback has started.
     function _getPlayheadClockTime() {
         const dodgeHandler = context._dodgeHandler;
-        const playheadClock = dodgeHandler && dodgeHandler.getPlayheadClock ? dodgeHandler.getPlayheadClock() : null;
+        const playheadClock = dodgeHandler ? dodgeHandler.getPlayheadClock() : null;
         return playheadClock ? playheadClock.getTime(Date.now() / 1000) : NaN;
     }
 
     // The index of the segment, or of the trailing index past the content, that holds `time`, at the duration the
     // MPD declares: the members of a set share it, while their segments' own durations and lengths differ.
     function _getNominalIndex(representation, time) {
-        const duration = representation.fragmentDuration > 0 ? representation.fragmentDuration :
-            representation.segmentDuration;
-        return Math.floor((time - representation.adaptation.period.start) / duration + 1e-9);
+        return getNominalIndex(time, representation.adaptation.period.start,
+            getNominalDurationInSeconds(representation));
     }
 
     // Whether `time` lies at the end of a plan whose length is settled or past it, its trailing buffer directives
@@ -221,8 +250,7 @@ function DodgeDashHandlerOverride(config) {
      * @returns {number}
      */
     function _getSeekResumeTime(representation, time) {
-        const duration = representation.fragmentDuration > 0 ? representation.fragmentDuration :
-            representation.segmentDuration;
+        const duration = getNominalDurationInSeconds(representation);
         if (!(duration > 0)) {
             return time;
         }
@@ -263,7 +291,7 @@ function DodgeDashHandlerOverride(config) {
             // Later requests were built since this one, with no resume between: it cannot be requested again without
             // them, and the plan cannot go on without it.
             const dodgeHandler = context._dodgeHandler;
-            if (dodgeHandler && dodgeHandler.recordStall) {
+            if (dodgeHandler) {
                 dodgeHandler.recordStall(parent.getStreamId(), parent.getType(),
                     'a request failed after later ones of its plan were requested');
             }
@@ -281,6 +309,11 @@ function DodgeDashHandlerOverride(config) {
         retryCycleIndex = null;
     }
 
+    // The init cycle the stream requests next: the one whose download failed, else the one after the last requested.
+    function _getNextInitIndex() {
+        return retryInitIndex !== null ? retryInitIndex : lastInitIndex + 1;
+    }
+
     // The data cycle the stream requests next: the one whose download failed, else the one after the last requested.
     function _getNextCycleIndex() {
         return retryCycleIndex !== null ? retryCycleIndex : lastCycleIndex + 1;
@@ -291,7 +324,7 @@ function DodgeDashHandlerOverride(config) {
         lastInitIndex = -1;
         lastCycleIndex = -1;
         lastSegment = null;
-        timelineSegments = new WeakMap();
+        requestBuilder.reset();
         mediaHasFinished = false;
         lastResolvedLabel = null;
         reportedLabels = new Set();
@@ -305,13 +338,12 @@ function DodgeDashHandlerOverride(config) {
         isResumingAtSeekTarget = false;
     }
 
-    // Every mode other than NONE enforces per-representation defense
-    // requirements. The reader guarantees one of the four accepted values, so
-    // there is nothing else this can be.
-    function _isRepresentationStrict() {
-        return getStrictMode() !== DodgeConstants.STRICT_MODE.NONE;
+    // Whether this stream's requests are refused because no defense covers its representation while an extended
+    // manifest is in force: every strict mode other than NONE enforces per-representation defense requirements.
+    function _shouldBlockUndefended() {
+        return getStrictMode() !== DodgeConstants.STRICT_MODE.NONE && defenseRegistry.hasContent();
     }
-    
+
     function reset() {
         // StreamProcessor drops its DashHandler at its reset.
         eventBus.off(MediaPlayerEvents.FRAGMENT_LOADING_COMPLETED, _onFragmentLoadingCompleted);
@@ -326,65 +358,16 @@ function DodgeDashHandlerOverride(config) {
         _parentInitialize.call(parent, isDynamic);
     }
 
-    // ************************************************************************
-    // REQUEST URL
-    // ************************************************************************
-
-    /**
-     * Set the request URL, resolving it against the BaseURL the way vanilla
-     * DashHandler does, and attach a cache-busting query value.
-     *
-     * Wire size is normalized later, by applyRequestPadding() in the loader
-     * overrides, which extends this same query parameter until the whole
-     * request reaches dodge.paddingLengthBase.
-     */
-    function _setRequestUrlWithCacheBuster(request, destination, representation) {
-        const baseURL = baseURLController.resolve(representation.path);
-        let url, serviceLocation, queryParams = {};
-
-        if (!baseURL || (destination === baseURL.url) || (!urlUtils.isRelative(destination))) {
-            url = destination;
-        } else {
-            url = baseURL.url;
-            serviceLocation = baseURL.serviceLocation;
-            // Clone: every request resolved against the same BaseURL would
-            // otherwise share one queryParams object, leaving in-flight
-            // requests pointing at the newest random value.
-            queryParams = baseURL.queryParams ? Object.assign({}, baseURL.queryParams) : {};
-
-            if (destination) {
-                url = urlUtils.resolve(destination, url);
-            }
-        }
-
-        if (urlUtils.isRelative(url)) {
-            return false;
-        }
-
-        const queryParam = (settings.get().dodge || {}).queryParam || 'padding';
-        queryParams[queryParam] = Math.random().toString(36).substring(2, 10);
-
-        request.url = url;
-        request.serviceLocation = serviceLocation;
-        request.queryParams = queryParams;
-
-        return true;
-    }
-
-    // ************************************************************************
-    // INIT REQUEST GENERATION
-    // ************************************************************************
-
     function getInitRequest(mediaInfo, representation) {
         if (!representation || !defendedStreamInfo) {
-            if (_isRepresentationStrict() && defenseRegistry.hasContent()) {
+            if (_shouldBlockUndefended()) {
                 return null; // block undefended request
             }
             // No extended manifest loaded, fall back to vanilla DashHandler.
             return _parentGetInitRequest.call(parent, mediaInfo, representation);
         }
 
-        const initIndex = retryInitIndex !== null ? retryInitIndex : lastInitIndex + 1;
+        const initIndex = _getNextInitIndex();
         const cycle = defendedStreamInfo['init'][initIndex];
         if (!cycle) {
             return null;
@@ -396,13 +379,13 @@ function DodgeDashHandlerOverride(config) {
         // (required by the handling in DodgeBufferControllerOverride). On any
         // resolution failure, stall + never silently fall back to the home
         // representation, which would corrupt the defense.
-        const effectiveRep = _resolveCycleRepresentation(representation, cycle);
+        const effectiveRep = requestBuilder.resolveCycleRepresentation(representation, cycle);
         if (!effectiveRep) {
             return null;
         }
 
-        const request = _generateInitRequest(mediaInfo, effectiveRep, representation.mediaInfo.type, cycle.range,
-            cycle.padding);
+        const request = requestBuilder.generateInitRequest(mediaInfo, effectiveRep, representation.mediaInfo.type,
+            cycle.range, cycle.padding);
         if (!request) {
             // URL resolution failed: stall without advancing lastInitIndex, so
             // the scheduler retries this same init cycle. Advancing here would
@@ -424,103 +407,6 @@ function DodgeDashHandlerOverride(config) {
         return request;
     }
 
-    function _generateInitRequest(mediaInfo, representation, mediaType, range = null, padding = false) {
-        const request = new FragmentRequest();
-        const period = representation.adaptation.period;
-        const presentationStartTime = period.start;
-        const isDynamicManifest = parent.getStreamInfo().manifestInfo.isDynamic;
-
-        // SegmentBase / byte-range: initialization URL is null and resolves
-        // from BaseURL at load time.
-        const initUrl = representation.initialization;
-
-        request.mediaType = mediaType;
-        request.type = HTTPRequest.INIT_SEGMENT_TYPE;
-        request.originalRange = representation.range;
-        if (range) {
-            request.range = range;
-            request.partial = true;
-        } else {
-            request.range = representation.range;
-            request.partial = false;
-        }
-        if (padding) {
-            request.padding = true;
-        }
-        request.availabilityStartTime = timelineConverter.calcAvailabilityStartTimeFromPresentationTime(
-            presentationStartTime,
-            representation,
-            isDynamicManifest
-        );
-        request.availabilityEndTime = timelineConverter.calcAvailabilityEndTimeFromPresentationTime(
-            presentationStartTime + period.duration,
-            representation,
-            isDynamicManifest
-        );
-        request.representation = representation;
-
-        if (_setRequestUrlWithCacheBuster(request, initUrl, representation)) {
-            if (initUrl) {
-                // DashManifestModel substitutes $Bandwidth$ and $RepresentationID$
-                // into representation.initialization at parse time, so this pass
-                // normally only resolves the $$ escape. It mirrors vanilla
-                // DashHandler rather than assuming that, so the two cannot drift.
-                request.url = processUriTemplate(
-                    request.url, representation.id, undefined, undefined, representation.bandwidth);
-            }
-            return request;
-        }
-    }
-
-    // ************************************************************************
-    // DATA REQUEST GENERATION
-    // ************************************************************************
-
-    /**
-     * Resolve the effective representation for a data cycle. When cycle.quality
-     * is present, it selects an alternate representation in the same adaptation
-     * set to fetch this cycle from. Accepts a string matched against
-     * representation.id, or a non-negative integer index into the array
-     * returned by adapter.getVoRepresentations(mediaInfo).
-     *
-     * Returns the current representation when no override is present, the
-     * resolved alternate representation when the override is valid, or null
-     * when the override cannot be honored. Callers MUST treat null as a stall
-     * condition and return null from their own request generation path; they
-     * MUST NOT fall back to current representation, as that would silently
-     * corrupt the defense shape (wrong wire size, wrong range semantics).
-     */
-    function _resolveCycleRepresentation(currentRep, cycle) {
-        if (!cycle || cycle.quality === undefined || cycle.quality === null) {
-            return currentRep;
-        }
-        const siblings = (adapter && currentRep && currentRep.mediaInfo)
-            ? adapter.getVoRepresentations(currentRep.mediaInfo)
-            : null;
-        if (!siblings || siblings.length === 0) {
-            logger.error('Cycle quality override: "' + cycle.quality + '" cannot be honored, no sibling representations available');
-            return null;
-        }
-        let altRep = null;
-        if (typeof cycle.quality === 'number') {
-            if (cycle.quality >= 0 && cycle.quality < siblings.length) {
-                altRep = siblings[cycle.quality];
-            }
-        } else if (typeof cycle.quality === 'string') {
-            for (let i = 0; i < siblings.length; i++) {
-                if (siblings[i] && siblings[i].id === cycle.quality) {
-                    altRep = siblings[i];
-                    break;
-                }
-            }
-        }
-        if (!altRep) {
-            logger.error('Cycle quality override: "' + cycle.quality + '" did not resolve to a sibling representation');
-            return null;
-        }
-        return altRep;
-    }
-
     /**
      * Whether the cycle at `position` sits past all playable content.
      *
@@ -540,7 +426,7 @@ function DodgeDashHandlerOverride(config) {
 
     /**
      * Whether the last resume, a representation switch in the trailing padding,
-     * needs nothing but trailing indices (DefenseRegistry._computeReleasesWithTrailing):
+     * needs nothing but trailing indices (CyclePlan):
      * every segment was released before it, so the content cycles its refetch
      * reaches back to are padding and the trailing phase goes on through them,
      * what it has credited with it.
@@ -563,10 +449,14 @@ function DodgeDashHandlerOverride(config) {
         return !!defendedStreamInfo && isLastSegmentRequested(representation, bufferingTime);
     }
 
+    // Whether a defense covers the stream and its plan is finalized, so its length is settled (finalizeStream).
+    function _isPlanFinalized() {
+        return !!defendedStreamInfo && !defendedStreamInfo['progressive'];
+    }
+
     /** Every cycle of a finalized stream has been requested: the stream is done. */
     function _allCyclesRequested() {
-        return !!defendedStreamInfo && !defendedStreamInfo['progressive'] &&
-            _getNextCycleIndex() > defendedStreamInfo['data'].length - 1;
+        return _isPlanFinalized() && _getNextCycleIndex() > defendedStreamInfo['data'].length - 1;
     }
 
     /**
@@ -584,7 +474,7 @@ function DodgeDashHandlerOverride(config) {
      */
     function _stallOnUnresolvedCycle(position, index, representation) {
         const dodgeHandler = context._dodgeHandler;
-        if (dodgeHandler && dodgeHandler.recordStall) {
+        if (dodgeHandler) {
             dodgeHandler.recordStall(parent.getStreamId(), parent.getType(),
                 'cycle ' + position + ' asks for segment index ' + index +
                 ' of representation ' + (representation ? representation.id : '(unknown)') +
@@ -592,122 +482,9 @@ function DodgeDashHandlerOverride(config) {
         }
     }
 
-    /**
-     * Resolve a segment by its index.
-     *
-     * SegmentsController routes SegmentTimeline to a getter that takes no index
-     * at all: TimelineSegmentsGetter.getSegmentByIndex() reads the fourth
-     * argument (`lastSegment`) and returns the segment after it, falling back to
-     * the segment at time 0 when there is none. An index-based call therefore
-     * yields segment 0 for every cycle. Cycles address arbitrary indices and
-     * padding cycles repeat them, so a forward cursor is not a substitute.
-     *
-     * Step that cursor instead, which keeps the walk free of any assumption
-     * about <S> parsing, and memoize what it returns. `<S>` entries carry
-     * per-entry @d, so there is no arithmetic that converts an index to a;
-     * time only the getter's own iteration knows the mapping.
-     */
-    function _getSegmentByIndex(representation, index) {
-        if (!representation || representation.segmentInfoType !== DashConstants.SEGMENT_TIMELINE) {
-            // NaN, not -1, is how vanilla DashHandler says "not a partial segment
-            // request". TemplateSegmentsGetter keeps any subNumber below
-            // SegmentTemplate@k as given, so -1 selects partial segment -1: a
-            // negative presentation time and a literal -1 in $SubNumber$.
-            return segmentsController.getSegmentByIndex(representation, index, NaN);
-        }
-
-        // Keyed on the representation object rather than its ID: a multi-period
-        // MPD can reuse an ID across periods with different timelines. Extended
-        // manifests reject dynamic MPDs, so a resolved timeline never changes
-        // underneath the cache.
-        let segments = timelineSegments.get(representation);
-        if (!segments) {
-            segments = [];
-            timelineSegments.set(representation, segments);
-        }
-
-        while (!segments[index]) {
-            // Arguments two and three are ignored for SegmentTimeline; the
-            // getter reads only the cursor.
-            const next = segmentsController.getSegmentByIndex(
-                representation, NaN, NaN, segments[segments.length - 1] || null);
-            if (!next) {
-                return null; // past the end of the timeline
-            }
-            segments[next.index] = next;
-        }
-
-        // The getter writes representation.segmentDuration on every match, so
-        // a cache hit would otherwise leave it reading whichever segment
-        // was resolved last. DodgeBufferControllerOverride does mock buffer
-        // arithmetic with that value and the trailing-seek guard compares
-        // against it, and timeline segment durations are not uniform.
-        representation.segmentDuration = segments[index].duration;
-
-        return segments[index];
-    }
-
-    function _getRequestForSegment(mediaInfo, segment, range = null, padding = false, homeRepresentation = null) {
-        if (segment === null || segment === undefined) {
-            return null;
-        }
-
-        const request = new FragmentRequest();
-        const representation = segment.representation;
-        const bandwidth = representation.bandwidth;
-        // SegmentBase / byte-range leaves segment.media null, because all
-        // segments share a single file URL resolved from BaseURL.
-        // The time-based getters already expanded the template, but this mirrors
-        // the second pass vanilla DashHandler still makes, and it is what expands
-        // a SegmentList @media: ListSegmentsGetter overwrites segment.media with
-        // the raw SegmentURL@media after getIndexBasedSegment() has run.
-        const url = processUriTemplate(
-            segment.media,
-            representation.id,
-            segment.replacementNumber,
-            segment.replacementSubNumber,
-            bandwidth,
-            segment.replacementTime
-        );
-
-        request.mediaType = parent.getType();
-        request.bandwidth = representation.bandwidth;
-        request.type = HTTPRequest.MEDIA_SEGMENT_TYPE;
-        request.originalRange = segment.mediaRange;
-        if (range) {
-            request.range = range;
-            request.partial = true;
-        } else {
-            request.range = segment.mediaRange;
-            request.partial = false;
-        }
-        if (padding) {
-            request.padding = true;
-        }
-        request.startTime = segment.presentationStartTime;
-        request.mediaStartTime = segment.mediaStartTime;
-        request.duration = segment.duration;
-        request.timescale = representation.timescale;
-        request.availabilityStartTime = segment.availabilityStartTime;
-        request.availabilityEndTime = segment.availabilityEndTime;
-        request.availabilityTimeComplete = representation.availabilityTimeComplete;
-        request.wallStartTime = segment.wallStartTime;
-        request.index = segment.index;
-        request.adaptationIndex = representation.adaptation.index;
-        request.representation = representation;
-        if (homeRepresentation) {
-            request.homeRepresentationId = homeRepresentation.id;
-            request.homeRepresentation = homeRepresentation;
-        }
-
-        if (_setRequestUrlWithCacheBuster(request, url, representation)) {
-            return request;
-        }
-    }
-
     function getSegmentRequestForTime(mediaInfo, representation, time) {
         if (!representation || !representation.segmentInfoType || !defendedStreamInfo) {
-            if (_isRepresentationStrict() && defenseRegistry.hasContent()) {
+            if (_shouldBlockUndefended()) {
                 return null; // block undefended request
             }
             // No extended manifest, fall back to vanilla DashHandler.
@@ -719,8 +496,8 @@ function DodgeDashHandlerOverride(config) {
         // its trailing padding, past its own content, where a longer member's stands in a segment.
         if (isResumingAtClock) {
             isResumingAtClock = false;
-            // A switch that replaces the buffer resumes at the clock, a seek of the viewer's before it included. No seek
-            // takes this resume over from here, whether it finds a cycle or not (a clock outside the plan), so the
+            // A switch that replaces the buffer resumes at the clock, a seek of the viewer's before it included. No
+            // seek takes this resume over from here, whether it finds a cycle or not (a clock outside the plan), so the
             // resume the switch kept for that goes too: a switch before dash.js asks again would read its floors.
             isResumingAtSeekTarget = false;
             replacedSwitchResume = null;
@@ -754,8 +531,8 @@ function DodgeDashHandlerOverride(config) {
         if (isEndOfStream) {
             // Past the plan while cycles remain, the plan goes on from where it was, with the floors of the
             // resume it goes on from. The request under way, which dash.js aborted at the seek and the cursor has
-            // passed, is requested again first, as a failed one is: without it its segment went in short of that
-            // piece, or its buffer directive never came.
+            // passed, is requested again first, as a failed one is: without it its segment would go in short of that
+            // piece, or its buffer directive would never come.
             if (isResumingAtSeekTarget && floorsAtSeek) {
                 switchFloors = floorsAtSeek;
                 floorsAtSeek = null;
@@ -772,7 +549,7 @@ function DodgeDashHandlerOverride(config) {
         // Start with the segment. Resolve segment.index from the current
         // representation's timeline (authoritative for playback). Past the
         // member's content, in the trailing padding of a period shorter than its
-        // set's, declared at the set's length, a timeline of the memer's own
+        // set's, declared at the set's length, a timeline of the member's own
         // (SegmentTimeline) has none: the trailing index there, as
         // a resume at the playhead clock finds it.
         const segment = segmentsController.getSegmentByTime(representation, resumeTime);
@@ -802,7 +579,7 @@ function DodgeDashHandlerOverride(config) {
     // Resume at the first cycle of the group holding the segment's first real
     // cycle (getResumeCycleIndex), and serve every cycle from there: earlier
     // segments' cycles go out as padding (resumeFloor). `index` may be a
-    // trailing index (DefenseRegistry), which the resume reads as a segment.
+    // trailing index (CyclePlan), which the resume reads as a segment.
     function _resumeFor(index, mediaInfo, representation) {
         let floor = index;
         let need = floor;
@@ -811,7 +588,7 @@ function DodgeDashHandlerOverride(config) {
             need = Math.max(switchFloors.need, floor);
         }
         // Start of the burst group that resumes `floor` (prefetchBursts bursts
-        // back for prefetch defended streams; see DefenseRegistry).
+        // back for prefetch defended streams; see CyclePlan).
         const cycleIndex = getResumeCycleIndex(defendedStreamInfo, floor);
         logger.debug('Resume for segment ' + index + ', from ' + floor + ', needs from ' + need +
             ', at cycle ' + cycleIndex + (switchFloors ? ', switch floors ' + switchFloors.from + '/' + switchFloors.need : ''));
@@ -835,7 +612,7 @@ function DodgeDashHandlerOverride(config) {
 
     function getNextSegmentRequest(mediaInfo, representation) {
         if (!representation || !representation.segmentInfoType || !defendedStreamInfo) {
-            if (_isRepresentationStrict() && defenseRegistry.hasContent()) {
+            if (_shouldBlockUndefended()) {
                 return null; // block undefended request
             }
             // No extended manifest, fall back to vanilla DashHandler.
@@ -894,8 +671,8 @@ function DodgeDashHandlerOverride(config) {
         // alternate quality override). A failed override returns null and
         // must stall, as falling back to the current representation would
         // silently corrupt the defense shape. A missing cycle.quality is not
-        // a failure; _resolveCycleRepresentation just returns currentRep.
-        const effectiveRep = _resolveCycleRepresentation(representation, cycle);
+        // a failure; resolveCycleRepresentation just returns currentRep.
+        const effectiveRep = requestBuilder.resolveCycleRepresentation(representation, cycle);
         if (!effectiveRep) {
             return null;
         }
@@ -911,7 +688,7 @@ function DodgeDashHandlerOverride(config) {
         // Reuse lastSegment or look up segment by index.
         const segment = canReuseLast
             ? lastSegment
-            : _getSegmentByIndex(effectiveRep, cycle.index);
+            : requestBuilder.getSegmentByIndex(effectiveRep, cycle.index);
         if (!segment) {
             if (cycle.quality !== undefined && cycle.quality !== null) {
                 logger.error('Cycle quality override: alternate representation "' + effectiveRep.id + '" has no segment for index ' + cycle.index);
@@ -929,7 +706,8 @@ function DodgeDashHandlerOverride(config) {
         // Determine whether a quality override changed the representation.
         const homeRep = (effectiveRep.id !== representation.id) ? representation : null;
 
-        const request = _getRequestForSegment(mediaInfo, segment, cycle.range, cycle.padding || isDemoted, homeRep);
+        const request = requestBuilder.getRequestForSegment(mediaInfo, segment, cycle.range, cycle.padding || isDemoted,
+            homeRep);
         if (!request) {
             // URL resolution failed: stall without advancing lastCycleIndex or
             // mutating lastSegment, so the scheduler retries this same cycle.
@@ -952,8 +730,8 @@ function DodgeDashHandlerOverride(config) {
         request.demoted = isDemoted;
         request.demotedFull = isDemoted && !!cycle.full;
         request.trail = _isTrailingCycle(cycleIndex) || _isTrailingResume();
-        // What a trailing buffer directive releases, which the buffer controller credits once
-        // (END-7): a switch can request it again.
+        // What a trailing buffer directive releases, which the buffer controller credits once: a switch can
+        // request it again.
         request.trailingIndex = _isTrailingCycle(cycleIndex) && (cycle.buffer === true || Array.isArray(cycle.buffer))
             ? getTrailingReleaseIndex(defendedStreamInfo, cycleIndex)
             : -1;
@@ -975,7 +753,7 @@ function DodgeDashHandlerOverride(config) {
      */
     function getNextSegmentRequestIdempotent(mediaInfo, representation) {
         if (!representation || !representation.segmentInfoType || !defendedStreamInfo) {
-            if (_isRepresentationStrict() && defenseRegistry.hasContent()) {
+            if (_shouldBlockUndefended()) {
                 return null;
             }
             // Fall back to vanilla DashHandler.
@@ -987,7 +765,7 @@ function DodgeDashHandlerOverride(config) {
 
     function isLastSegmentRequested(representation, bufferingTime) {
         if (!defendedStreamInfo) {
-            if (_isRepresentationStrict() && defenseRegistry.hasContent()) {
+            if (_shouldBlockUndefended()) {
                 return false; // stall undefended stream
             }
             // Fall back to vanilla DashHandler.
@@ -1037,7 +815,7 @@ function DodgeDashHandlerOverride(config) {
     function repeatSegmentRequest(mediaInfo, representation) {
         // An undefended stream's segments are dash.js's own, so is its last one.
         if (!defendedStreamInfo) {
-            if (_isRepresentationStrict() && defenseRegistry.hasContent()) {
+            if (_shouldBlockUndefended()) {
                 return null; // block undefended request
             }
             return _parentRepeatSegmentRequest.call(parent, mediaInfo, representation);
@@ -1047,10 +825,6 @@ function DodgeDashHandlerOverride(config) {
         }
         return getSegmentRequestForTime(mediaInfo, representation, lastSegment.presentationStartTime);
     }
-
-    // ************************************************************************
-    // GETTERS AND SETTERS
-    // ************************************************************************
 
     function getCurrentIndex() {
         if (!defendedStreamInfo) {
@@ -1068,8 +842,8 @@ function DodgeDashHandlerOverride(config) {
 
     /**
      * How many init cycles are still needed, for the representation the
-     * caller names. ScheduleController uses this to choose the init path over
-     * the media path, and it asks before StreamProcessor has called
+     * caller names. ScheduleController uses this to choose the init path
+     * over the media path, and it asks before StreamProcessor has called
      * updateDefendedStreamInfo for the switch it is about to make, so the state
      * here still describes the representation being switched away from. That
      * one has no init cycles left, and answering 0 sends the scheduler down the
@@ -1089,7 +863,7 @@ function DodgeDashHandlerOverride(config) {
             return pending ? pending['init'].length : -1;
         }
 
-        return defendedStreamInfo['init'].length - (retryInitIndex !== null ? retryInitIndex : lastInitIndex + 1);
+        return defendedStreamInfo['init'].length - _getNextInitIndex();
     }
 
     /**
@@ -1115,7 +889,7 @@ function DodgeDashHandlerOverride(config) {
      *          (getSeekResumeIndex), init first, wherever it lies. In a
      *          period that has sent its plan, its next period loading, every
      *          seek within it is one, and a target within its last segment
-     *          was taken for dash.js's seek to the end of the stream.
+     *          would be taken for dash.js's seek to the end of the stream.
      * @param {number} [seekTimeInSeconds=NaN] - With isClearingSeek, the
      *          seek's target.
      * @returns {number} Init cycles now to be sent, or -1 when no defense covers
@@ -1137,25 +911,8 @@ function DodgeDashHandlerOverride(config) {
             return 0;
         }
         // A seek that clears the buffer resumes at its target; one that keeps the buffer changes nothing here.
-        // - The floors of the last resume are set aside, as the seek resumes with none (_resumeFor). They come back
-        //   only past the plan while cycles remain, where the plan goes on from where it was (getSegmentRequestForTime).
-        // - A switch that replaced the buffer and has not resumed yet gives its resume up to the seek. The buffer
-        //   controller counts the level from where a seek resumes (getSeekResumeIndex): resumed at the clock's segment
-        //   instead, the clock waited for the end of an append each member times. The switch's cursor is applied
-        //   first, since the switch had set the cursor back to the start of the plan: past the plan while cycles
-        //   remain the seek has no resume of its own, and the plan would go out again from its first cycle.
         if (isClearingSeek) {
-            isResumingAtSeekTarget = true;
-            if (switchFloors) {
-                floorsAtSeek = switchFloors;
-            }
-            switchFloors = null;
-            if (isResumingAtClock && replacedSwitchResume) {
-                _applySwitchResume(replacedSwitchResume);
-                floorsAtSeek = replacedSwitchResume.floors;
-            }
-            replacedSwitchResume = null;
-            isResumingAtClock = false;
+            _setAsideForSeek();
             _dropQueuedBeforeResume(representation, seekTimeInSeconds);
         }
 
@@ -1165,10 +922,32 @@ function DodgeDashHandlerOverride(config) {
         return defendedStreamInfo['init'].length;
     }
 
+    // A seek that clears the buffer is to resume at its target (getSegmentRequestForTime).
+    // - The floors of the last resume are set aside, as the seek resumes with none (_resumeFor). They come back only
+    //   past the plan while cycles remain, where the plan goes on from where it was.
+    // - A switch that replaced the buffer and has not resumed yet gives its resume up to the seek. The buffer
+    //   controller counts the level from where a seek resumes (getSeekResumeIndex): resumed at the clock's segment
+    //   instead, the clock would wait for the end of an append each member times. The switch's cursor is applied
+    //   first, since the switch had set the cursor back to the start of the plan: past the plan while cycles remain the
+    //   seek has no resume of its own, and the plan would go out again from its first cycle.
+    function _setAsideForSeek() {
+        isResumingAtSeekTarget = true;
+        if (switchFloors) {
+            floorsAtSeek = switchFloors;
+        }
+        switchFloors = null;
+        if (isResumingAtClock && replacedSwitchResume) {
+            _applySwitchResume(replacedSwitchResume);
+            floorsAtSeek = replacedSwitchResume.floors;
+        }
+        replacedSwitchResume = null;
+        isResumingAtClock = false;
+    }
+
     /**
      * At a seek that clears the buffer, what the media type had assembled and not yet released, or collected in pieces,
-     * covers media the clear takes out: released at the next buffer directive, it went in after the clear, and
-     * InsufficientBufferRule's warm-up after the seek counted it, in a member that had a segment waiting at the moment
+     * covers media the clear takes out: released at the next buffer directive, it would go in after the clear and
+     * count in InsufficientBufferRule's warm-up after the seek, in a member that had a segment waiting at the moment
      * of the seek, which that moment decides. The plan fetches again what it needs from where the seek resumes, so
      * DodgeHandler drops it.
      * @param {Object} representation
@@ -1177,11 +956,32 @@ function DodgeDashHandlerOverride(config) {
      */
     function _dropQueuedBeforeResume(representation, seekTimeInSeconds) {
         const dodgeHandler = context._dodgeHandler;
-        if (!dodgeHandler || !dodgeHandler.dropQueued ||
-                (representation && _isPastPlan(representation, _getSeekResumeTime(representation, seekTimeInSeconds)))) {
+        if (!dodgeHandler || (representation &&
+                _isPastPlan(representation, _getSeekResumeTime(representation, seekTimeInSeconds)))) {
             return;
         }
         dodgeHandler.dropQueued(parent.getStreamId(), parent.getType());
+    }
+
+    // Where a change of representation resumes (updateDefendedStreamInfo), as the resume state stands.
+    function _takeSwitchResume(resume) {
+        if (isResumingAtClock && !isResumingAtSeekTarget) {
+            // A switch that replaces the buffer resumes at the playhead (_onBufferReplacementStarted), at the
+            // playhead clock's position (getSegmentRequestForTime), and so does a second switch before that
+            // resume, which keeps the first one's resume for its own plan.
+            replacedSwitchResume = resume;
+        } else if (isResumingAtSeekTarget) {
+            // A seek that cleared the buffer and has yet to resume (restartInitCycles) resumes from its target, not
+            // from where this cursor, from before the seek, stood: as floors, the cursor's would hold the seek's
+            // resume there, the element waiting at the target for good. Past the plan while cycles remain, the
+            // plan goes on from the switch's resume, and with its floors (getSegmentRequestForTime).
+            _applySwitchResume(resume);
+            floorsAtSeek = resume.floors;
+        } else {
+            _applySwitchResume(resume);
+            switchFloors = resume.floors;
+            floorsAtSeek = null;
+        }
     }
 
     // Set the cursor where a switch resumes (updateDefendedStreamInfo): a progressive plan not generated that far yet
@@ -1252,14 +1052,13 @@ function DodgeDashHandlerOverride(config) {
             const floorsBefore = isResumingAtSeekTarget ? floorsAtSeek :
                 (replacedSwitchResume ? replacedSwitchResume.floors : switchFloors);
             if (defendedStreamInfo && (previousSegment || floorsBefore || (previousStream && previousCycle >= 0))) {
-                // Where to resume is read off the buffer directives (getReleasedFloor).
-                // Quality switch path: compute where the NEW representation's plan resumes
+                const dodgeHandler = context._dodgeHandler;
+                // Where the new representation's plan resumes, read off the buffer directives (getReleasedFloor).
                 let floor = previousSegment ? previousSegment.index : Infinity; // no request to bound it
                 let resumeFrom = previousSegment ? floor : -Infinity;
                 let resumeIndex;
                 if (previousStream && previousCycle >= 0) {
-                    const dodgeHandler = context._dodgeHandler;
-                    const lastCompletedCycle = dodgeHandler && dodgeHandler.getLastCompletedCycle ?
+                    const lastCompletedCycle = dodgeHandler ?
                         dodgeHandler.getLastCompletedCycle(parent.getStreamId(), parent.getType(), previousLabel) : -1;
                     const cursor = lastCompletedCycle >= previousCycle ? previousCycle + 1 : previousCycle;
                     floor = Math.min(floor, getIncompleteFloor(previousStream, cursor));
@@ -1278,9 +1077,8 @@ function DodgeDashHandlerOverride(config) {
                 }
                 // A segment the outgoing representation has whole but not released is queued, and DodgeHandler drops
                 // it at this switch: needed from there, the new plan fetches it.
-                const queueHandler = context._dodgeHandler;
-                const lowestQueued = queueHandler && queueHandler.getLowestQueuedIndex ?
-                    queueHandler.getLowestQueuedIndex(parent.getStreamId(), parent.getType()) : Infinity;
+                const lowestQueued = dodgeHandler ?
+                    dodgeHandler.getLowestQueuedIndex(parent.getStreamId(), parent.getType()) : Infinity;
                 floor = Math.max(resumeFrom, Math.min(floor, lowestQueued));
                 let burst;
                 // In the trailing padding a switch resumes for a trailing index as
@@ -1289,7 +1087,8 @@ function DodgeDashHandlerOverride(config) {
                 // by burst count instead.
                 if (previousStream && getResumeCycleIndex(previousStream, resumeFrom) < 0) {
                     // Every segment and trailing index was released. Resume by burst count.
-                    burst = getBurstOrdinal(previousStream, previousCycle) - (defendedStreamInfo['prefetchBursts'] || 0);
+                    burst = getBurstOrdinal(previousStream, previousCycle) -
+                        (defendedStreamInfo['prefetchBursts'] || 0);
                     if (floorsBefore && floorsBefore.burst !== undefined) {
                         burst = Math.max(burst, floorsBefore.burst);
                     }
@@ -1298,30 +1097,16 @@ function DodgeDashHandlerOverride(config) {
                     resumeIndex = getResumeCycleIndex(defendedStreamInfo, resumeFrom);
                     burst = resumeIndex >= 0 ? getBurstOrdinal(defendedStreamInfo, resumeIndex) : undefined;
                 }
-                const resume = { resumeIndex, resumeFrom, floor, label, floors: { from: resumeFrom, need: floor, burst } };
+                const resume = {
+                    resumeIndex, resumeFrom, floor, label, floors: { from: resumeFrom, need: floor, burst }
+                };
                 logger.debug('Switch resumes for segment ' + resumeFrom + ' (needs from ' + floor + ') at cycle ' + resumeIndex +
                     ', cursor ' + previousCycle + (isResumingAtClock ? ', unless at the playhead clock' : ''));
-                if (isResumingAtClock && !isResumingAtSeekTarget) {
-                    // A switch that replaces the buffer resumes at the playhead (_onBufferReplacementStarted), at the
-                    // playhead clock's position (getSegmentRequestForTime), and so does a second switch before that
-                    // resume, which keeps the first one's resume for its own plan.
-                    replacedSwitchResume = resume;
-                } else if (isResumingAtSeekTarget) {
-                    // A seek that cleared the buffer and has yet to resume (restartInitCycles) resumes from its target,
-                    // not from where this cursor, from before the seek, stood: as floors, the cursor's held the seek's
-                    // resume there, the element waiting at the target for good. Past the plan while cycles remain, the
-                    // plan goes on from the switch's resume, and with its floors (getSegmentRequestForTime).
-                    _applySwitchResume(resume);
-                    floorsAtSeek = resume.floors;
-                } else {
-                    _applySwitchResume(resume);
-                    switchFloors = resume.floors;
-                    floorsAtSeek = null;
-                }
+                _takeSwitchResume(resume);
             }
-            
+
             // What the outgoing representation queued covers media that a seek of the viewer's clearing the buffer,
-            // made before this switch was seen, took out: DodgeHandler drops it rather than release it (SW-13).
+            // made before this switch was seen, took out: DodgeHandler drops it rather than release it.
             eventBus.trigger(events.REPRESENTATION_SWITCHED,
                 { previousRepresentationId: previousLabel, isAfterClearingSeek: isResumingAtSeekTarget },
                 { streamId: parent.getStreamId(), mediaType: parent.getType() }
@@ -1332,7 +1117,7 @@ function DodgeDashHandlerOverride(config) {
             logger.debug('Defended stream info set for label ' + label + ', period ' + period + ', adaptation ' + adaptation + ', quality ' + quality);
         } else if (!reportedLabels.has(label)) {
             reportedLabels.add(label);
-            if (_isRepresentationStrict() && defenseRegistry.hasContent()) {
+            if (_shouldBlockUndefended()) {
                 logger.error('Dodge strict mode is enabled and no defended stream info for label ' + label + ', blocking requests');
             } else {
                 logger.debug('Defended stream info not found for label ' + label + ', period ' + period + ', adaptation ' + adaptation + ', quality ' + quality);
@@ -1361,8 +1146,8 @@ function DodgeDashHandlerOverride(config) {
     /**
      * The plan's length at the representation's segment duration: its segments and its trailing buffer
      * directives, each of which the mock buffer credits a segment duration. The long-form buffer target
-     * follows it rather than the declared duration, which the members of an anonymity set do not share
-     * (POL-8). NaN for a stream no defense covers and for one generated during playback.
+     * follows it rather than the declared duration, which the members of an anonymity set do not share.
+     * NaN for a stream no defense covers and for one generated during playback.
      * @param {Object} representation - The representation playing.
      * @returns {number}
      */
@@ -1378,19 +1163,17 @@ function DodgeDashHandlerOverride(config) {
     // included. A progressive stream answers false: its end is settled by
     // finalizeStream, which isLastSegmentRequested already waits for.
     function hasUnrequestedCycles() {
-        return !!defendedStreamInfo && !defendedStreamInfo['progressive'] &&
-            _getNextCycleIndex() <= defendedStreamInfo['data'].length - 1;
+        return _isPlanFinalized() && _getNextCycleIndex() <= defendedStreamInfo['data'].length - 1;
     }
 
     // Reads one cycle earlier than _isTrailingCycle: the phase begins as soon
     // as the last content cycle has been requested, because what follows it is
-    // padding. The progressive guard is the same. A switch in the phase does
+    // padding, and lasts while cycles remain. A switch in the phase does
     // not end it, even where its refetch reaches back to content cycles
     // (_isTrailingResume).
     function getIsTrailing() {
-        return !!(defendedStreamInfo && !defendedStreamInfo['progressive'] &&
-            (lastCycleIndex >= defendedStreamInfo['maxNoPad'] || _isTrailingResume()) &&
-            _getNextCycleIndex() <= defendedStreamInfo['data'].length - 1);
+        return hasUnrequestedCycles() &&
+            (lastCycleIndex >= defendedStreamInfo['maxNoPad'] || _isTrailingResume());
     }
 
     setup();

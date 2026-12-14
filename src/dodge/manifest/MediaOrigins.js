@@ -44,7 +44,13 @@ import DashConstants from '../../dash/constants/DashConstants.js';
 // DefaultURLUtils.isRelative: a URL with no scheme, '//host/' included, is resolved against the URL above it.
 const SCHEME = /^[a-z][a-z0-9+\-_.]*:/i;
 
-function _asArray(value) {
+/**
+ * An element's children of one kind as an array: none for an absent one, and a single child, which the parser can
+ * leave unwrapped, as one entry. ManifestGates.js reads the MPD with it too.
+ * @param {*} value
+ * @returns {Array}
+ */
+function asArray(value) {
     if (value === undefined || value === null) {
         return [];
     }
@@ -77,7 +83,7 @@ function _addUnique(list, value) {
  */
 function _levelBases(node, inherited) {
     const entries = [];
-    for (const entry of _asArray(node && node[DashConstants.BASE_URL])) {
+    for (const entry of asArray(node && node[DashConstants.BASE_URL])) {
         const text = _text(entry);
         if (!text) {
             continue;
@@ -119,7 +125,7 @@ function _addressing(period, adaptation, representation) {
             .forEach(key => _addUnique(urls, typeof template[key] === 'string' ? template[key].trim() : ''));
         usesBase = !template[DashConstants.MEDIA] || !template[DashConstants.INITIALIZATION_MINUS];
     } else if (list) {
-        const segments = _asArray(list[DashConstants.SEGMENT_URL]);
+        const segments = asArray(list[DashConstants.SEGMENT_URL]);
         const initialization = list[DashConstants.INITIALIZATION];
         segments.forEach((segment) => {
             _addUnique(urls, segment[DashConstants.MEDIA]);
@@ -154,11 +160,11 @@ function getMediaOrigins(manifest, baseUri) {
     };
 
     const mpdBases = _levelBases(manifest, baseUri ? [baseUri] : []);
-    _asArray(manifest && manifest[DashConstants.PERIOD]).forEach((period) => {
+    asArray(manifest && manifest[DashConstants.PERIOD]).forEach((period) => {
         const periodBases = _levelBases(period, mpdBases);
-        _asArray(period[DashConstants.ADAPTATION_SET]).forEach((adaptation) => {
+        asArray(period[DashConstants.ADAPTATION_SET]).forEach((adaptation) => {
             const adaptationBases = _levelBases(adaptation, periodBases);
-            _asArray(adaptation[DashConstants.REPRESENTATION]).forEach((representation) => {
+            asArray(adaptation[DashConstants.REPRESENTATION]).forEach((representation) => {
                 const bases = _levelBases(representation, adaptationBases);
                 const addressing = _addressing(period, adaptation, representation);
                 bases.forEach((base) => {
@@ -190,4 +196,4 @@ function isOnPageOrigin(origins, pageLocation) {
     return origins.indexOf(pageLocation.origin) !== -1;
 }
 
-export { getMediaOrigins, isOnPageOrigin };
+export { asArray, getMediaOrigins, isOnPageOrigin };

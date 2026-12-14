@@ -30,23 +30,28 @@
  */
 
 import Debug from '../../core/Debug.js';
+import Settings from '../../core/Settings.js';
 
 /**
- * Where the Dodge modules get their logger.
+ * The player's Debug and Settings instances, for the Dodge modules.
  *
  * Dodge ships as its own bundle, `dash.dodge`, built from a separate webpack
  * entry with no externals, so it carries private copies of the dash.js core
- * modules. One of them is `FactoryMaker`, which means a `Debug(context)` call
- * made from inside this bundle looks up a singleton registry that the player
- * never wrote to. It finds nothing, builds a fresh `Debug` with no `settings`,
- * and every `doLog` on it then fails both of its own guards: nothing is written
- * to the console, and no LOG event is dispatched.
+ * modules. One of them is `FactoryMaker`, which means a `Debug(context)` or
+ * `Settings(context)` call made from inside this bundle looks up a singleton
+ * registry that the player never wrote to. It finds nothing and builds a fresh
+ * instance: a `Debug` with no `settings`, whose every `doLog` writes nothing to
+ * the console and dispatches no LOG event, and a `Settings` holding the defaults
+ * alone.
  *
- * `DodgeHandler` therefore takes the player's own `Debug` from `getDebug()` and
- * records it here, keyed by the context it belongs to so that two players on a
- * page keep their own log levels. Everything else in the bundle reads it back.
+ * `DodgeHandler` therefore records the player's own instances here, keyed by the
+ * context they belong to so that two players on a page keep their own, and
+ * everything else in the bundle reads them back. Where nothing was recorded, the
+ * bundle's own instance is returned, which is correct only where there is one
+ * module graph, as in the unit tests.
  */
-const injected = new WeakMap();
+const debugs = new WeakMap();
+const settingsInstances = new WeakMap();
 
 /**
  * Record the player's Debug instance for this context.
@@ -54,7 +59,7 @@ const injected = new WeakMap();
  * @param {Object} debug - The player's Debug instance.
  */
 export function setDodgeDebug(context, debug) {
-    injected.set(context, debug);
+    debugs.set(context, debug);
 }
 
 /**
@@ -63,5 +68,23 @@ export function setDodgeDebug(context, debug) {
  * @returns {Object} The player's Debug instance, or this bundle's own.
  */
 export function getDodgeDebug(context) {
-    return injected.get(context) || Debug(context).getInstance();
+    return debugs.get(context) || Debug(context).getInstance();
+}
+
+/**
+ * Record the player's Settings instance for this context.
+ * @param {Object} context - The MediaPlayer context Dodge was created with.
+ * @param {Object} settings - The player's Settings instance.
+ */
+export function setDodgeSettings(context, settings) {
+    settingsInstances.set(context, settings);
+}
+
+/**
+ * The Settings instance the Dodge modules should read. A unit test pins that DodgeHandler records the player's.
+ * @param {Object} context - The MediaPlayer context.
+ * @returns {Object} The player's Settings instance, or this bundle's own.
+ */
+export function getDodgeSettings(context) {
+    return settingsInstances.get(context) || Settings(context).getInstance();
 }
