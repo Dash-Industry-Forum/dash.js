@@ -84,6 +84,7 @@ function FetchLoader() {
         const headers = _getHeaders(commonMediaRequest);
         const abortController = _setupAbortMechanism(commonMediaRequest);
         const fetchResourceRequestObject = _getFetchResourceRequestObject(commonMediaRequest, headers, abortController);
+        _startRequestTimeout(commonMediaRequest, commonMediaResponse);
 
         fetch(fetchResourceRequestObject)
             .then((fetchResponse) => {
@@ -100,6 +101,11 @@ function FetchLoader() {
     }
 
     function _handleFetchResponse(fetchResponse, commonMediaRequest, commonMediaResponse) {
+        // Without an AbortController, fetch() still resolves after the request was aborted or timed out
+        if (commonMediaRequest.customData.cancelled) {
+            return;
+        }
+
         _updateCommonMediaResponseInstance(commonMediaResponse, fetchResponse);
 
         let totalBytesReceived = 0;
@@ -156,6 +162,7 @@ function FetchLoader() {
 
                 commonMediaResponse.data = receivedData.buffer;
             }
+            _clearRequestTimeout(commonMediaRequest);
             commonMediaRequest.customData.onloadend();
         }
 
@@ -313,6 +320,7 @@ function FetchLoader() {
     }
 
     function _handleFetchError(commonMediaRequest) {
+        _clearRequestTimeout(commonMediaRequest);
         if (commonMediaRequest.customData.onloadend) {
             commonMediaRequest.customData.onloadend();
         }
@@ -359,6 +367,65 @@ function FetchLoader() {
         return abortController
     }
 
+    /**
+     * Applies commonMediaRequest.timeout like XHRLoader does with xhr.timeout: the request ends when it has not
+     * completed within the given time. A value of 0 or less means no timeout.
+     * @param {CommonMediaRequest} commonMediaRequest
+     * @param {CommonMediaResponse} commonMediaResponse
+     * @private
+     */
+    function _startRequestTimeout(commonMediaRequest, commonMediaResponse) {
+        _clearRequestTimeout(commonMediaRequest);
+        if (commonMediaRequest.timeout > 0) {
+            commonMediaRequest.customData.requestTimeoutId = setTimeout(() => {
+                _handleRequestTimeout(commonMediaRequest, commonMediaResponse);
+            }, commonMediaRequest.timeout);
+        }
+    }
+
+    function _clearRequestTimeout(commonMediaRequest) {
+        if (commonMediaRequest.customData.requestTimeoutId) {
+            clearTimeout(commonMediaRequest.customData.requestTimeoutId);
+            commonMediaRequest.customData.requestTimeoutId = null;
+        }
+    }
+
+    /**
+     * Ends a request that ran into its timeout the way an XHR timeout does: no abort event, then ontimeout with a
+     * progress event of 0 and 0, then onloadend. The response becomes a network error (status 0), so HTTPLoader
+     * treats it as a failed request.
+     * @param {CommonMediaRequest} commonMediaRequest
+     * @param {CommonMediaResponse} commonMediaResponse
+     * @private
+     */
+    function _handleRequestTimeout(commonMediaRequest, commonMediaResponse) {
+        const customData = commonMediaRequest.customData;
+        customData.requestTimeoutId = null;
+        if (customData.cancelled) {
+            return;
+        }
+        customData.cancelled = true;
+
+        if (customData.abortController) {
+            customData.abortController.signal.onabort = null;
+            customData.abortController.abort();
+        } else if (customData.reader) {
+            try {
+                customData.reader.cancel();
+            } catch (e) {
+                // throws (TypeError) when the reader was closed already
+            }
+        }
+
+        commonMediaResponse.status = 0;
+        if (customData.ontimeout) {
+            customData.ontimeout({ loaded: 0, total: 0, lengthComputable: false });
+        }
+        if (customData.onloadend) {
+            customData.onloadend();
+        }
+    }
+
     function _getFetchResourceRequestObject(commonMediaRequest, headers, abortController) {
         const fetchResourceRequestObject = new Request(commonMediaRequest.url, {
             method: commonMediaRequest.method,
@@ -399,22 +466,28 @@ function FetchLoader() {
     }
 
     /**
-     * Use the AbortController to abort a request
-     * @param request
+     * Use the AbortController to abort a request. Works both as customData.abort(), which is bound to the request,
+     * and as loader.abort(request).
+     * @param {CommonMediaRequest} [request]
      */
-    function abort() {
-        // this = httpRequest (CommonMediaRequest)
-        this.customData.cancelled = true;
-        if (this.customData.abortController) {
+    function abort(request) {
+        const commonMediaRequest = this && this.customData ? this : request;
+        if (!commonMediaRequest || !commonMediaRequest.customData) {
+            return;
+        }
+        const customData = commonMediaRequest.customData;
+        customData.cancelled = true;
+        _clearRequestTimeout(commonMediaRequest);
+        if (customData.abortController) {
             // For devices supporting AbortController
-            this.customData.abortController.abort();
-        } else if (this.customData.reader) {
+            customData.abortController.abort();
+        } else if (customData.reader) {
             // For those devices that do not support AbortController but have implemented the Streams API
             // E.g Chrome-v65 and earlier
             try {
-                this.customData.reader.cancel();
-                if (this.customData.onabort) {
-                    this.customData.onabort();
+                customData.reader.cancel();
+                if (customData.onabort) {
+                    customData.onabort();
                 }
             } catch (e) {
                 // throw exceptions (TypeError) when reader was previously closed,
