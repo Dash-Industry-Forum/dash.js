@@ -1,4 +1,4 @@
-import { getSwitchDryTimeInSeconds } from '../../../../src/dodge/utils/SwitchCost.js';
+import { getSwitchDryTimeInSeconds } from '../../../../src/dodge/plan/CyclePlan.js';
 
 import { expect } from 'chai';
 
@@ -12,10 +12,12 @@ import { expect } from 'chai';
 // buffer until that burst's buffer directive has gone out.
 describe('Dodge switch cost', function () {
     // One burst a segment, each carrying the next segment's first piece: a piece is
-    // fetched at most one burst before its segment's release (prefetchBursts 1).
+    // fetched at most one burst before its segment's release (prefetchBursts 1). No init
+    // cycles, but the array, as the registry holds every stream.
     function stream(ranges) {
         return {
             prefetchBursts: 1,
+            init: [],
             data: [
                 { index: 0, range: ranges[0] },
                 { index: 1, range: '0-49999', buffer: [0] },

@@ -8,6 +8,8 @@ import AbrControllerMock from '../../mocks/AbrControllerMock.js';
 import MediaPlayerModelMock from '../../mocks/MediaPlayerModelMock.js';
 import TextControllerMock from '../../mocks/TextControllerMock.js';
 import RepresentationControllerMock from '../../mocks/RepresentationControllerMock.js';
+import EventBus from '../../../../src/core/EventBus.js';
+import MediaPlayerEvents from '../../../../src/streaming/MediaPlayerEvents.js';
 
 const voHelper = new VoHelper();
 import {expect} from 'chai';
@@ -213,4 +215,57 @@ describe('ScheduleController', function () {
         })
 
     })
+    // Dodge: a defended stream fetches padding as well, which names a segment of the plan, often of another
+    // representation, and is discarded: QUALITY_CHANGE_RENDERED names what the playhead plays.
+    describe('QUALITY_CHANGE_RENDERED', () => {
+        const eventBus = EventBus(context).getInstance();
+        const mediaInfo = { type: Constants.VIDEO, index: 0 };
+        let rendered, requests;
+        const onRendered = (e) => rendered.push(e.newRepresentation.id);
+
+        beforeEach(() => {
+            rendered = [];
+            scheduleController = ScheduleController(context).create({
+                streamInfo: voHelper.getDummyStreamInfo(),
+                type: Constants.VIDEO,
+                settings,
+                fragmentModel: { getRequests: () => requests },
+                playbackController: { getTime: () => 10 }
+            });
+            scheduleController.initialize(true);
+            eventBus.on(MediaPlayerEvents.QUALITY_CHANGE_RENDERED, onRendered);
+        });
+
+        afterEach(() => {
+            eventBus.off(MediaPlayerEvents.QUALITY_CHANGE_RENDERED, onRendered);
+        });
+
+        it('names the representation of the request the playhead plays, not a padding request\'s', () => {
+            requests = [
+                { startTime: 8, duration: 4, representation: { id: 'v2', mediaInfo }, padding: true },
+                { startTime: 8, duration: 4, representation: { id: 'v1', mediaInfo } }
+            ];
+            eventBus.trigger(MediaPlayerEvents.PLAYBACK_TIME_UPDATED, {});
+            expect(rendered).to.deep.equal(['v1']);
+        });
+
+        it('names nothing where the first request is missing, as dash.js does', () => {
+            requests = [
+                null,
+                { startTime: 8, duration: 4, representation: { id: 'v2', mediaInfo }, padding: true },
+                { startTime: 8, duration: 4, representation: { id: 'v1', mediaInfo } }
+            ];
+            eventBus.trigger(MediaPlayerEvents.PLAYBACK_TIME_UPDATED, {});
+            expect(rendered).to.deep.equal([]);
+        });
+
+        it('names the first request covering the playhead without Dodge', () => {
+            requests = [
+                { startTime: 8, duration: 4, representation: { id: 'v2', mediaInfo } },
+                { startTime: 8, duration: 4, representation: { id: 'v1', mediaInfo } }
+            ];
+            eventBus.trigger(MediaPlayerEvents.PLAYBACK_TIME_UPDATED, {});
+            expect(rendered).to.deep.equal(['v2']);
+        });
+    });
 });

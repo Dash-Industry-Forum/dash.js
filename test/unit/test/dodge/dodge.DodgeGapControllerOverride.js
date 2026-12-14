@@ -18,10 +18,22 @@ import { expect } from 'chai';
 
 describe('DodgeGapControllerOverride', function () {
 
+    // A DodgeHandler with every method the override reads, answering as for playback no defense covers, and the
+    // answers a test gives.
+    function dodgeHandlerWith(answers) {
+        return Object.assign({
+            isDodgeActive: () => false,
+            isPlaybackAtPlanEnd: () => false,
+            holdsGapJump: () => false,
+            holdsPlaybackEnd: () => false,
+            isSeekingBeforeHole: () => false
+        }, answers);
+    }
+
     function makeOverride(isTrailing, hasDodgeHandler = true) {
         const holdsPlaybackEndStub = sinon.stub().returns(isTrailing);
-        const dodgeHandler = hasDodgeHandler ? { holdsPlaybackEnd: holdsPlaybackEndStub,
-            isPlaybackAtPlanEnd: () => false } : undefined;
+        const dodgeHandler = hasDodgeHandler ? dodgeHandlerWith({ holdsPlaybackEnd: holdsPlaybackEndStub,
+            isPlaybackAtPlanEnd: () => false }) : undefined;
 
         const override = DodgeGapControllerOverride.call(
             { context: { _dodgeHandler: dodgeHandler }, parent: {}, factory: {} }
@@ -53,8 +65,8 @@ describe('DodgeGapControllerOverride', function () {
         // END-12: a stream's end waits for the end of the plan, with the media source not yet ended, and a seek to the
         // stream's end would clear the buffer there, for a member with no trailing padding too.
         it('while a stream\'s end waits for the end of the plan: the jump to stream end and the stall fix are suppressed', function () {
-            const override = DodgeGapControllerOverride.call({ context: { _dodgeHandler: {
-                isDodgeTrailing: () => false, holdsPlaybackEnd: () => true } }, parent: {}, factory: {} });
+            const override = DodgeGapControllerOverride.call({ context: { _dodgeHandler: dodgeHandlerWith({
+                isDodgeTrailing: () => false, holdsPlaybackEnd: () => true }) }, parent: {}, factory: {} });
             expect(override._shouldJumpGap({ isToNextRange: false })).to.be.false; // jshint ignore:line
             expect(override._shouldJumpGap({ isToNextRange: true })).to.be.true; // jshint ignore:line
         });
@@ -62,8 +74,8 @@ describe('DodgeGapControllerOverride', function () {
         // END-10, END-12: a defended stream's end is the plan's, so dash.js's jump to the stream's end, which
         // PlaybackController announces as a seek of the viewer's, and its stall fix are never made in defended playback.
         it('in defended playback: the jump to stream end and the stall fix are suppressed, whatever holds', function () {
-            const override = DodgeGapControllerOverride.call({ context: { _dodgeHandler: {
-                isDodgeActive: () => true, holdsPlaybackEnd: () => false, isPlaybackAtPlanEnd: () => false } },
+            const override = DodgeGapControllerOverride.call({ context: { _dodgeHandler: dodgeHandlerWith({
+                isDodgeActive: () => true, holdsPlaybackEnd: () => false, isPlaybackAtPlanEnd: () => false }) },
             parent: {}, factory: {} });
             expect(override._shouldJumpGap({ isToNextRange: false })).to.be.false; // jshint ignore:line
             expect(override._shouldJumpGap({ isToNextRange: true })).to.be.true; // jshint ignore:line
@@ -72,8 +84,8 @@ describe('DodgeGapControllerOverride', function () {
         // END-12: once the element has been put at the end of its media at the end of the plan, there is nothing
         // left to play, and a jump that waited from before would seek it again and have it end a second time.
         it('once the element has been put at the end of the plan: no gap is jumped, a hole ahead included', function () {
-            const override = DodgeGapControllerOverride.call({ context: { _dodgeHandler: {
-                isPlaybackAtPlanEnd: () => true, holdsPlaybackEnd: () => true } }, parent: {}, factory: {} });
+            const override = DodgeGapControllerOverride.call({ context: { _dodgeHandler: dodgeHandlerWith({
+                isPlaybackAtPlanEnd: () => true, holdsPlaybackEnd: () => true }) }, parent: {}, factory: {} });
             expect(override._shouldJumpGap({ isToNextRange: true })).to.be.false; // jshint ignore:line
             expect(override._shouldJumpGap({ isToNextRange: false })).to.be.false; // jshint ignore:line
         });
@@ -82,8 +94,8 @@ describe('DodgeGapControllerOverride', function () {
         // period into it, is Dodge's (DodgeHandler.holdsGapJump), and the jump's target and origin go there.
         it('leaves a jump DodgeHandler holds to Dodge, whatever else holds', function () {
             const holdsGapJump = sinon.stub().returns(true);
-            const override = DodgeGapControllerOverride.call({ context: { _dodgeHandler: {
-                holdsGapJump, holdsPlaybackEnd: () => true } }, parent: {}, factory: {} });
+            const override = DodgeGapControllerOverride.call({ context: { _dodgeHandler: dodgeHandlerWith({
+                holdsGapJump, holdsPlaybackEnd: () => true }) }, parent: {}, factory: {} });
             const jump = { isToNextRange: true, toInSeconds: 24, fromInSeconds: 20 };
             expect(override._shouldJumpGap(jump)).to.be.false; // jshint ignore:line
             expect(holdsGapJump.calledOnceWith(jump)).to.be.true; // jshint ignore:line
@@ -103,7 +115,7 @@ describe('DodgeGapControllerOverride', function () {
 
         function makeWaitOverride(active, parentWait = 0) {
             const parent = { _gapJumpWaitMs: sinon.stub().returns(parentWait) };
-            const dodgeHandler = { isDodgeTrailing: () => false, isDodgeActive: () => active };
+            const dodgeHandler = dodgeHandlerWith({ isDodgeTrailing: () => false, isDodgeActive: () => active });
             const override = DodgeGapControllerOverride.call(
                 { context: { _dodgeHandler: dodgeHandler }, parent, factory: {} }
             );
@@ -137,7 +149,7 @@ describe('DodgeGapControllerOverride', function () {
 
         function makeCrossedOverride(dodgeHandler) {
             return DodgeGapControllerOverride.call({
-                context: { _dodgeHandler: dodgeHandler },
+                context: { _dodgeHandler: dodgeHandler && dodgeHandlerWith(dodgeHandler) },
                 parent: {},
                 factory: {}
             });
@@ -159,7 +171,7 @@ describe('DodgeGapControllerOverride', function () {
 
         function makeSeekingOverride(dodgeHandler, parentAnswer = false) {
             return DodgeGapControllerOverride.call({
-                context: { _dodgeHandler: dodgeHandler },
+                context: { _dodgeHandler: dodgeHandler && dodgeHandlerWith(dodgeHandler) },
                 parent: { _shouldIgnoreSeekingState: () => parentAnswer },
                 factory: {}
             });
@@ -190,7 +202,7 @@ describe('DodgeGapControllerOverride', function () {
         beforeEach(function () {
             timers = sinon.useFakeTimers();
             ctx = createDodgeContext();
-            ctx._dodgeHandler = { isDodgeActive: () => true, holdsPlaybackEnd: () => false };
+            ctx._dodgeHandler = dodgeHandlerWith({ isDodgeActive: () => true, holdsPlaybackEnd: () => false });
             FactoryMaker.extend('GapController', DodgeGapControllerOverride, true, ctx);
             const settings = Settings(ctx).getInstance();
             settings.update({

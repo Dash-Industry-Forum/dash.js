@@ -76,7 +76,7 @@ import DodgeDashHandlerOverride from '../../../src/dodge/overrides/DodgeDashHand
 import DodgeXHRLoaderOverride from '../../../src/dodge/overrides/DodgeXHRLoaderOverride.js';
 import { DodgeHandler } from '../../../src/dodge/index.js';
 import DodgeEvents from '../../../src/dodge/events/DodgeEvents.js';
-import { readTrackTiming } from '../../../src/dodge/utils/HoleCloser.js';
+import { readTrackTiming } from '../../../src/dodge/buffer/HoleCloser.js';
 import FactoryMaker from '../../../src/core/FactoryMaker.js';
 import Debug from '../../../src/core/Debug.js';
 import EventBus from '../../../src/core/EventBus.js';
@@ -168,6 +168,11 @@ export function frames(bytes, seconds, { reordered = false } = {}) {
  *   burst before, where it releases the earlier segment alone (a selective
  *   buffer directive), as a plan that fetches ahead does.
  *
+ * - `carry`: `whole`'s sizes laid out as `early`: each index's smallest size goes
+ *   in the burst before, so the member whose segment that is has it whole a burst
+ *   before its set-mates have theirs, as a plan that carries a member's next
+ *   segments forward does.
+ *
  * Padding cycles are on the member's largest segment, or on an alternate
  * representation's (`paddingFrom`). A member with fewer segments sends its
  * remaining cycle groups as trailing padding (`whole` only), so the shorter
@@ -182,7 +187,7 @@ export function frames(bytes, seconds, { reordered = false } = {}) {
  *        it is fetched from, audio media, and the alternate `{ id, media }` to
  *        take padding cycles from.
  * @param {Object} [options]
- * @param {string} [options.shape='whole'] - `whole`, `pieces` or `early`.
+ * @param {string} [options.shape='whole'] - `whole`, `pieces`, `early` or `carry`.
  * @returns {Array<Object>} One extended manifest per member, in order.
  */
 export function buildSetManifests(members, { shape = 'whole' } = {}) {
@@ -269,7 +274,7 @@ function _addStream(tracks, label, streams, shape) {
         for (let i = 0; i < indexCount; i++) {
             const sizes = tracks.map((other) => realSize(other, i)).filter((z) => z !== null);
             const own = realSize(t, i);
-            if (shape === 'whole') {
+            if (shape === 'whole' || shape === 'carry') {
                 const distinct = Array.from(new Set(sizes)).sort((a, b) => a - b);
                 perIndex.push(distinct.map((z) => {
                     if (z !== own) {
@@ -299,12 +304,17 @@ function _addStream(tracks, label, streams, shape) {
         }
 
         const data = [];
-        if (shape === 'early') {
+        if (shape === 'early' || shape === 'carry') {
             data.push(perIndex[0][0]);
             for (let i = 0; i < indexCount; i++) {
                 const rest = perIndex[i].slice(1);
                 const next = i + 1 < indexCount ? [Object.assign({}, perIndex[i + 1][0])] : [];
                 const burst = rest.concat(next).map((c) => Object.assign({}, c));
+                if (burst.length === 0) {
+                    // The last index's one request went out with the burst before, which then releases it too.
+                    data[data.length - 1].buffer = true;
+                    continue;
+                }
                 burst[burst.length - 1].buffer = i + 1 < indexCount ? [i] : true;
                 data.push(...burst);
             }
@@ -333,7 +343,7 @@ function _addStream(tracks, label, streams, shape) {
  * session's `quotaSeconds`, it refuses a media segment that would take what it holds past that many seconds, as a
  * browser's throws QuotaExceededError when it is full.
  */
-class SimulatedSourceBuffer {
+export class SimulatedSourceBuffer {
     constructor(session) {
         this._session = session;
         this._ranges = [];
@@ -701,6 +711,7 @@ export function createSession(spec) {
             getActiveStreamInfo: () => activePeriod.streamInfo
         }),
         getLowLatencyModeEnabled: () => false,
+        getPlaybackRate: () => 1,
         getIsDynamic: () => false,
         getTimeToStreamEnd: () => activePeriod.start + activePeriod.duration - playhead.getTime(),
         getStreamEndTime: () => activePeriod.start + activePeriod.duration,
@@ -746,6 +757,7 @@ export function createSession(spec) {
         mediaPlayer: {
             getDebug: () => Debug(context).getInstance(),
             extend: () => {},
+            isTextEnabled: () => true,
             updateSettings: (s) => settings.update(s),
             // The element's buffered ranges are what every media type has buffered.
             getVideoElement: () => {

@@ -60,6 +60,8 @@ describe('Dodge init path selection', function () {
         }
         const restartInitCycles = sinon.stub().returns(restartTo);
         const dashHandler = {
+            // Answers as the absent method did; which path the scheduler takes does not read it.
+            getIsDefended: sinon.stub().returns(false),
             getRemainingInitCycles: sinon.stub().returns(remainingInitCycles),
             restartInitCycles
         };

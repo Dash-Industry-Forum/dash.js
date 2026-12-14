@@ -357,10 +357,12 @@ describe('SourceBufferSink', function () {
         // abort(), and throws on any read of its buffered ranges from the removal on.
         let buffer;
         let readsAfterRemoval;
+        let reads;
         let fire;
 
         beforeEach(function (done) {
             readsAfterRemoval = 0;
+            reads = 0;
             const addSourceBuffer = mediaSource.addSourceBuffer.bind(mediaSource);
             mediaSource.addSourceBuffer = function (codec) {
                 const sourceBuffer = addSourceBuffer(codec);
@@ -384,6 +386,7 @@ describe('SourceBufferSink', function () {
                             readsAfterRemoval++;
                             throw new Error('This SourceBuffer has been removed from the parent media source.');
                         }
+                        reads++;
                         return ranges;
                     }
                 });
@@ -407,6 +410,37 @@ describe('SourceBufferSink', function () {
             buffer.addRange({ start: 0, end: 4 });
             buffer.updating = false;
             fire('updateend');
+        });
+
+        // A text SourceBuffer without updateend events is looked at every 50 ms for the whole session, and dash.js's
+        // removals end updates of their own: the trace is kept only for an append that waits for it.
+        it('measures nothing, and keeps nothing, at the end of an update no append waits for', function () {
+            for (let i = 0; i < 50; i++) {
+                fire('updateend');
+            }
+            expect(reads).to.equal(0);
+        });
+
+        it('starts an append\'s trace from the buffered time when it is queued, after updates no append waited for', function (done) {
+            buffer.addRange({ start: 0, end: 4 });
+            fire('updateend');
+            sink.append({ bytes: new ArrayBuffer(8) }, { url: 'segment' })
+                .then((result) => {
+                    expect(result.trace).to.deep.equal([4, 6]);
+                    done();
+                })
+                .catch(done);
+            buffer.addRange({ start: 4, end: 6 });
+            buffer.updating = false;
+            fire('updateend');
+        });
+
+        // An append the BufferController had chained can reach the sink once a detach has removed its SourceBuffer.
+        it('reads nothing of a SourceBuffer a detach removed when an append is queued', function () {
+            mediaSource.readyState = 'closed';
+            buffer.removed = true;
+            sink.append({ bytes: new ArrayBuffer(8) }, { url: 'segment' }).catch(() => {});
+            expect(readsAfterRemoval).to.equal(0);
         });
 
         it('reads nothing of a SourceBuffer a detach removed during an update, and abort() settles', function (done) {

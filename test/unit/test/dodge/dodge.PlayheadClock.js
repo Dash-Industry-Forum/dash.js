@@ -1,4 +1,4 @@
-import { createPlayheadClock } from '../../../../src/dodge/utils/PlayheadClock.js';
+import { createPlayheadClock } from '../../../../src/dodge/playback/PlayheadClock.js';
 
 import { expect } from 'chai';
 
@@ -186,6 +186,15 @@ describe('Dodge playhead clock', function () {
     it('has no time after a seek before playback starts, and starts where playback is asked for', function () {
         clock.seek(100, 30);
         expect(clock.getTime(101)).to.be.NaN; // jshint ignore:line
+        clock.play(101, 30);
+        clock.setEnd('video', 40);
+        expect(clock.getTime(102)).to.be.closeTo(31, 1e-9);
+    });
+
+    // An end reported before then is of media the seek may clear: kept, it would hold the clock at the target.
+    it('forgets the ends reported before a seek made before playback starts', function () {
+        clock.setEnd('audio', 20);
+        clock.seek(100, 30);
         clock.play(101, 30);
         clock.setEnd('video', 40);
         expect(clock.getTime(102)).to.be.closeTo(31, 1e-9);

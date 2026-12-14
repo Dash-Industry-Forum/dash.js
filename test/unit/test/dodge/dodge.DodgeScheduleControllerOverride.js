@@ -1,4 +1,5 @@
 import DodgeScheduleControllerOverride from '../../../../src/dodge/overrides/DodgeScheduleControllerOverride.js';
+import { areBufferRangesReadable } from '../../../../src/dodge/buffer/BufferRanges.js';
 import ScheduleController from '../../../../src/streaming/controllers/ScheduleController.js';
 import Debug from '../../../../src/core/Debug.js';
 import EventBus from '../../../../src/core/EventBus.js';
@@ -22,13 +23,26 @@ import { expect } from 'chai';
 // TESTS
 // ****************************************************************************
 
+// A DodgeHandler with every method the override reads, answering as for a stream it records nothing for, and the
+// answers a test gives.
+function dodgeHandlerWith(answers) {
+    return Object.assign({
+        isStalled: () => false,
+        getResponseTimeInMs: () => NaN,
+        clearResponseTime: () => {},
+        getLatestResponseTimeInMs: () => NaN,
+        refreshBufferLevel: () => {},
+        isDefendedRepresentation: () => false
+    }, answers);
+}
+
 describe('DodgeScheduleControllerOverride', function () {
 
     afterEach(function () {
         releaseDodgeContexts();
     });
 
-    function makeOverride({ parentResult, isTrailing, hasDashHandler = true, isDefended = false, scheduleWaitBase = 100, scheduleWaitRandom = 50, isStalled = null, mediaSourceState = 'open', attached = true, responseTimeInMs = null, type = 'text', video = null }) {
+    function makeOverride({ parentResult, isTrailing, hasDashHandler = true, isDefended = false, scheduleWaitBase = 100, scheduleWaitRandom = 50, isStalled = null, mediaSourceState = 'open', attached = true, responseTimeInMs = null, type = 'text', video = null, loading = [] }) {
         const parentShouldClearStub = sinon.stub().returns(parentResult);
         const parentStartScheduleTimerStub = sinon.stub();
         const getIsTrailingStub = sinon.stub().returns(isTrailing);
@@ -60,7 +74,7 @@ describe('DodgeScheduleControllerOverride', function () {
         const isStalledStub = sinon.stub().returns(!!isStalled);
         const clearResponseTimeStub = sinon.stub();
         if (isStalled !== null || responseTimeInMs !== null) {
-            context._dodgeHandler = { isStalled: isStalledStub };
+            context._dodgeHandler = dodgeHandlerWith({ isStalled: isStalledStub });
         }
         // When the last response of the stream's media type arrived, as DodgeHandler records it.
         if (responseTimeInMs !== null) {
@@ -87,18 +101,28 @@ describe('DodgeScheduleControllerOverride', function () {
             const videoMediaSource = {
                 readyState: video.mediaSourceState || 'open', sourceBuffers: [videoSourceBuffer]
             };
-            context._dodgeHandler = Object.assign(context._dodgeHandler || {}, {
-                getBufferController: (mediaType, streamId) => (videoStreamIds.push(streamId), mediaType !== 'video') ? null : {
-                    updateBufferLevel: videoUpdateBufferLevelStub,
-                    getMediaSource: () => videoMediaSource,
-                    getBuffer: () => ({ getBuffer: () => videoSourceBuffer })
+            const getBufferController = (mediaType, streamId) => (videoStreamIds.push(streamId), mediaType !== 'video') ? null : {
+                updateBufferLevel: videoUpdateBufferLevelStub,
+                getMediaSource: () => videoMediaSource,
+                getBuffer: () => ({ getBuffer: () => videoSourceBuffer })
+            };
+            context._dodgeHandler = Object.assign(context._dodgeHandler || dodgeHandlerWith({}), {
+                getBufferController,
+                // As DodgeHandler's.
+                refreshBufferLevel: (mediaType, streamId) => {
+                    const controller = getBufferController(mediaType, streamId);
+                    if (controller && areBufferRangesReadable(controller)) {
+                        controller.updateBufferLevel();
+                    }
                 }
             });
         }
 
         const override = DodgeScheduleControllerOverride.call(
             { context, parent, factory: {} },
-            { dashHandler, settings, bufferController, streamInfo: { id: 'stream-1' }, type }
+            { dashHandler, settings, bufferController, streamInfo: { id: 'stream-1' }, type,
+                // The requests of this stream under way, as dash.js's FragmentModel lists them.
+                fragmentModel: { getRequests: (filter) => (filter && filter.state === 'loading' ? loading : []) } }
         );
 
         return {
@@ -125,11 +149,11 @@ describe('DodgeScheduleControllerOverride', function () {
             expect(override._shouldClearScheduleTimer()).to.be.true; // jshint ignore:line
         });
 
-        it('parent returns true (clear timer), during trailing: returns false (keeps timer for padding downloads)', function () {
-            // During trailing, the schedule timer must continue running so that padding
-            // cycles are requested even though normal playback appears to have ended.
+        // dash.js stops scheduling where the element is paused under scheduleWhilePaused: false, or a text track is turned
+        // off: a longer member does there, so a trailing one does too (END-3).
+        it('parent returns true (clear timer), during trailing: returns true, as for a longer member', function () {
             const { override } = makeOverride({ parentResult: true, isTrailing: true });
-            expect(override._shouldClearScheduleTimer()).to.be.false; // jshint ignore:line
+            expect(override._shouldClearScheduleTimer()).to.be.true; // jshint ignore:line
         });
 
         it('dashHandler absent: falls back to parent result without crashing', function () {
@@ -153,14 +177,34 @@ describe('DodgeScheduleControllerOverride', function () {
             expect(override._shouldClearScheduleTimer()).to.be.true; // jshint ignore:line
         });
 
-        it('an unstalled stream is unaffected, trailing still keeps the timer', function () {
-            const { override } = makeOverride({ parentResult: true, isTrailing: true, isStalled: false });
-            expect(override._shouldClearScheduleTimer()).to.be.false; // jshint ignore:line
+        it('an unstalled stream follows the parent, trailing or not', function () {
+            expect(makeOverride({ parentResult: true, isTrailing: true, isStalled: false }).override
+                ._shouldClearScheduleTimer()).to.be.true; // jshint ignore:line
+            expect(makeOverride({ parentResult: false, isTrailing: true, isStalled: false }).override
+                ._shouldClearScheduleTimer()).to.be.false; // jshint ignore:line
         });
 
         it('no DodgeHandler on the context: falls back to parent result without crashing', function () {
             const { override } = makeOverride({ parentResult: true, isTrailing: false });
             expect(override._shouldClearScheduleTimer()).to.be.true; // jshint ignore:line
+        });
+
+        // dash.js restarts the timer at play under scheduleWhilePaused: false whatever is under way, and its scheduler
+        // never asks whether a request is: a defended stream sent a burst's next requests while a slow one was still
+        // loading, and a buffer directive then found a member's own piece in or not by where it lay in the burst. A
+        // defended stream sends one request at a time; the response re-arms the timer (DodgeHandler).
+        it('a defended stream with a request under way sends nothing at a tick, whatever dash.js says', function () {
+            const { override } = makeOverride({
+                parentResult: false, isTrailing: false, isDefended: true, type: 'video', loading: [{ index: 6 }]
+            });
+            expect(override._shouldClearScheduleTimer()).to.be.true; // jshint ignore:line
+        });
+
+        it('a stream no defense covers keeps dash.js\'s verdict with a request under way', function () {
+            const { override } = makeOverride({
+                parentResult: false, isTrailing: false, isDefended: false, type: 'video', loading: [{ index: 6 }]
+            });
+            expect(override._shouldClearScheduleTimer()).to.be.false; // jshint ignore:line
         });
     });
 
@@ -266,12 +310,12 @@ describe('DodgeScheduleControllerOverride', function () {
 
         beforeEach(function () {
             clock = sinon.useFakeTimers({ now: 100000, toFake: ['Date'] });
-            dodgeHandler = {
+            dodgeHandler = dodgeHandlerWith({
                 getResponseTimeInMs: sinon.stub().returns(NaN),
                 clearResponseTime: sinon.stub(),
                 getLatestResponseTimeInMs: sinon.stub().returns(100000 - 30),
                 isDefendedRepresentation: sinon.stub().returns(true)
-            };
+            });
         });
 
         afterEach(function () {
@@ -501,7 +545,7 @@ describe('DodgeScheduleControllerOverride', function () {
         // during playback, and the end of a member's real content shows.
         it('refreshes the buffer level during the trailing phase', function () {
             const { override, updateBufferLevelStub } =
-                makeOverride({ parentResult: true, isTrailing: true, isDefended: true });
+                makeOverride({ parentResult: false, isTrailing: true, isDefended: true });
             expect(override._shouldClearScheduleTimer()).to.be.false; // jshint ignore:line
             expect(updateBufferLevelStub.calledOnce).to.be.true; // jshint ignore:line
         });
@@ -607,7 +651,7 @@ describe('DodgeScheduleControllerOverride', function () {
     // hands its parent; these check what the request waits for.
     describe('merged into the real ScheduleController', function () {
         const REPRESENTATION = { id: 'video_1000k', segmentDuration: 2, mediaInfo: { streamInfo: {} } };
-        let ctx, timers, randomStub, scheduleController, settings, bufferLevel, isDefended, needed, listener;
+        let ctx, timers, randomStub, scheduleController, settings, bufferLevel, isDefended, needed, listener, loading;
         const onNeeded = () => needed.push(Date.now());
 
         function create() {
@@ -649,7 +693,7 @@ describe('DodgeScheduleControllerOverride', function () {
                     isPlayingAtTopQuality: () => false
                 },
                 bufferController,
-                fragmentModel: { getRequests: () => [] },
+                fragmentModel: { getRequests: (filter) => (filter && filter.state === 'loading' ? loading : []) },
                 settings
             });
             scheduleController.initialize(true);
@@ -667,6 +711,7 @@ describe('DodgeScheduleControllerOverride', function () {
             bufferLevel = 0;
             isDefended = true;
             needed = [];
+            loading = [];
             create();
         });
 
@@ -731,13 +776,46 @@ describe('DodgeScheduleControllerOverride', function () {
             expect(needed).to.deep.equal([120 + 4 * 500]);
         });
 
-        // Also the closure path, and only when scheduleWhilePaused is off (it is on
-        // by default): playback starting asks at once, in every member alike.
-        it('PLAYBACK_STARTED with scheduleWhilePaused off asks at once, without a drawn delay', function () {
+        // Only when scheduleWhilePaused is off (it is on by default) does playback starting restart the timer. The
+        // restart goes through the instance, as a restart from outside does: through the closure it asked at once,
+        // whatever the wait after the last response, and with a request under way it was the moment that response
+        // came, a moment the network sets, that decided whether the next request went out at once or a wait later.
+        it('PLAYBACK_STARTED with scheduleWhilePaused off waits the drawn delay, as a restart from outside does', function () {
+            settings.update({ streaming: { scheduling: { scheduleWhilePaused: false } } });
+            EventBus(ctx).getInstance().trigger(MediaPlayerEvents.PLAYBACK_STARTED, { startTime: 0 });
+            timers.tick(119);
+            expect(needed).to.deep.equal([]);
+            timers.tick(1);
+            expect(needed).to.deep.equal([120]);
+        });
+
+        it('PLAYBACK_STARTED with scheduleWhilePaused off, an undefended stream asks at once', function () {
+            isDefended = false;
             settings.update({ streaming: { scheduling: { scheduleWhilePaused: false } } });
             EventBus(ctx).getInstance().trigger(MediaPlayerEvents.PLAYBACK_STARTED, { startTime: 0 });
             timers.tick(0);
             expect(needed).to.deep.equal([0]);
+        });
+
+        // PACE-2: one request at a time. A tick while the stream's request loads sends nothing; that request's
+        // response restarts the timer (DodgeHandler), and the next request goes out the wait after it.
+        it('a tick while a request is under way sends nothing, and the response\'s restart sends after the wait', function () {
+            loading = [{ index: 6 }];
+            scheduleController.startScheduleTimer(0);
+            timers.tick(1000);
+            expect(needed).to.deep.equal([]);
+            loading = [];
+            scheduleController.startScheduleTimer(0);
+            timers.tick(120);
+            expect(needed).to.deep.equal([1120]);
+        });
+
+        it('PLAYBACK_STARTED with scheduleWhilePaused off sends nothing while a request is under way', function () {
+            settings.update({ streaming: { scheduling: { scheduleWhilePaused: false } } });
+            loading = [{ index: 6 }];
+            EventBus(ctx).getInstance().trigger(MediaPlayerEvents.PLAYBACK_STARTED, { startTime: 0 });
+            timers.tick(1000);
+            expect(needed).to.deep.equal([]);
         });
 
         it('PLAYBACK_STARTED with scheduleWhilePaused on, the default, schedules nothing', function () {
@@ -761,7 +839,9 @@ describe('DodgeScheduleControllerOverride', function () {
             // while the buffer is fullest, waited for a signal that came before it.
             it('a defended stream asks on before its first request', function () {
                 isDefended = false;
-                ctx._dodgeHandler = { isDefendedRepresentation: (representation) => representation === REPRESENTATION };
+                ctx._dodgeHandler = dodgeHandlerWith({
+                    isDefendedRepresentation: (representation) => representation === REPRESENTATION
+                });
                 EventBus(ctx).getInstance().trigger(MediaPlayerEvents.MANAGED_MEDIA_SOURCE_END_STREAMING);
                 scheduleController.startScheduleTimer(0);
                 timers.tick(120);

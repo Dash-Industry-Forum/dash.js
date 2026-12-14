@@ -3,7 +3,7 @@ import DodgeFetchLoaderOverride from '../../../../src/dodge/overrides/DodgeFetch
 import DodgeXHRLoaderOverride from '../../../../src/dodge/overrides/DodgeXHRLoaderOverride.js';
 import Debug from '../../../../src/core/Debug.js';
 import Settings from '../../../../src/core/Settings.js';
-import { setDodgeSettings } from '../../../../src/dodge/utils/DodgeSettings.js';
+import { setDodgeSettings } from '../../../../src/dodge/utils/PlayerServices.js';
 import { createDodgeContext, releaseDodgeContexts } from '../../helpers/DodgeContexts.js';
 
 import sinon from 'sinon';
@@ -63,6 +63,15 @@ function measured(req) {
 // ****************************************************************************
 // TESTS
 // ****************************************************************************
+
+// A DodgeHandler with every method the loader overrides read, selecting nothing, and the answers a test gives.
+function dodgeHandlerWith(answers) {
+    return Object.assign({
+        shouldPadRequest: () => false,
+        refuseUnpaddedRequest: () => false,
+        isCycleRequest: () => false
+    }, answers);
+}
 
 describe('applyRequestPadding', function () {
 
@@ -465,7 +474,10 @@ describe('DodgeFetchLoaderOverride', function () {
         });
 
         it('is not sent when the handler refuses it', function () {
-            context._dodgeHandler = { shouldPadRequest: () => true, refuseUnpaddedRequest: sinon.stub().returns(true) };
+            context._dodgeHandler = dodgeHandlerWith({
+                shouldPadRequest: () => true,
+                refuseUnpaddedRequest: sinon.stub().returns(true)
+            });
             const req = { url: 'https://example.com/a-long-segment-name.m4s?padding=' + 'a'.repeat(100), headers: {} };
             override.load(req, {});
             expect(parentLoad.called).to.be.false; // jshint ignore:line
@@ -473,7 +485,10 @@ describe('DodgeFetchLoaderOverride', function () {
         });
 
         it('is sent when the handler lets it through', function () {
-            context._dodgeHandler = { shouldPadRequest: () => true, refuseUnpaddedRequest: sinon.stub().returns(false) };
+            context._dodgeHandler = dodgeHandlerWith({
+                shouldPadRequest: () => true,
+                refuseUnpaddedRequest: sinon.stub().returns(false)
+            });
             const req = { url: 'https://example.com/a-long-segment-name.m4s?padding=' + 'a'.repeat(100), headers: {} };
             override.load(req, {});
             expect(parentLoad.calledOnce).to.be.true; // jshint ignore:line
@@ -486,7 +501,7 @@ describe('DodgeFetchLoaderOverride', function () {
         settings = Settings(context).getInstance();
         settings.update({ dodge: { paddingLengthBase: 0, paddingLengthRandom: 0, queryParam: 'padding' } });
         // A defended source: DodgeHandler pads every request.
-        context._dodgeHandler = { shouldPadRequest: () => true };
+        context._dodgeHandler = dodgeHandlerWith({ shouldPadRequest: () => true });
     });
 
     afterEach(function () {
@@ -546,7 +561,7 @@ describe('Loader overrides read the injected Settings', function () {
         contextSettings.update({ dodge: { paddingLengthBase: 0, paddingLengthRandom: 0, queryParam: 'padding' } });
         playerSettings = Settings(createDodgeContext()).getInstance();
         playerSettings.update({ dodge: { paddingLengthBase: 900, paddingLengthRandom: 0, queryParam: 'padding' } });
-        context._dodgeHandler = { shouldPadRequest: () => true };
+        context._dodgeHandler = dodgeHandlerWith({ shouldPadRequest: () => true });
     });
 
     afterEach(function () {
@@ -586,7 +601,7 @@ describe('Loader overrides pad only the requests the DodgeHandler selects', func
 
     [['DodgeXHRLoaderOverride', DodgeXHRLoaderOverride], ['DodgeFetchLoaderOverride', DodgeFetchLoaderOverride]].forEach(([name, Override]) => {
         it(name + ' leaves a request the DodgeHandler does not select as it is (a plain source)', function () {
-            context._dodgeHandler = { shouldPadRequest: () => false };
+            context._dodgeHandler = dodgeHandlerWith({ shouldPadRequest: () => false });
             const parentLoad = sinon.stub();
             const override = Override.call({ context, parent: { load: parentLoad }, factory: {} });
             const req = { url: 'https://example.com/seg.m4s', headers: {} };
@@ -599,7 +614,7 @@ describe('Loader overrides pad only the requests the DodgeHandler selects', func
 
         it(name + ' asks about the request HTTPLoader passed on', function () {
             const fragmentRequest = { type: 'MediaSegment' };
-            context._dodgeHandler = { shouldPadRequest: sinon.stub().returns(true) };
+            context._dodgeHandler = dodgeHandlerWith({ shouldPadRequest: sinon.stub().returns(true) });
             const override = Override.call({ context, parent: { load: sinon.stub() }, factory: {} });
             const req = { url: 'https://example.com/seg.m4s', headers: {}, customData: { request: fragmentRequest } };
 
@@ -643,7 +658,10 @@ describe('DodgeXHRLoaderOverride: a cycle\'s request times out when nothing arri
     });
 
     function load(isCycleRequest, onprogress) {
-        context._dodgeHandler = { shouldPadRequest: () => false, isCycleRequest: () => isCycleRequest };
+        context._dodgeHandler = dodgeHandlerWith({
+            shouldPadRequest: () => false,
+            isCycleRequest: () => isCycleRequest
+        });
         const override = DodgeXHRLoaderOverride.call({ context, parent: { load: sinon.stub() }, factory: {} });
         const req = { url: 'https://example.com/seg.m4s', headers: {}, timeout: 20000,
             customData: { request: { type: 'MediaSegment', full: true }, onprogress } };
@@ -690,7 +708,10 @@ describe('DodgeXHRLoaderOverride', function () {
         });
 
         it('is not sent when the handler refuses it', function () {
-            context._dodgeHandler = { shouldPadRequest: () => true, refuseUnpaddedRequest: sinon.stub().returns(true) };
+            context._dodgeHandler = dodgeHandlerWith({
+                shouldPadRequest: () => true,
+                refuseUnpaddedRequest: sinon.stub().returns(true)
+            });
             const req = { url: 'https://example.com/a-long-segment-name.m4s?padding=' + 'a'.repeat(100), headers: {} };
             override.load(req, {});
             expect(parentLoad.called).to.be.false; // jshint ignore:line
@@ -698,7 +719,10 @@ describe('DodgeXHRLoaderOverride', function () {
         });
 
         it('is sent when the handler lets it through', function () {
-            context._dodgeHandler = { shouldPadRequest: () => true, refuseUnpaddedRequest: sinon.stub().returns(false) };
+            context._dodgeHandler = dodgeHandlerWith({
+                shouldPadRequest: () => true,
+                refuseUnpaddedRequest: sinon.stub().returns(false)
+            });
             const req = { url: 'https://example.com/a-long-segment-name.m4s?padding=' + 'a'.repeat(100), headers: {} };
             override.load(req, {});
             expect(parentLoad.calledOnce).to.be.true; // jshint ignore:line
@@ -711,7 +735,7 @@ describe('DodgeXHRLoaderOverride', function () {
         settings = Settings(context).getInstance();
         settings.update({ dodge: { paddingLengthBase: 0, paddingLengthRandom: 0, queryParam: 'padding' } });
         // A defended source: the DodgeHandler pads every request (WIRE-7).
-        context._dodgeHandler = { shouldPadRequest: () => true };
+        context._dodgeHandler = dodgeHandlerWith({ shouldPadRequest: () => true });
     });
 
     afterEach(function () {

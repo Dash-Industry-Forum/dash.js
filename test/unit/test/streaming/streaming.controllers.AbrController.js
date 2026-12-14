@@ -512,6 +512,112 @@ describe('AbrController', function () {
         });
     });
 
+    // Dodge: with BOLA and the throughput rule both active, dash.js chooses between them at every buffer level it
+    // records, and a stream reports its level at moments of its own (its appends, the element's timeupdate). Members
+    // of a set, whose levels are equal at every moment, would take the choice's hysteresis at different reports: one
+    // reports just under the threshold, another not until an append has raised the level, and only the first leaves
+    // BOLA. While a defense is active, the choice is made where the quality check runs, from the level the stream
+    // reported there; the tick that runs it has just reported it.
+    describe('checkPlaybackQuality() choosing between BOLA and the throughput rule', function () {
+        const reps = [1000000, 4000000].map((bandwidth) => ({
+            id: 'video_' + bandwidth / 1000 + 'k', bandwidth, bitrateInKbit: bandwidth / 1000, mediaInfo: dummyMediaInfo
+        }));
+        let usesBola;
+
+        beforeEach(function () {
+            usesBola = [];
+            context.ABRRulesCollection = {
+                override: true,
+                instance: function () {
+                    const parent = this.parent;
+                    return {
+                        getBestPossibleSwitchRequest: () => {
+                            usesBola.push(parent.getBolaState(Constants.VIDEO));
+                            return { representation: null };
+                        }
+                    };
+                }
+            };
+            adapterMock.getVoRepresentations = () => reps;
+            streamProcessor.getRepresentationController = () => ({ getCurrentCompositeRepresentation: () => reps[1] });
+            streamProcessor.getRepresentation = () => reps[1];
+            streamProcessor.getScheduleController = () => ({ setTimeToLoadDelay: () => {} });
+            streamProcessor.getLastSegment = () => undefined;
+            abrCtrl.initialize();
+            abrCtrl.registerStreamType(Constants.VIDEO, streamProcessor);
+        });
+
+        afterEach(function () {
+            delete context.ABRRulesCollection;
+            delete context._dodgeHandler;
+            dashMetricsMock.setCurrentBufferLevel(undefined);
+        });
+
+        const streamId = () => streamProcessor.getStreamInfo().id;
+
+        function reportLevel(levelInSeconds) {
+            eventBus.trigger(MediaPlayerEvents.METRIC_ADDED, {
+                metric: 'BufferLevel', mediaType: Constants.VIDEO, value: { level: levelInSeconds * 1000 }
+            });
+        }
+
+        // BOLA from the buffer time default up, the throughput rule from half of it down.
+        const above = () => mediaPlayerModel.getBufferTimeDefault() + 2;
+        const between = () => 0.75 * mediaPlayerModel.getBufferTimeDefault();
+        const justUnder = () => 0.5 * mediaPlayerModel.getBufferTimeDefault() - 0.005;
+        const below = () => 0.25 * mediaPlayerModel.getBufferTimeDefault();
+
+        it('follows every level reported without Dodge', function () {
+            reportLevel(above());
+            dashMetricsMock.setCurrentBufferLevel(below());
+            abrCtrl.checkPlaybackQuality(Constants.VIDEO, streamId());
+            reportLevel(justUnder());
+            dashMetricsMock.setCurrentBufferLevel(between());
+            abrCtrl.checkPlaybackQuality(Constants.VIDEO, streamId());
+            expect(usesBola).to.deep.equal([true, false]);
+        });
+
+        it('follows the level at the quality check while a defense is active', function () {
+            context._dodgeHandler = { isDodgeActive: () => true, applySwitchGuard: (request) => request.to };
+            reportLevel(above());
+            dashMetricsMock.setCurrentBufferLevel(below());
+            abrCtrl.checkPlaybackQuality(Constants.VIDEO, streamId());
+            dashMetricsMock.setCurrentBufferLevel(above());
+            abrCtrl.checkPlaybackQuality(Constants.VIDEO, streamId());
+            // A report just under the threshold between two checks no longer leaves BOLA.
+            reportLevel(justUnder());
+            dashMetricsMock.setCurrentBufferLevel(between());
+            abrCtrl.checkPlaybackQuality(Constants.VIDEO, streamId());
+            dashMetricsMock.setCurrentBufferLevel(justUnder());
+            abrCtrl.checkPlaybackQuality(Constants.VIDEO, streamId());
+            expect(usesBola).to.deep.equal([false, true, true, false]);
+        });
+
+        // With limitBitrateByPortal, dash.js checks every stream's quality at each resize of the element: no buffer
+        // directive (SW-2), and a check that reads the level each member last reported at moments of its own. The
+        // portal's limit applies at the next check the scheduler runs.
+        it('runs no quality check at a resize of the element while a defense is active', function () {
+            settings.update({ streaming: { abr: { limitBitrateByPortal: true } } });
+            context._dodgeHandler = { isDodgeActive: () => true, applySwitchGuard: (request) => request.to };
+            eventBus.trigger('videoElementResized', {});
+            expect(usesBola).to.deep.equal([]);
+        });
+
+        it('checks every stream\'s quality at a resize of the element without Dodge', function () {
+            settings.update({ streaming: { abr: { limitBitrateByPortal: true } } });
+            eventBus.trigger('videoElementResized', {});
+            expect(usesBola.length).to.equal(1);
+        });
+
+        it('follows every level reported where the module is loaded with no defense active', function () {
+            context._dodgeHandler = { isDodgeActive: () => false, applySwitchGuard: (request) => request.to };
+            reportLevel(above());
+            dashMetricsMock.setCurrentBufferLevel(below());
+            abrCtrl.checkPlaybackQuality(Constants.VIDEO, streamId());
+            expect(usesBola).to.deep.equal([true]);
+        });
+    });
+
     describe('canPerformQualitySwitch()', function () {
 
         it('should return true if lastSegment is undefined', function() {

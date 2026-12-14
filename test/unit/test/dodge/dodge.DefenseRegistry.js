@@ -1,5 +1,6 @@
-import DefenseRegistry, {
-    isValidExtendedManifest,
+import DefenseRegistry from '../../../../src/dodge/DefenseRegistry.js';
+import { isValidExtendedManifest } from '../../../../src/dodge/manifest/ExtendedManifestValidator.js';
+import {
     getCycleIndexBySegmentIndex,
     getResumeCycleIndex,
     getIncompleteFloor,
@@ -9,7 +10,7 @@ import DefenseRegistry, {
     getFirstTrailingIndex,
     getReleaseCycleIndex,
     getTrailingReleaseIndex
-} from '../../../../src/dodge/DefenseRegistry.js';
+} from '../../../../src/dodge/plan/CyclePlan.js';
 import Debug from '../../../../src/core/Debug.js';
 import { createDodgeContext, releaseDodgeContexts } from '../../helpers/DodgeContexts.js';
 
@@ -1509,6 +1510,14 @@ describe('DefenseRegistry', function () {
                 ]))).to.be.false; // jshint ignore:line
             });
 
+            // The plan may fetch a segment's pieces in any order; the hole is found in byte order.
+            it('a gap between pieces fetched last-first is rejected', function () {
+                expect(isValidExtendedManifest(ranged([
+                    { index: 0, range: '600-999' },
+                    { index: 0, range: '0-499', buffer: true }
+                ]))).to.be.false; // jshint ignore:line
+            });
+
             // A padding response is never accumulated, so its range cannot fill a hole.
             it('a gap that only a padding cycle covers is rejected', function () {
                 expect(isValidExtendedManifest(ranged([
@@ -1555,6 +1564,14 @@ describe('DefenseRegistry', function () {
                 expect(isValidExtendedManifest(ranged([
                     { index: 0, range: '0-499' },
                     { index: 0, range: '500-999', buffer: true }
+                ]))).to.be.true; // jshint ignore:line
+            });
+
+            it('pieces fetched out of byte order that tile the segment are accepted', function () {
+                expect(isValidExtendedManifest(ranged([
+                    { index: 0, range: '0-99' },
+                    { index: 0, range: '200-299' },
+                    { index: 0, range: '100-199', buffer: true }
                 ]))).to.be.true; // jshint ignore:line
             });
 

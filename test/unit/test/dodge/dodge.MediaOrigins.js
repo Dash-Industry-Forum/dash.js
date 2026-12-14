@@ -1,4 +1,4 @@
-import { getMediaOrigins, isOnPageOrigin } from '../../../../src/dodge/utils/MediaOrigins.js';
+import { getMediaOrigins, isOnPageOrigin } from '../../../../src/dodge/manifest/MediaOrigins.js';
 import DashParser from '../../../../src/dash/parser/DashParser.js';
 import DebugMock from '../../mocks/DebugMock.js';
 
@@ -77,6 +77,28 @@ describe('Dodge media origins', function () {
             const manifest = parse('<AdaptationSet mimeType="video/mp4">'
                 + '<Representation id="v0" bandwidth="1000">' + list + '</Representation></AdaptationSet>');
             expect(getMediaOrigins(manifest, 'https://media.example.com/t/')).to.deep.equal(['https://cdn.example.com']);
+        });
+
+        function listed(list) {
+            return parse('<AdaptationSet mimeType="video/mp4">'
+                + '<Representation id="v0" bandwidth="1000"><SegmentList duration="2">' + list + '</SegmentList>'
+                + '</Representation></AdaptationSet>');
+        }
+
+        it('a segment list\'s init segment on an origin of its own is one more place', function () {
+            const manifest = listed('<Initialization sourceURL="https://init.example.com/i.m4s"/>'
+                + '<SegmentURL media="https://cdn.example.com/0.m4s"/>');
+            expect(getMediaOrigins(manifest, 'https://media.example.com/t/'))
+                .to.have.members(['https://init.example.com', 'https://cdn.example.com']);
+        });
+
+        // dash.js fetches an init segment named by range alone, or by nothing, from the BaseURL.
+        it('a segment list whose init segment names no URL fetches it from the BaseURL', function () {
+            const media = '<SegmentURL media="https://cdn.example.com/0.m4s"/>';
+            expect(getMediaOrigins(listed('<Initialization range="0-9"/>' + media), 'https://media.example.com/t/'))
+                .to.have.members(['https://cdn.example.com', 'https://media.example.com']);
+            expect(getMediaOrigins(listed(media), 'https://media.example.com/t/'))
+                .to.have.members(['https://cdn.example.com', 'https://media.example.com']);
         });
 
         it('a representation addressed by byte range fetches from its BaseURL', function () {

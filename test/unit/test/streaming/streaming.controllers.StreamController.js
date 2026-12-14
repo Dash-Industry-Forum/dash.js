@@ -317,6 +317,35 @@ describe('StreamController', function () {
                     eventBus.trigger(Events.TIME_SYNCHRONIZATION_COMPLETED);
                 });
 
+                // Dodge's END-12 holds the end where _isPlaybackEndReached says so; the timer is what acts on it.
+                it('fires PLAYBACK_ENDED from its end check only once the end is reached', async function () {
+                    const clock = sinon.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+                    const isPlaybackEndReached = streamController._isPlaybackEndReached;
+                    const ended = sinon.spy();
+                    let isReached = false;
+                    streamController._isPlaybackEndReached = () => isReached;
+                    eventBus.on(Events.PLAYBACK_ENDED, ended, this);
+                    try {
+                        expectedStartTime = staticStreamInfo.start;
+                        const switched = new Promise((resolve) => {
+                            doneFn = resolve;
+                        });
+                        getStreamsInfoStub.returns([staticStreamInfo]);
+                        eventBus.trigger(Events.TIME_SYNCHRONIZATION_COMPLETED);
+                        await switched;
+
+                        clock.tick(400);
+                        expect(ended.called).to.be.false; // jshint ignore:line
+                        isReached = true;
+                        clock.tick(200);
+                        expect(ended.calledOnce).to.be.true; // jshint ignore:line
+                    } finally {
+                        eventBus.off(Events.PLAYBACK_ENDED, ended, this);
+                        streamController._isPlaybackEndReached = isPlaybackEndReached;
+                        clock.restore();
+                    }
+                });
+
                 it('should start static stream at #t', function (done) {
                     doneFn = done;
 

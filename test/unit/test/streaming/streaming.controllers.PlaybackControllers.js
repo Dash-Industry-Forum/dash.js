@@ -313,6 +313,44 @@ describe('PlaybackController', function () {
             });
         });
 
+        // Dodge: when the trailing phase begins and where a stream's end checks stand depend on the time since the
+        // end of the stream, which a stall after the end does not count.
+        describe('the time since the stream ended', function () {
+            let clock, streamId;
+
+            beforeEach(function () {
+                clock = sinon.useFakeTimers({ now: 1700000000000, toFake: ['Date'] });
+                videoModelMock.setStallState = sinon.spy();
+                streamId = streamControllerMock.getActiveStreamInfo().id;
+            });
+
+            afterEach(function () {
+                clock.restore();
+            });
+
+            function bufferState(state) {
+                eventBus.trigger(Events.BUFFER_LEVEL_STATE_CHANGED, { state, playheadState: state, isPlayheadStateChanged: true },
+                    { streamId, mediaType: 'video' });
+            }
+
+            it('is 0 before the stream has ended, and counts from the element\'s ended', function () {
+                expect(playbackController.getTimeSinceStreamEnd()).to.equal(0);
+                videoModelMock.fireEvent('ended');
+                clock.tick(2000);
+                expect(playbackController.getTimeSinceStreamEnd()).to.equal(2);
+            });
+
+            it('leaves out a stall that begins and ends after the end', function () {
+                videoModelMock.fireEvent('ended');
+                clock.tick(1000);
+                bufferState(MetricsConstants.BUFFER_EMPTY);
+                clock.tick(3000);
+                bufferState(MetricsConstants.BUFFER_LOADED);
+                clock.tick(1000);
+                expect(playbackController.getTimeSinceStreamEnd()).to.equal(2);
+            });
+        });
+
         describe('video event handler', function () {
             it('should handle canplay event', function (done) {
                 let onCanPlay = function () {

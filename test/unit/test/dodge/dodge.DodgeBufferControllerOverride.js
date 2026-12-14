@@ -1,6 +1,6 @@
 import { HTTPRequest } from '../../../../src/streaming/vo/metrics/HTTPRequest.js';
 import DodgeBufferControllerOverride from '../../../../src/dodge/overrides/DodgeBufferControllerOverride.js';
-import { createPlayheadClock } from '../../../../src/dodge/utils/PlayheadClock.js';
+import { createPlayheadClock } from '../../../../src/dodge/playback/PlayheadClock.js';
 import { init as fmp4Init, read as fmp4Read, segment as fmp4Segment } from '../../helpers/Fmp4.js';
 import Debug from '../../../../src/core/Debug.js';
 import EventBus from '../../../../src/core/EventBus.js';
@@ -60,6 +60,7 @@ describe('DodgeBufferControllerOverride', function () {
         mockParent = {
             setMockBuffer: sinon.stub(),
             updateBufferLevel: sinon.stub(),
+            _getReportedLevelInSeconds: (levelInSeconds) => levelInSeconds,
             reset: sinon.stub(),
             _onInitFragmentLoaded: sinon.stub(),
             _onMediaFragmentLoaded: sinon.stub(),
@@ -78,11 +79,17 @@ describe('DodgeBufferControllerOverride', function () {
             _handleAppendedError: sinon.stub(),
             getMediaSource: sinon.stub().returns(null),
             getAllRangesWithSafetyFactor: sinon.stub().returns([{ start: 0, end: 1 }]),
+            // A BufferController with no SourceBuffer yet.
+            getBuffer: sinon.stub().returns(null),
+            getRangeAt: sinon.stub().returns(null),
         };
 
         dashHandler = {
+            getIsDefended: sinon.stub().returns(false),
             getIsTrailing: sinon.stub().returns(false),
             hasUnrequestedCycles: sinon.stub().returns(false),
+            isPastFinishedPlan: sinon.stub().returns(false),
+            isDefendedPlanFinished: sinon.stub().returns(false),
         };
 
         // The playhead clock runs on the wall clock and the level is measured
@@ -94,6 +101,8 @@ describe('DodgeBufferControllerOverride', function () {
             isPaused: sinon.stub().returns(false),
             getPlaybackStalled: sinon.stub().returns(false),
             getPlaybackRate: sinon.stub().returns(1),
+            getLowLatencyModeEnabled: sinon.stub().returns(false),
+            getStreamController: sinon.stub().returns(null),
         };
 
         capabilities = {
@@ -104,6 +113,13 @@ describe('DodgeBufferControllerOverride', function () {
         // player registered it on.
         dodgeHandler = {
             setLastInitializedRepresentation: sinon.stub(),
+            // No playhead clock: playback has not started, or no defense covers the source.
+            getPlayheadClock: sinon.stub().returns(null),
+            getClockStartInSeconds: sinon.stub().returns(NaN),
+            getViewerSeekFrom: sinon.stub().returns(NaN),
+            isDefendedRepresentation: sinon.stub().returns(false),
+            getElementBufferedRanges: sinon.stub().returns(null),
+            markPlaybackAtPlanEnd: sinon.stub(),
         };
         context._dodgeHandler = dodgeHandler;
 
@@ -236,6 +252,19 @@ describe('DodgeBufferControllerOverride', function () {
             override.onBufferCycleLoaded(released(16, 3.8));
             expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(0, 1e-9);
         });
+
+        // A period's streams are created afresh at a seek of the viewer's into it: one into its last segment requests
+        // that segment's last cycle, and with it begins the trailing phase, so its first trailing padding can be
+        // credited before that segment's append has ended.
+        it('keeps a trailing credit given before it has appended', function () {
+            dashHandler.getIsTrailing.returns(true);
+            override.updateBufferLevel();
+            override.onPaddingLoaded({ trail: true, buffer: true, trailingIndex: 0,
+                representation: { segmentDuration: 4 } });
+            mockParent.getRangeAt.withArgs(34).returns({ start: 32, end: 35.9 });
+            override.onBufferCycleLoaded(released(32, 3.9));
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(4.1, 1e-9);
+        });
     });
 
     // PACE-6: the variance banked is where the buffered media ends against where the released segments end
@@ -265,6 +294,29 @@ describe('DodgeBufferControllerOverride', function () {
             mockParent.getRangeAt.withArgs(34).returns({ start: 32, end: 36 });
             override.onBufferCycleLoaded(released(32, 4));
             expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(0, 1e-9);
+        });
+
+        // A release whose append was under way at the seek ends after the clear: its media is what the clear takes
+        // out, so it banks nothing and leaves the first release after the seek to set the variance from where its own
+        // media ends. Used up there, a member whose segments' pictures begin a frame after their decode time (B-frames
+        // reordered) banked that frame after the seek, and its level and the playhead clock's end moved by it.
+        it('a release whose append ends after it leaves the first release after it to set the variance', function () {
+            const media = (index, startTime) => ({
+                chunk: { index, start: startTime, endFragment: true, segmentType: 'MediaSegment', bytes: new ArrayBuffer(8),
+                    representation: { id: 'video_1000k', segmentDuration: 4 }, homeRepresentationId: null },
+                request: { index, startTime, duration: 4, buffer: true }
+            });
+            // As BufferController merged with the override calls it, through its instance.
+            mockParent.onBufferCycleLoaded = (e) => override.onBufferCycleLoaded(e);
+            const before = media(5, 20);
+            mockParent.getRangeAt.withArgs(22).returns({ start: 20.0613, end: 24.06 });
+            override._onMediaFragmentLoaded(before);
+            override.prepareForPlaybackSeek();
+            override._onAppendEnded({ chunk: before.chunk, request: before.request, trace: [20.0613, 24.06] });
+            const after = media(8, 32);
+            mockParent.getRangeAt.withArgs(34).returns({ start: 32.0613, end: 36.06 });
+            override._onAppendEnded({ chunk: after.chunk, request: after.request, trace: [32.0613, 36.06] });
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(-0.06, 1e-9);
         });
 
         it('a release whose media starts late after it banks where its media ends', function () {
@@ -308,6 +360,27 @@ describe('DodgeBufferControllerOverride', function () {
             mockParent.getRangeAt.withArgs(34).returns({ start: 32, end: 36 });
             override.onBufferCycleLoaded(released(32, 4));
             expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(-0.2, 1e-9);
+        });
+
+        // The trailing phase begins when the last content cycle is requested, so after a seek into the last segments
+        // the first trailing padding can be credited before the last segment's append has ended. The release sets the
+        // variance afresh and keeps that credit, whichever comes first: dropped, the trailing index stayed credited and
+        // was never counted again, and the member's level and the end of its plan fell a segment short of a
+        // set-mate's whose append had ended first.
+        it('a trailing credit given before the first release after it has appended stays in the level', function () {
+            const padding = (trailingIndex) => ({ trail: true, buffer: true, trailingIndex,
+                representation: { segmentDuration: 4 } });
+            override.onBufferCycleLoaded(released(24, 4.2));
+            override.prepareForPlaybackSeek();
+            dashHandler.getIsTrailing.returns(true);
+            override.updateBufferLevel();
+            override.onPaddingLoaded(padding(0));
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(4, 1e-9);
+            mockParent.getRangeAt.withArgs(34).returns({ start: 32, end: 35.9 });
+            override.onBufferCycleLoaded(released(32, 3.9));
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(4.1, 1e-9);
+            override.onPaddingLoaded(padding(1));
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(8.1, 1e-9);
         });
 
         // Such a seek resumes the plan in the content, so the trailing credit, which stands for padding past the
@@ -392,22 +465,26 @@ describe('DodgeBufferControllerOverride', function () {
                 expect(mockParent.setMockBuffer.lastCall.args[0]).to.equal(0);
             });
 
-            // It clears the media as a seek of the viewer's to where nothing is buffered does, but resumes at the
-            // playhead clock, which runs on through it in every member (SW-9): only such a seek has the clock wait at
-            // its target until the first release (SW-12).
-            it('leaves the playhead clock running', function () {
+            // It clears the media as a seek of the viewer's to where nothing is buffered does, and resumes at the
+            // playhead clock (SW-9). The clock stands from the switch, a moment every member shares, until the media
+            // the plan resumed for is in, as a player without holes stalls at the buffer the switch cleared. It ran on
+            // while the media the clear removes was still at the element, until a moment each member's own removal set.
+            it('stands the playhead clock from the switch until the media the plan resumed for is in', async function () {
                 const playheadClock = createPlayheadClock();
                 dodgeHandler.getPlayheadClock = () => playheadClock;
                 dashHandler.getIsDefended = sinon.stub().returns(true);
                 mockParent.getRangeAt = sinon.stub().returns({ start: 0, end: 130 });
                 playheadClock.play(Date.now() / 1000, 100);
-                override[method]({ id: 'new' }, { id: 'old' });
                 override.updateBufferLevel();
-                clock.tick(40);
-                playbackController.getTime.returns(100.04);
+                const cleared = override[method]({ id: 'new' }, { id: 'old' });
                 override.updateBufferLevel();
                 clock.tick(2000);
-                expect(playheadClock.getTime(Date.now() / 1000)).to.be.closeTo(102.04, 1e-6);
+                expect(playheadClock.getTime(Date.now() / 1000)).to.be.closeTo(100, 1e-6);
+                await cleared;
+                mockParent.getRangeAt.returns({ start: 100, end: 102 });
+                override.updateBufferLevel();
+                clock.tick(1000);
+                expect(playheadClock.getTime(Date.now() / 1000)).to.be.closeTo(101, 1e-6);
             });
 
             // The switch resumes at the clock, seconds ahead of the real playhead after stalls, and the level counts
@@ -427,6 +504,67 @@ describe('DodgeBufferControllerOverride', function () {
                 override.updateBufferLevel();
                 expect(override._getRealLengthForLevelInSeconds(100, 1.5, 0)).to.be.closeTo(3, 1e-6);
                 expect(override._getRealBufferLengthInSeconds(100, 1.5)).to.equal(0);
+            });
+
+            // The plan resumes at the playhead clock (SW-9), which a member's own holes and stalls can have put more
+            // than a segment ahead of its real playhead. dash.js moves the element to the new media only where it
+            // begins within a segment of the target it is given (BufferController._adjustSeekTarget), the real
+            // playhead, and the element stood where nothing is buffered for good.
+            describe('the seek target dash.js gives', function () {
+                let playheadClock;
+
+                beforeEach(function () {
+                    playheadClock = createPlayheadClock();
+                    dodgeHandler.getPlayheadClock = () => playheadClock;
+                    dashHandler.getIsDefended = sinon.stub().returns(true);
+                    // The override keeps dash.js's method from before FactoryMaker's merge, as dash.js registers it.
+                    mockParent.setSeekTarget = sinon.stub();
+                    mockParent.prepareForPlaybackSeek = sinon.stub().resolves();
+                    mockParent.getRangeAt = sinon.stub().returns({ start: 0, end: 130 });
+                    override = DodgeBufferControllerOverride.call(
+                        { context, parent: mockParent, factory: {} },
+                        { dashHandler, playbackController, capabilities, type: 'video', settings: Settings(context).getInstance() }
+                    );
+                    playheadClock.play(Date.now() / 1000, 100);
+                    override.updateBufferLevel();
+                });
+
+                it('is the playhead clock where the clock is ahead of the real playhead', function () {
+                    clock.tick(3000);
+                    override[method]({ id: 'new' }, { id: 'old' });
+                    override.setSeekTarget(100.2);
+                    expect(mockParent.setSeekTarget.lastCall.args[0]).to.be.closeTo(103, 1e-6);
+                });
+
+                it('is the real playhead where the clock is not ahead of it', function () {
+                    override[method]({ id: 'new' }, { id: 'old' });
+                    override.setSeekTarget(100.2);
+                    expect(mockParent.setSeekTarget.lastCall.args[0]).to.equal(100.2);
+                });
+
+                it('is a later target as dash.js gives it', function () {
+                    clock.tick(3000);
+                    override[method]({ id: 'new' }, { id: 'old' });
+                    override.setSeekTarget(100.2);
+                    override.setSeekTarget(101);
+                    expect(mockParent.setSeekTarget.lastCall.args[0]).to.equal(101);
+                });
+
+                it('is a seek of the viewer\'s target as dash.js gives it, the seek taking the resume over', function () {
+                    clock.tick(3000);
+                    override[method]({ id: 'new' }, { id: 'old' });
+                    override.prepareForPlaybackSeek();
+                    override.setSeekTarget(50);
+                    expect(mockParent.setSeekTarget.lastCall.args[0]).to.equal(50);
+                });
+
+                it('is the real playhead in a stream with no defense', function () {
+                    dashHandler.getIsDefended.returns(false);
+                    clock.tick(3000);
+                    override[method]({ id: 'new' }, { id: 'old' });
+                    override.setSeekTarget(100.2);
+                    expect(mockParent.setSeekTarget.lastCall.args[0]).to.equal(100.2);
+                });
             });
 
             it('sets the variance afresh from the next release', function () {
@@ -457,6 +595,7 @@ describe('DodgeBufferControllerOverride', function () {
             // Two ranges with a hole at 12 to 12.2, which the gap controller jumps.
             bufferedRanges([[0, 12], [12.2, 30]]);
             mockParent.getBuffer = () => ({
+                getBuffer: () => null,
                 getAllBufferRanges: () => ({ length: ranges.length, start: (i) => ranges[i][0], end: (i) => ranges[i][1] })
             });
         });
@@ -609,6 +748,8 @@ describe('DodgeBufferControllerOverride', function () {
                 bufferedRanges([[40, 46], [48.2, 60]]);
                 expect(override.hasBufferAtTime(46.6)).to.be.true; // jshint ignore:line
                 expect(override.hasBufferAtTime(46.4)).to.be.false; // jshint ignore:line
+                // smallGapLimit (1.5 s) before the nominal start at 48, inclusive.
+                expect(override.hasBufferAtTime(46.5)).to.be.true; // jshint ignore:line
             });
 
             it('in a hole, takes none further back where the next media starts earlier', function () {
@@ -646,8 +787,31 @@ describe('DodgeBufferControllerOverride', function () {
         describe('playFromKeptTarget, at a seek of the viewer\'s that keeps the buffer', function () {
             beforeEach(function () {
                 mockParent.getRangeAt = (time, tolerance) => rangeAtIn(ranges, time, tolerance);
+                // The override keeps dash.js's methods from before FactoryMaker's merge, as dash.js registers it.
                 mockParent.setSeekTarget = sinon.stub();
+                mockParent.prepareForForceReplacementQualitySwitch = sinon.stub().resolves();
+                override = DodgeBufferControllerOverride.call(
+                    { context, parent: mockParent, factory: {} },
+                    { dashHandler, playbackController, capabilities, type: 'video', settings: Settings(context).getInstance() }
+                );
                 playbackController.seek = sinon.stub();
+            });
+
+            // FactoryMaker puts the override's methods on dash.js's instance, so a call through `parent` reaches the
+            // override's own. The target this hands dash.js is the viewer's: taken for a switch's, it was moved to
+            // the playhead clock, and the switch's own target was left unmoved.
+            it('hands dash.js the viewer\'s target as it is, while a switch that replaced the buffer waits for its own', function () {
+                const dashJsSetSeekTarget = mockParent.setSeekTarget;
+                mockParent.setSeekTarget = override.setSeekTarget;
+                const playheadClock = createPlayheadClock();
+                dodgeHandler.getPlayheadClock = () => playheadClock;
+                playheadClock.play(Date.now() / 1000, 35);
+                override.prepareForForceReplacementQualitySwitch({ id: 'new' }, { id: 'old' });
+                playbackController.getTime.returns(30.1);
+                override.playFromKeptTarget(30.1);
+                expect(dashJsSetSeekTarget.lastCall.args[0]).to.equal(30.1);
+                override.setSeekTarget(30.2);
+                expect(dashJsSetSeekTarget.lastCall.args[0]).to.be.closeTo(35, 1e-6);
             });
 
             it('puts the element at the start of the media after a target in a hole', function () {
@@ -934,15 +1098,33 @@ describe('DodgeBufferControllerOverride', function () {
             expect(mockParent.setMockBuffer.lastCall.args[0]).to.equal(8);
         });
 
-        it('e.trail = false after the trailing phase was entered, resets mockBuffer to 0', function () {
+        it('e.trail = false after a seek back out of the trailing phase, resets mockBuffer to 0', function () {
             // Build up trailing state via updateBufferLevel
             dashHandler.getIsTrailing.returns(true);
             override.updateBufferLevel(); // enters the phase
             mockParent.setMockBuffer.reset();
 
-            // A non-trailing padding cycle should now trigger the reset
+            // A seek back into the content: the handler has content cycles to request again.
+            dashHandler.getIsTrailing.returns(false);
+            dashHandler.hasUnrequestedCycles.returns(true);
             override.onPaddingLoaded({ trail: false, buffer: false, representation: { segmentDuration: 4 } });
             expect(mockParent.setMockBuffer.calledOnceWith(0)).to.be.true; // jshint ignore:line
+        });
+
+        // The new representation's init cycles after a switch in the trailing padding carry no `trail` (an init
+        // request has none): an init padding cycle among them is not a seek out of the phase.
+        it('a padding response with no trail while the handler still trails leaves the trailing credit as it was', function () {
+            dashHandler.getIsTrailing.returns(true);
+            override.updateBufferLevel();
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
+            });
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 1, representation: { segmentDuration: 4 }
+            });
+            override.onPaddingLoaded({ trail: undefined, buffer: false, trailingIndex: -1,
+                representation: { segmentDuration: 4 } });
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.equal(8);
         });
 
         // A switch in trailing padding resumes bursts back and requests trailing buffer directives
@@ -977,6 +1159,47 @@ describe('DodgeBufferControllerOverride', function () {
             expect(mockParent.setMockBuffer.called).to.be.false; // jshint ignore:line
         });
 
+        // A switch made after the last content request, before its release, resumes in the content, and the stream
+        // leaves the trailing phase with its buffer kept. The trailing credit goes; the duration variance its content's
+        // segments banked stays, as it does in a set-mate that never trailed there. With it gone, the level, and where
+        // the plan ends, were off by that variance.
+        // A seek that clears the buffer leaves the variance of the media it took out in the mock buffer, counted for
+        // nothing until the next release sets it afresh. Leaving the trailing phase before that release made it count.
+        it('leaving the trailing phase after a seek that cleared the buffer counts nothing of the cleared media\'s variance', function () {
+            mockParent.prepareForPlaybackSeek = sinon.stub().resolves();
+            override = DodgeBufferControllerOverride.call(
+                { context, parent: mockParent, factory: {} },
+                { dashHandler, playbackController, capabilities, type: 'video', settings: Settings(context).getInstance() }
+            );
+            override.onBufferCycleLoaded({ representation: { segmentDuration: 2 }, actualDuration: 1.5 });
+            override.prepareForPlaybackSeek();
+            dashHandler.getIsTrailing.returns(true);
+            override.updateBufferLevel();
+            dashHandler.getIsTrailing.returns(false);
+            dashHandler.hasUnrequestedCycles.returns(true);
+            override.updateBufferLevel();
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(0, 1e-9);
+        });
+
+        it('leaving the trailing phase takes out the trailing credit and keeps the variance', function () {
+            override.onBufferCycleLoaded({ representation: { segmentDuration: 2 }, actualDuration: 1.5 });
+            dashHandler.getIsTrailing.returns(true);
+            override.updateBufferLevel();
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 2 }
+            });
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(2.5, 1e-6);
+            dashHandler.getIsTrailing.returns(false);
+            dashHandler.hasUnrequestedCycles.returns(true);
+            override.updateBufferLevel();
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(0.5, 1e-6);
+            override.onBufferCycleLoaded({
+                representation: { segmentDuration: 2 }, actualDuration: 1.9,
+                request: { startTime: 8, duration: 2 }
+            });
+            expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(0.6, 1e-6);
+        });
+
         // Leaving the trailing phase (a seek back into content) puts every credit back to
         // nothing; when the plan reaches its trailing padding again, each index is credited anew.
         it('leaving the trailing phase clears the credited indices, so the next phase credits them again', function () {
@@ -985,7 +1208,12 @@ describe('DodgeBufferControllerOverride', function () {
                 trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
             });
             override.updateBufferLevel();
+            // A seek back into the content: the handler has content cycles to request again.
+            dashHandler.getIsTrailing.returns(false);
+            dashHandler.hasUnrequestedCycles.returns(true);
             override.onPaddingLoaded({ trail: false, buffer: false, representation: { segmentDuration: 4 } });
+            dashHandler.getIsTrailing.returns(true);
+            dashHandler.hasUnrequestedCycles.returns(false);
             mockParent.setMockBuffer.resetHistory();
             override.onPaddingLoaded({
                 trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
@@ -1160,6 +1388,24 @@ describe('DodgeBufferControllerOverride', function () {
             dashHandler.getIsDefended = sinon.stub().returns(false);
             expect(override._getPlayheadStallThreshold(0.3)).to.equal(0.3);
         });
+
+        // dash.js's gap controller jumps a gap wider than smallGapLimit (jumpLargeGaps) only from within
+        // gaps.threshold of it: a playhead held a second before it would stand there for good.
+        it('a defended stream\'s is dash.js\'s where the media ahead ends at a gap wider than smallGapLimit that more media follows', function () {
+            dashHandler.getIsDefended = sinon.stub().returns(true);
+            let ranges = [[0, 10], [12, 20]];
+            mockParent.getBuffer = () => ({
+                getBuffer: () => null,
+                getAllBufferRanges: () => ({ length: ranges.length, start: (i) => ranges[i][0], end: (i) => ranges[i][1] })
+            });
+            playbackController.getTime.returns(9.1);
+            expect(override._getPlayheadStallThreshold(0.3)).to.equal(0.3);
+            // A hole the gap controller jumps from wherever the playhead stands, or nothing after the media.
+            ranges = [[0, 10], [11, 20]];
+            expect(override._getPlayheadStallThreshold(0.3)).to.equal(1);
+            ranges = [[0, 10]];
+            expect(override._getPlayheadStallThreshold(0.3)).to.equal(1);
+        });
     });
 
     describe('the buffer state ABR reads', function () {
@@ -1204,6 +1450,15 @@ describe('DodgeBufferControllerOverride', function () {
             expect(mockParent.setMockBuffer.lastCall.args[0]).to.be.closeTo(0.1, 1e-6);
         });
 
+        // DodgeHandler tells a trailing buffer directive whose index is credited as a refetch (SW-10).
+        it('says which trailing indices it has credited in the trailing phase', function () {
+            override.onPaddingLoaded({
+                trail: true, buffer: true, trailingIndex: 3, representation: { segmentDuration: 4 }
+            });
+            expect(override.isTrailingIndexCredited(3)).to.be.true; // jshint ignore:line
+            expect(override.isTrailingIndexCredited(4)).to.be.false; // jshint ignore:line
+        });
+
         it('the trailing phase hands the parent its credit alone', function () {
             override.onPaddingLoaded({
                 trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
@@ -1235,6 +1490,106 @@ describe('DodgeBufferControllerOverride', function () {
             playheadClock.play(now(), 100);
             // The clock stands until a media type has said where its media ends.
             playheadClock.setEnd('video', 130);
+        });
+
+        // SW-9: a switch that replaces the buffer resumes the plan for the segment that holds the clock, and the element
+        // is moved to that media once it is in (setSeekTarget). The media the switch left lies behind the real playhead.
+        // A member whose holes and stalls had held its real playhead back, behind the resumed media, told the clock where
+        // that old media ends, and its clock stood until its element had been moved, where a set-mate whose real
+        // playhead was in the resumed media went on at once.
+        describe('a switch that replaced the buffer, the real playhead behind the media the plan resumed for', function () {
+            let member, ranges, finishClear;
+
+            // The switch at the clock, the real playhead at `playheadInSeconds`; the clear leaves media up to
+            // `backEndInSeconds`, behind it. Resolves once the clear is done, unless `isClearHeld`.
+            function replace(playheadInSeconds, backEndInSeconds, isClearHeld) {
+                // The override keeps dash.js's methods from before FactoryMaker's merge, as dash.js registers it.
+                mockParent.prepareForForceReplacementQualitySwitch = sinon.stub().returns(new Promise((resolve) => {
+                    finishClear = () => {
+                        ranges = [[0, backEndInSeconds]];
+                        resolve();
+                    };
+                }));
+                member = DodgeBufferControllerOverride.call(
+                    { context, parent: mockParent, factory: {} },
+                    { dashHandler, playbackController, capabilities, type: 'video',
+                        settings: Settings(context).getInstance(), streamInfo: { id: 'stream-1', start: 0 },
+                        representationController: { getCurrentRepresentation: () => ({ segmentDuration: 2 }) } }
+                );
+                ranges = [[0, 130]];
+                mockParent.getBuffer = () => ({
+                    getBuffer: () => null,
+                    getAllBufferRanges: () => ({ length: ranges.length, start: (i) => ranges[i][0], end: (i) => ranges[i][1] })
+                });
+                mockParent.getRangeAt = (time, tolerance) => rangeAtIn(ranges, time, tolerance);
+                playbackController.getTime.returns(playheadInSeconds);
+                member.updateBufferLevel();
+                const cleared = member.prepareForForceReplacementQualitySwitch({ id: 'new' }, { id: 'old' });
+                if (isClearHeld) {
+                    return Promise.resolve();
+                }
+                finishClear();
+                return cleared.then(() => member.updateBufferLevel());
+            }
+
+            // Segment 50, at its nominal 100 to 102, appended where the member's own media puts it.
+            function appendResumed(offsetInSeconds) {
+                ranges = [ranges[0], [100 + offsetInSeconds, 102 + offsetInSeconds]];
+                member.onBufferCycleLoaded({
+                    representation: { segmentDuration: 2 }, actualDuration: 2, request: { startTime: 100, duration: 2 }
+                });
+            }
+
+            function toldEnd() {
+                const setEnd = sinon.spy(playheadClock, 'setEnd');
+                member.updateBufferLevel();
+                const endInSeconds = setEnd.lastCall.args[1];
+                setEnd.restore();
+                return endInSeconds;
+            }
+
+            beforeEach(function () {
+                clock.tick(470);
+            });
+
+            it('tells the clock where the resumed media ends, as a member whose real playhead is in it does', async function () {
+                await replace(100.39, 84);
+                appendResumed(0);
+                const inMediaInSeconds = toldEnd();
+                await replace(97.5, 80);
+                appendResumed(0.02);
+                expect(inMediaInSeconds).to.be.closeTo(102, 1e-6);
+                expect(toldEnd()).to.be.closeTo(inMediaInSeconds, 1e-6);
+            });
+
+            it('counts the level from the resumed media, as a member whose real playhead is in it does', async function () {
+                await replace(97.5, 80);
+                appendResumed(0.02);
+                member.updateBufferLevel();
+                expect(member._getRealLengthForLevelInSeconds(97.5, 1.5, 0)).to.be.closeTo(102.02 - 97.5, 1e-6);
+            });
+
+            it('counts from the media at the real playhead once the element is in it', async function () {
+                await replace(97.5, 80);
+                appendResumed(0.02);
+                member.updateBufferLevel();
+                playbackController.getTime.returns(100.02);
+                member.updateBufferLevel();
+                ranges = [[0, 80], [100.02, 102.02], [102.02, 104.02]];
+                expect(toldEnd()).to.be.closeTo(104.02 - 0.02, 1e-6);
+            });
+
+            // The old media is still at the element until the clear is done, a moment each member's own removal sets:
+            // told where that media ends, the clock ran on in one member while it stood in another, whose clear was
+            // done, and the wait for the resumed media ended at the first level update.
+            it('tells the clock the resumed segment\'s nominal start while the clear is under way', async function () {
+                await replace(97.5, 80, true);
+                expect(toldEnd()).to.be.closeTo(100, 1e-6);
+                finishClear();
+                await Promise.resolve();
+                appendResumed(0.02);
+                expect(toldEnd()).to.be.closeTo(102, 1e-6);
+            });
         });
 
         it('a standstill of the real playhead is lag, and the lag stays once it moves on', function () {
@@ -1273,6 +1628,47 @@ describe('DodgeBufferControllerOverride', function () {
         it('no lag before playback starts', function () {
             playheadClock.forget();
             clock.tick(1000);
+            expect(override._getPlayheadLag()).to.equal(0);
+        });
+
+        // With a start level, dash.js starts playback once the level reaches it, and before that it has moved the
+        // element to the member's own first frame (0.08 s where a member's segments begin there). Measured from the
+        // element, the level read 2.92 s in that member and 3 s in a set-mate whose segments begin at 0, and with
+        // 1 s segments and a 3 s start level the first member started playback a segment later. Before playback the
+        // level is measured from where the clock will start, as the clock then starts there (PACE-11).
+        it('before playback, measures from where the clock will start, not where dash.js put the element', function () {
+            playheadClock.forget();
+            dodgeHandler.getClockStartInSeconds = () => 0;
+            playbackController.getTime.returns(0.08);
+            expect(override._getPlayheadLag()).to.be.closeTo(-0.08, 1e-9);
+        });
+
+        // A defended stream's level is nominal, but each member reaches it through sums over its own media's positions,
+        // whose floating-point error differs: with a 3 s start level and 1 s segments, three segments read
+        // 2.9999999999999996 in a member whose segments begin 0.04 s late and 3 in a set-mate, and dash.js's start
+        // check (`initialBufferLevel <= level`) started only the set-mate. Reported to the microsecond, it is the same.
+        it('reports a defended stream\'s level to the microsecond', function () {
+            expect(override._getReportedLevelInSeconds(2.9999999999999996)).to.equal(3);
+            expect(override._getReportedLevelInSeconds(1.2345674)).to.equal(1.234567);
+        });
+
+        it('reports a level unchanged for a stream that is not defended', function () {
+            dashHandler.getIsDefended.returns(false);
+            expect(override._getReportedLevelInSeconds(2.9999999999999996)).to.equal(2.9999999999999996);
+        });
+
+        // preload(): no element yet, so no time; the parent measures from the seek target then.
+        it('before playback, no lag where there is no element yet', function () {
+            playheadClock.forget();
+            dodgeHandler.getClockStartInSeconds = () => 5;
+            playbackController.getTime.returns(null);
+            expect(override._getPlayheadLag()).to.equal(0);
+        });
+
+        it('before playback, measures from the element where the start is not known', function () {
+            playheadClock.forget();
+            dodgeHandler.getClockStartInSeconds = () => NaN;
+            playbackController.getTime.returns(0.08);
             expect(override._getPlayheadLag()).to.equal(0);
         });
 
@@ -1480,6 +1876,7 @@ describe('DodgeBufferControllerOverride', function () {
                 );
                 let ranges = [];
                 mockParent.getBuffer = () => ({
+                    getBuffer: () => null,
                     getAllBufferRanges: () => ({ length: ranges.length, start: (i) => ranges[i][0], end: (i) => ranges[i][1] })
                 });
                 playbackController.getTime.returns(141.7);
@@ -1517,6 +1914,7 @@ describe('DodgeBufferControllerOverride', function () {
                 );
                 ranges = [];
                 mockParent.getBuffer = () => ({
+                    getBuffer: () => null,
                     getAllBufferRanges: () => ({ length: ranges.length, start: (i) => ranges[i][0], end: (i) => ranges[i][1] })
                 });
                 mockParent.getRangeAt = (time, tolerance) => rangeAtIn(ranges, time, tolerance);
@@ -1555,6 +1953,7 @@ describe('DodgeBufferControllerOverride', function () {
                 );
                 ranges = [];
                 mockParent.getBuffer = () => ({
+                    getBuffer: () => null,
                     getAllBufferRanges: () => ({ length: ranges.length, start: (i) => ranges[i][0], end: (i) => ranges[i][1] })
                 });
                 mockParent.getRangeAt = (time, tolerance) => rangeAtIn(ranges, time, tolerance);
@@ -1623,6 +2022,7 @@ describe('DodgeBufferControllerOverride', function () {
                 duration = 2;
                 ranges = [];
                 mockParent.getBuffer = () => ({
+                    getBuffer: () => null,
                     getAllBufferRanges: () => ({ length: ranges.length, start: (i) => ranges[i][0], end: (i) => ranges[i][1] })
                 });
                 mockParent.getRangeAt = (time, tolerance) => rangeAtIn(ranges, time, tolerance);
@@ -1768,6 +2168,7 @@ describe('DodgeBufferControllerOverride', function () {
         it('in the trailing phase, a media type the real playhead has run past reports the end of its media plus the credit', function () {
             mockParent.getRangeAt.returns(null);
             mockParent.getBuffer = () => ({
+                getBuffer: () => null,
                 getAllBufferRanges: () => ({ length: 1, start: () => 0, end: () => 101 })
             });
             playbackController.getTime.returns(102);
@@ -2388,6 +2789,24 @@ describe('DodgeBufferControllerOverride', function () {
                 expect(mediaSource.duration).to.equal(100.25);
             });
 
+            // Each assignment can fire `durationchange` at the element, at a moment of the member's own level updates.
+            it('is not set again while it stands where it would be put', function () {
+                let sets = 0;
+                let durationInSeconds = 100;
+                Object.defineProperty(mediaSource, 'duration', {
+                    get: () => durationInSeconds,
+                    set: (value) => {
+                        sets++;
+                        durationInSeconds = value;
+                    },
+                    configurable: true
+                });
+                override.updateBufferLevel();
+                override.updateBufferLevel();
+                expect(durationInSeconds).to.equal(100.25);
+                expect(sets).to.equal(1);
+            });
+
             it('is put past the largest end of the media, of whichever media type', function () {
                 mediaSource.sourceBuffers = [sourceBuffer(99.98), sourceBuffer(100.02)];
                 mediaSource.duration = 100.02;
@@ -2535,6 +2954,7 @@ describe('DodgeBufferControllerOverride', function () {
             ranges = [[0, 20], [24, 30]];
             mockParent.getRangeAt = rangeAt;
             mockParent.getBuffer = () => ({
+                getBuffer: () => null,
                 getAllBufferRanges: () => ({
                     length: ranges.length, start: (i) => ranges[i][0], end: (i) => ranges[i][1]
                 })
@@ -2628,6 +3048,12 @@ describe('DodgeBufferControllerOverride', function () {
                 first.updateBufferLevel();
                 expect(playheadClock.getSecondsToStop(100, now())).to.be.closeTo(2, 1e-9);
             });
+
+            it('is the period\'s end where its media ends a millisecond short of it', function () {
+                ranges = [[0, 24 - 0.001]];
+                first.updateBufferLevel();
+                expect(playheadClock.getSecondsToStop(100, now())).to.be.closeTo(6, 1e-9);
+            });
         });
 
         // A release's credit gives way as its append adds to the media the level counts, and a period ahead of the
@@ -2680,6 +3106,8 @@ describe('DodgeBufferControllerOverride', function () {
             mockParent._getRealBufferLengthInSeconds.returns(5);
             expect(periodOverride._getRealBufferLengthInSeconds(25, 1.5)).to.equal(5);
             expect(createPeriodOverride(0, 0)._getRealBufferLengthInSeconds(18, 1.5)).to.equal(5);
+            // A first period that starts later than 0, the element before it after a seek there.
+            expect(createPeriodOverride(0, 24)._getRealBufferLengthInSeconds(18, 1.5)).to.equal(5);
         });
 
         describe('playFromPeriodStart', function () {
@@ -2730,6 +3158,16 @@ describe('DodgeBufferControllerOverride', function () {
             it('leaves an element whose media runs on into the period alone', function () {
                 ranges = [[0, 30]];
                 playbackController.getTime.returns(23.86);
+                expect(periodOverride.playFromPeriodStart()).to.be.false; // jshint ignore:line
+                clock.tick(1000);
+                expect(playbackController.seek.called).to.be.false; // jshint ignore:line
+            });
+
+            // Media that reaches the period's start leaves the element nothing short of the period: a hole after it is
+            // the period's own, the gap controller's.
+            it('leaves an element whose media reaches the period\'s start alone', function () {
+                ranges = [[0, 24], [24.02, 30]];
+                playbackController.getTime.returns(23.97);
                 expect(periodOverride.playFromPeriodStart()).to.be.false; // jshint ignore:line
                 clock.tick(1000);
                 expect(playbackController.seek.called).to.be.false; // jshint ignore:line
@@ -2934,6 +3372,15 @@ describe('DodgeBufferControllerOverride', function () {
             expect(await append(chunk)).to.equal(chunk);
         });
 
+        // While playback stalls the stream reads its whole buffer, which then holds up to the stall threshold: with a
+        // page's threshold above two seconds, an overlap that far ahead may already have been read.
+        it('moves an overlap within a page\'s stall threshold of the playhead, above two seconds', async function () {
+            Settings(context).getInstance().update({ streaming: { buffer: { stallThreshold: 3 } } });
+            playbackController.getTime.returns(10.0);
+            const chunk = segmentAt(mid, 6, 185856);
+            expect(await append(chunk)).to.not.equal(chunk);
+        });
+
         it('appends as it came a segment from another representation that begins at the buffer\'s end', async function () {
             const chunk = segmentAt(mid, 6, 186368);
             expect(await append(chunk)).to.equal(chunk);
@@ -2973,7 +3420,7 @@ describe('DodgeBufferControllerOverride', function () {
 
         beforeEach(async function () {
             sinkAppend = sinon.stub().resolves({});
-            mockParent.getBuffer = () => ({ append: sinkAppend });
+            mockParent.getBuffer = () => ({ append: sinkAppend, getBuffer: () => null, getAllBufferRanges: () => null });
             // Upgrades come from defended streams, whose playhead clock says
             // whether playback has begun.
             playheadClock = createPlayheadClock();
@@ -2995,11 +3442,21 @@ describe('DodgeBufferControllerOverride', function () {
             expect(await override.appendUpgrade(media(high))).to.be.true; // jshint ignore:line
         });
 
-        it('takes out of the mock buffer what a better copy adds to the buffered time, so the level stays where it was', async function () {
+        // The buffered range at the playhead ends at `before` until the copy's append ends, and at `after` from then on.
+        function bufferEndsMove(before, after, start = 0) {
+            let endInSeconds = before;
+            mockParent.getRangeAt = () => ({ start, end: endInSeconds });
+            sinkAppend.callsFake(() => {
+                endInSeconds = after;
+                return Promise.resolve({});
+            });
+        }
+
+        it('takes out of the mock buffer what a better copy adds to where the buffer the level reads ends, so the level stays where it was', async function () {
             // The copy goes in without an append event, so the mock buffer would not
             // hear of it; where it ends later than the copy it replaces, the level
             // would rise with it, by however each member's holes held its upgrades.
-            sinkAppend.resolves({ trace: [9.5, 10.0, 10.133] });
+            bufferEndsMove(10.0, 10.133);
             mockParent.setMockBuffer.resetHistory();
             mockParent.updateBufferLevel.resetHistory();
             expect(await override.appendUpgrade(media(high))).to.be.true; // jshint ignore:line
@@ -3007,8 +3464,24 @@ describe('DodgeBufferControllerOverride', function () {
             expect(mockParent.updateBufferLevel.calledAfter(mockParent.setMockBuffer)).to.be.true; // jshint ignore:line
         });
 
-        it('leaves the mock buffer alone where a better copy adds nothing to the buffered time', async function () {
-            sinkAppend.resolves({ trace: [10.0, 10.0] });
+        it('leaves the mock buffer alone where a better copy moves nothing of where that buffer ends', async function () {
+            bufferEndsMove(10.0, 10.0);
+            mockParent.setMockBuffer.resetHistory();
+            expect(await override.appendUpgrade(media(high))).to.be.true; // jshint ignore:line
+            expect(mockParent.setMockBuffer.called).to.be.false; // jshint ignore:line
+        });
+
+        // A member whose first segment's first frame lies a little past the presentation's start has its element moved
+        // there before playback; a better copy that starts earlier fills the time before the playhead. It added that to
+        // the buffered time, and taken out of the mock buffer, it moved where the member's plan ends by as much against
+        // a set-mate whose copy did not start earlier.
+        it('leaves the mock buffer alone where a better copy adds time before the playhead', async function () {
+            playbackController.getTime.returns(0.02);
+            bufferEndsMove(2.02, 2.02, 0.02);
+            sinkAppend.callsFake(() => {
+                mockParent.getRangeAt = () => ({ start: 0, end: 2.02 });
+                return Promise.resolve({ trace: [2.0, 2.02] });
+            });
             mockParent.setMockBuffer.resetHistory();
             expect(await override.appendUpgrade(media(high))).to.be.true; // jshint ignore:line
             expect(mockParent.setMockBuffer.called).to.be.false; // jshint ignore:line
@@ -3052,6 +3525,22 @@ describe('DodgeBufferControllerOverride', function () {
             await override.appendUpgrade(media(high, 0));
             playheadClock.play(Date.now() / 1000, 0);
             playbackController.getTime.returns(0.3);
+            expect(await override.appendUpgrade(media(high, 1))).to.be.true; // jshint ignore:line
+            await appendsSettled();
+            expect(sinkAppend.callCount).to.equal(1);
+            expect(sinkAppend.firstCall.args[0].index).to.equal(1);
+        });
+
+        // Dropped, not kept: a viewer's seek back would otherwise bring in a copy one member held and another had not.
+        it('drops a held copy the playhead passed for good, so a seek back to it does not bring it in', async function () {
+            await override._onMediaFragmentLoaded({ chunk: media(low, 1), request: {} });
+            await override.appendUpgrade(media(high, 0));
+            playheadClock.play(Date.now() / 1000, 0);
+            playbackController.getTime.returns(2.5);
+            // Any later upgrade looks over the held copies first.
+            await override.appendUpgrade(media(high, 7));
+            playheadClock.seek(Date.now() / 1000, 0);
+            playbackController.getTime.returns(0);
             expect(await override.appendUpgrade(media(high, 1))).to.be.true; // jshint ignore:line
             await appendsSettled();
             expect(sinkAppend.callCount).to.equal(1);
@@ -3188,6 +3677,7 @@ describe('DodgeBufferControllerOverride', function () {
             // What the SourceBuffer holds: media behind the playhead and ahead of it.
             buffered = [[0, 104]];
             mockParent.getBuffer = () => ({
+                getBuffer: () => null,
                 getAllBufferRanges: () => ({
                     length: buffered.length, start: (i) => buffered[i][0], end: (i) => buffered[i][1]
                 })
@@ -3225,6 +3715,48 @@ describe('DodgeBufferControllerOverride', function () {
             expect(mockParent.clearBuffers.firstCall.args[0]).to.deep.equal(ranges);
             expect(mockParent.clearBuffers.firstCall.calledAfter(mockParent.appendToBuffer.firstCall) &&
                 mockParent.clearBuffers.firstCall.calledBefore(mockParent.appendToBuffer.secondCall)).to.be.true; // jshint ignore:line
+        });
+
+        // MSE's removal runs on to the next keyframe after the end of the range it is given, so a clear ending inside
+        // the segment the playhead plays takes out that segment's frames up to its end. The clear keeps the segment at
+        // the playhead, as dash.js's own does (BufferController.getClearRanges), and ends half a segment before its
+        // nominal start, where the next keyframe is its own wherever its first frame sits within half a segment of it.
+        describe('with a declared segment duration', function () {
+            function overrideWith(segmentDuration) {
+                return DodgeBufferControllerOverride.call(
+                    { context, parent: mockParent, factory: {} },
+                    { dashHandler, playbackController, capabilities, type: 'video',
+                        settings: Settings(context).getInstance(), streamInfo: { id: 'stream-1', start: 0 },
+                        representationController: { getCurrentRepresentation: () => ({ segmentDuration }) } }
+                );
+            }
+
+            async function clearedFor(segmentDuration, playheadInSeconds) {
+                override = overrideWith(segmentDuration);
+                playbackController.getTime.returns(playheadInSeconds);
+                const e = release(60);
+                failures.set(e.chunk, 1);
+                await override._onMediaFragmentLoaded(e);
+                return mockParent.clearBuffers.firstCall.args[0];
+            }
+
+            it('keeps the segment at the playhead when the playhead is more than a second into it', async function () {
+                expect(await clearedFor(2, 101.5)).to.deep.equal([{ start: 0, end: 99 }]);
+            });
+
+            // Just past a segment's nominal start, before its first frame where its frames begin a little late, the
+            // playhead plays the segment before: that one is kept too.
+            it('keeps the segment before where the playhead is just past a nominal start', async function () {
+                expect(await clearedFor(2, 100.05)).to.deep.equal([{ start: 0, end: 97 }]);
+            });
+
+            it('keeps a long segment at the playhead whole', async function () {
+                expect(await clearedFor(6, 100.5)).to.deep.equal([{ start: 0, end: 93 }]);
+            });
+
+            it('keeps a second behind the playhead where that reaches back further', async function () {
+                expect(await clearedFor(0.5, 100.2)).to.deep.equal([{ start: 0, end: 99.2 }]);
+            });
         });
 
         it('leaves the buffer targets as they are, and dash.js\'s quota handling does not run', async function () {
@@ -3341,6 +3873,43 @@ describe('DodgeBufferControllerOverride', function () {
             expect(mockParent._handleAppendedError.called).to.be.false; // jshint ignore:line
         });
 
+        // A reset tears the chain down: an append that settles after it is no longer the chain's.
+        it('a chunk whose append was under way at a reset is dash.js\'s again', async function () {
+            const e = release(4);
+            mockParent.appendToBuffer.callsFake(() => new Promise(() => {}));
+            override._onMediaFragmentLoaded(e);
+            await clock.tickAsync(0);
+            override.reset();
+            override._handleAppendedError({ chunk: e.chunk, error: QUOTA });
+
+            expect(mockParent._handleAppendedError.calledOnce).to.be.true; // jshint ignore:line
+        });
+
+        it('says once, naming the segment, that it holds a segment with no room and nothing around the playhead', async function () {
+            const loggerSpy = {
+                fatal: sinon.spy(), error: sinon.spy(), warn: sinon.spy(), info: sinon.spy(), debug: sinon.spy()
+            };
+            const getLogger = sinon.stub(Debug(context).getInstance(), 'getLogger').returns(loggerSpy);
+            try {
+                override = DodgeBufferControllerOverride.call(
+                    { context, parent: mockParent, factory: {} },
+                    { dashHandler, playbackController, capabilities, type: 'video',
+                        settings: Settings(context).getInstance(), streamInfo: { id: 'stream-1' } }
+                );
+            } finally {
+                getLogger.restore();
+            }
+            buffered = [];
+            const e = release(4);
+            failures.set(e.chunk, Infinity);
+            override._onMediaFragmentLoaded(e);
+            await clock.tickAsync(5000);
+
+            const held = loggerSpy.error.getCalls().filter((c) => c.args.join(' ').includes('no room for video segment 4'));
+            expect(held.length).to.equal(1);
+            await override.prepareForPlaybackSeek();
+        });
+
         // Only what the module's own chain hands over is appended again, dash.js's init append from its cache, say,
         // is not.
         it('a QuotaExceededError of a chunk the chain did not hand over is dash.js\'s', function () {
@@ -3413,6 +3982,19 @@ describe('DodgeBufferControllerOverride', function () {
             expect(mockParent.appendToBuffer.firstCall.args[0]).to.equal(e.chunk);
             expect(mockParent.appendToBuffer.firstCall.args[1]).to.equal(e.request);
             expect(mockParent._onMediaFragmentLoaded.called).to.be.false; // jshint ignore:line
+        });
+
+        // A malformed MPD's representation can declare no segment duration: a credit of nothing would hold the level at
+        // the end before the append.
+        it('credits nothing for a release whose representation declares no segment duration', function () {
+            dashHandler.getIsDefended = sinon.stub().returns(true);
+            mockParent.appendToBuffer.returns(new Promise(() => {}));
+            override._onMediaFragmentLoaded({
+                chunk: { segmentType: HTTPRequest.MEDIA_SEGMENT_TYPE, representation: { id: 'v', segmentDuration: 0 } },
+                request: { buffer: true, trail: false }
+            });
+            expect(mockParent.setMockBuffer.called).to.be.false; // jshint ignore:line
+            expect(mockParent.updateBufferLevel.called).to.be.false; // jshint ignore:line
         });
 
         it('sandwiches quality override chunk with changeType() + init segments when both inits are cached', async function () {
@@ -4351,6 +4933,7 @@ describe('DodgeBufferControllerOverride', function () {
             override.onPaddingLoaded({
                 trail: true, buffer: true, trailingIndex: 0, representation: { segmentDuration: 4 }
             });
+            dashHandler.hasUnrequestedCycles.returns(true); // the seek resumes in content
             override.onPaddingLoaded({ trail: false, buffer: false, representation: { segmentDuration: 4 } });
             expect(override.isTrailingPhaseOpen()).to.be.false; // jshint ignore:line
         });
@@ -4371,6 +4954,32 @@ describe('DodgeBufferControllerOverride', function () {
             dashHandler.getIsTrailing.returns(false);
             override.onPaddingLoaded({ trail: false, buffer: false, representation: { segmentDuration: 4 } });
 
+            expect(override.getIsBufferingCompleted()).to.be.false; // jshint ignore:line
+        });
+
+        // Which padding trails at the end of the plan is the representation's: a member's own segment can be the
+        // last request of the final cycle group at one representation and not at another. A deferral the plan of the
+        // representation left set and a seek left in place would wait for its trailing padding for good after a
+        // switch to a representation whose plan has none, the member's playback never ending.
+        it('a switch outside the trailing phase lifts the deferral the representation left had set', async function () {
+            mockParent.getIsBufferingCompleted.returns(true);
+            await override._onInitFragmentLoaded({ chunk: { representation: { id: 'v1' }, homeRepresentationId: null } });
+            enterTrailing();
+            dashHandler.getIsTrailing.returns(false);
+            expect(override.getIsBufferingCompleted()).to.be.false; // jshint ignore:line
+            // A seek replays the same representation's init: the deferral stands.
+            await override._onInitFragmentLoaded({ chunk: { representation: { id: 'v1' }, homeRepresentationId: null } });
+            expect(override.getIsBufferingCompleted()).to.be.false; // jshint ignore:line
+            await override._onInitFragmentLoaded({ chunk: { representation: { id: 'v2' }, homeRepresentationId: null } });
+            expect(override.getIsBufferingCompleted()).to.be.true; // jshint ignore:line
+        });
+
+        it('a switch in the trailing phase keeps the deferral', async function () {
+            mockParent.getIsBufferingCompleted.returns(true);
+            await override._onInitFragmentLoaded({ chunk: { representation: { id: 'v1' }, homeRepresentationId: null } });
+            enterTrailing();
+            await override._onInitFragmentLoaded({ chunk: { representation: { id: 'v2' }, homeRepresentationId: null } });
+            dashHandler.getIsTrailing.returns(false);
             expect(override.getIsBufferingCompleted()).to.be.false; // jshint ignore:line
         });
 

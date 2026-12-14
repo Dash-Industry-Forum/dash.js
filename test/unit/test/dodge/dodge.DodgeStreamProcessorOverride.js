@@ -5,7 +5,7 @@ import Events from '../../../../src/core/events/Events.js';
 import FactoryMaker from '../../../../src/core/FactoryMaker.js';
 import Settings from '../../../../src/core/Settings.js';
 import Debug from '../../../../src/core/Debug.js';
-import { createPlayheadClock } from '../../../../src/dodge/utils/PlayheadClock.js';
+import { createPlayheadClock } from '../../../../src/dodge/playback/PlayheadClock.js';
 import {expect} from 'chai';
 import sinon from 'sinon';
 
@@ -571,6 +571,7 @@ describe('DodgeStreamProcessorOverride', function () {
                 reset: () => {},
                 updateDefendedStreamInfo: () => {},
                 getNextSegmentRequest: () => null,
+                getIsDefended: () => false,
                 isDefendedPlanFinished: sinon.stub().returns(false),
                 getValidTimeAheadOfTargetTime: sinon.stub().returns(10),
                 isLastSegmentRequested: () => true,
@@ -1004,7 +1005,7 @@ describe('DodgeStreamProcessorOverride', function () {
 
     // With streaming.cacheInitSegments on, dash.js appends an init segment it has cached instead of requesting it.
     // A defended stream's init segments reach the wire as its init cycles, which a switch or a seek replays (SW-3,
-    // SW-6), so while any are left they are requested whatever dash.js has cached (POL-7).
+    // SW-6), so they are requested whatever dash.js has cached (POL-7).
     describe('an init segment dash.js holds in its cache', function () {
         const REPRESENTATION = { id: 'video_1000k', range: null };
         const MEDIA_INFO = { type: 'video', isText: false, isFragmented: true };
@@ -1098,17 +1099,16 @@ describe('DodgeStreamProcessorOverride', function () {
                 .to.be.true; // jshint ignore:line
         });
 
-        // A defended stream's append does not re-arm the schedule timer (PACE-13), and a cached init segment
-        // has no response to re-arm it, so it is armed here.
-        it('a defended stream with none left appends the cached init segment and arms the schedule timer', function () {
+        // With none left, the init cycles are replayed (ScheduleController's override), so the setting changes
+        // nothing the stream sends at any point of its plan.
+        it('a defended stream with none left requests its init segment, whatever dash.js has cached', function () {
             dashHandler.getRemainingInitCycles.returns(0);
             initNeeded();
 
-            expect(bufferController.appendInitSegmentFromCache.calledOnceWith(REPRESENTATION.id)).to.be.true; // jshint ignore:line
-            expect(fragmentModel.executeRequest.called).to.be.false; // jshint ignore:line
-            expect(scheduleController.setLastInitializedRepresentationId.calledOnceWith(REPRESENTATION.id))
+            expect(bufferController.appendInitSegmentFromCache.called).to.be.false; // jshint ignore:line
+            expect(fragmentModel.executeRequest.calledOnceWith(dashHandler.getInitRequest.returnValues[0]))
                 .to.be.true; // jshint ignore:line
-            expect(scheduleController.startScheduleTimer.calledOnceWith(0)).to.be.true; // jshint ignore:line
+            expect(scheduleController.startScheduleTimer.called).to.be.false; // jshint ignore:line
         });
 
         it('a stream no defense covers appends the cached init segment and leaves the timer to its append', function () {

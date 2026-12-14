@@ -8,10 +8,11 @@ import EventBus from '../../../../src/core/EventBus.js';
 import Events from '../../../../src/core/events/Events.js';
 import MediaPlayerEvents from '../../../../src/streaming/MediaPlayerEvents.js';
 import Settings from '../../../../src/core/Settings.js';
-import { getDodgeSettings } from '../../../../src/dodge/utils/DodgeSettings.js';
+import { getDodgeSettings } from '../../../../src/dodge/utils/PlayerServices.js';
 import Debug from '../../../../src/core/Debug.js';
 import DodgeScheduleControllerOverride from '../../../../src/dodge/overrides/DodgeScheduleControllerOverride.js';
 import { createDodgeContext, releaseDodgeContexts } from '../../helpers/DodgeContexts.js';
+import { mediaPlayerMock, streamControllerMock } from '../../helpers/DodgePlayerMocks.js';
 import { HTTPRequest } from '../../../../src/streaming/vo/metrics/HTTPRequest.js';
 import FactoryMaker from '../../../../src/core/FactoryMaker.js';
 
@@ -55,8 +56,8 @@ describe('DodgeHandler', function () {
             eventBus,
             events: Events,
             settings,
-            streamController: null,
-            mediaPlayer: { extend: () => {} }
+            streamController: streamControllerMock(),
+            mediaPlayer: mediaPlayerMock(context)
         });
     });
 
@@ -284,8 +285,8 @@ describe('DodgeHandler', function () {
                 eventBus,
                 events: Events,
                 settings,
-                streamController: null,
-                mediaPlayer: { extend: () => {}, updateSettings: () => {} }
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(ctx, { extend: () => {}, updateSettings: () => {} })
             });
             handler.tryProcessExtendedManifest(JSON.stringify(makeValidManifest()), 'test.exmfst.json');
             expect(logMessages.some(m => m.level === Debug.LOG_LEVEL_WARNING && m.message.includes('strictMode is disabled'))).to.be.true; // jshint ignore:line
@@ -407,8 +408,8 @@ describe('DodgeHandler', function () {
                 eventBus,
                 events: Events,
                 settings,
-                streamController: null,
-                mediaPlayer: { extend: () => {}, updateSettings: () => {} }
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(context, { extend: () => {}, updateSettings: () => {} })
             });
         }
 
@@ -525,8 +526,8 @@ describe('DodgeHandler', function () {
                 eventBus,
                 events: Events,
                 settings,
-                streamController: null,
-                mediaPlayer: { extend: () => {}, updateSettings: () => {} }
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(context, { extend: () => {}, updateSettings: () => {} })
             });
             return handler.tryProcessExtendedManifest(JSON.stringify(makeValidManifest()), 'test.exmfst.json');
         }
@@ -653,8 +654,8 @@ describe('DodgeHandler', function () {
                 eventBus,
                 events: Events,
                 settings,
-                streamController: null,
-                mediaPlayer: { extend: () => {} }
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(context)
             });
             handler.registerEvents();
 
@@ -1225,71 +1226,39 @@ describe('DodgeHandler', function () {
                 expect(handler.getStreamStats('stream-1').pendingMedia).to.equal(0);
             });
 
-            it('releases what the previous representation queued again at a switch after one that replaced the buffer', function () {
-                eventBus.trigger(Events.BUFFER_REPLACEMENT_STARTED, { mediaType: 'video', streamId: 'stream-1' },
-                    { mediaType: 'video', streamId: 'stream-1' });
-                switchAway('rep0');
-                triggerFragmentLoaded(makeRequest({ full: true, buffer: false, index: 0 }));
-
-                mediaLoadedSpy.resetHistory();
-                switchAway('rep1');
-
-                expect(mediaLoadedSpy.callCount).to.equal(1);
-            });
-
-            it('releases a segment the previous representation queued', function () {
-                triggerFragmentLoaded(makeRequest({ full: true, buffer: false, index: 0 }));
-                expect(handler.getStreamStats('stream-1').pendingMedia).to.equal(1);
-
-                mediaLoadedSpy.resetHistory();
-                switchAway('rep0');
-
-                expect(mediaLoadedSpy.callCount).to.equal(1);
-                expect(mediaLoadedSpy.firstCall.args[0].chunk.index).to.equal(0);
-                expect(handler.getStreamStats('stream-1').pendingMedia).to.equal(0);
-            });
-
-            it('releases several queued segments in segment index order', function () {
+            // SW-5: a member whose plan brought a segment whole ahead of its buffer directive has it queued where a
+            // set-mate's pieces of it are still to come. Released at the switch, it raised that member's level a
+            // segment, and its later requests and audio target went with it; the new representation's plan fetches
+            // every segment not yet released again (the resume counts what is queued as needed), in every member.
+            it('drops what the previous representation queued, init and media, at any switch', function () {
+                triggerFragmentLoaded(makeInitRequest({ full: true, buffer: false }));
                 triggerFragmentLoaded(makeRequest({ full: true, buffer: false, index: 1 }));
                 triggerFragmentLoaded(makeRequest({ full: true, buffer: false, index: 0 }));
+                expect(handler.getStreamStats('stream-1').pendingMedia).to.equal(2);
 
                 mediaLoadedSpy.resetHistory();
-                switchAway('rep0');
-
-                const indices = mediaLoadedSpy.getCalls().map(c => c.args[0].chunk.index);
-                expect(indices).to.eql([0, 1]);
-            });
-
-            it('releases a queued init segment ahead of the media', function () {
-                const order = [];
-                const orderListener = {};
-                const noteMedia = () => order.push('media');
-                const noteInit = () => order.push('init');
-                eventBus.on(Events.MEDIA_FRAGMENT_LOADED, noteMedia, orderListener);
-                eventBus.on(Events.INIT_FRAGMENT_LOADED, noteInit, orderListener);
-
+                const initSpy = sinon.spy();
+                const listener = {};
+                eventBus.on(Events.INIT_FRAGMENT_LOADED, initSpy, listener);
                 try {
-                    triggerFragmentLoaded(makeInitRequest({ full: true, buffer: false }));
-                    triggerFragmentLoaded(makeRequest({ full: true, buffer: false, index: 0 }));
-                    order.length = 0;
-
                     switchAway('rep0');
-
-                    expect(order).to.eql(['init', 'media']);
                 } finally {
-                    eventBus.off(Events.MEDIA_FRAGMENT_LOADED, noteMedia, orderListener);
-                    eventBus.off(Events.INIT_FRAGMENT_LOADED, noteInit, orderListener);
+                    eventBus.off(Events.INIT_FRAGMENT_LOADED, initSpy, listener);
                 }
+
+                expect(mediaLoadedSpy.called).to.be.false; // jshint ignore:line
+                expect(initSpy.called).to.be.false; // jshint ignore:line
+                expect(handler.getStreamStats('stream-1').pendingMedia).to.equal(0);
+                expect(handler.getStreamStats('stream-1').pendingInit).to.equal(0);
             });
 
-            it('marks a released request buffered so its duration variance is absorbed', function () {
-                const queued = makeRequest({ full: true, buffer: false, index: 0 });
-                triggerFragmentLoaded(queued);
-
-                switchAway('rep0');
-
-                expect(queued.buffer).to.be.true; // jshint ignore:line
-                expect(queued.trail).to.be.false; // jshint ignore:line
+            it('getLowestQueuedIndex is the lowest segment a media type has queued, Infinity with none', function () {
+                expect(handler.getLowestQueuedIndex('stream-1', 'video')).to.equal(Infinity);
+                triggerFragmentLoaded(makeRequest({ full: true, buffer: false, index: 3 }));
+                triggerFragmentLoaded(makeRequest({ full: true, buffer: false, index: 2 }));
+                expect(handler.getLowestQueuedIndex('stream-1', 'video')).to.equal(2);
+                expect(handler.getLowestQueuedIndex('stream-1', 'audio')).to.equal(Infinity);
+                expect(handler.getLowestQueuedIndex('stream-2', 'video')).to.equal(Infinity);
             });
 
             it('leaves another media type alone', function () {
@@ -1336,11 +1305,11 @@ describe('DodgeHandler', function () {
                 eventBus: EventBus(ownContext).getInstance(),
                 events: Events,
                 settings,
-                streamController: null,
-                mediaPlayer: {
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(ownContext, {
                     extend: (name, child, override) => FactoryMaker.extend(name, child, override, ownContext),
                     updateSettings: (s) => settings.update(s)
-                }
+                })
             });
         }
 
@@ -1407,8 +1376,8 @@ describe('DodgeHandler', function () {
                 eventBus: EventBus(ownContext).getInstance(),
                 events: Events,
                 settings,
-                streamController: null,
-                mediaPlayer: { extend: () => {}, updateSettings: () => {} }
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(ownContext, { extend: () => {}, updateSettings: () => {} })
             });
             listener = {};
             internalSpy = sinon.spy();
@@ -1499,8 +1468,8 @@ describe('DodgeHandler', function () {
                 eventBus: EventBus(ownContext).getInstance(),
                 events: Events,
                 settings,
-                streamController: null,
-                mediaPlayer: { extend: () => {}, updateSettings: () => {} }
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(ownContext, { extend: () => {}, updateSettings: () => {} })
             });
             listener = {};
             errorSpy = sinon.spy();
@@ -1553,8 +1522,8 @@ describe('DodgeHandler', function () {
                 eventBus: EventBus(ownContext).getInstance(),
                 events: Events,
                 settings,
-                streamController: null,
-                mediaPlayer: { extend: () => {}, updateSettings: () => {} }
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(ownContext, { extend: () => {}, updateSettings: () => {} })
             });
             listener = {};
             errorSpy = sinon.spy();
@@ -1614,11 +1583,11 @@ describe('DodgeHandler', function () {
                 eventBus,
                 events: Events,
                 settings,
-                streamController: null,
-                mediaPlayer: {
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(context, {
                     extend: (name, child, override) => FactoryMaker.extend(name, child, override, context),
                     updateSettings: (s) => settings.update(s)
-                }
+                })
             });
             handler.registerExtensions();
             handler.registerEvents();
@@ -1753,6 +1722,44 @@ describe('DodgeHandler', function () {
                 expect(settings.get().streaming.buffer.syntheticStallEvents.enabled).to.be.true; // jshint ignore:line
             });
         });
+
+        // dash.js abandons a download that makes no progress for fragmentRequestProgressTimeout (off by default) and
+        // resumes the stream at that request's own segment (StreamProcessor._onFragmentLoadingAbandoned), which a
+        // padding cycle names differently in each member. Off, as the abandon rule is: a stuck download fails after
+        // fragmentRequestTimeout and is requested again from the plan (STALL-3).
+        describe('the progress timeout', function () {
+
+            it('an extended manifest accepted turns it off, and the source torn down puts the application\'s back', function () {
+                settings.update({ streaming: { fragmentRequestProgressTimeout: 5000 } });
+                handler.tryProcessExtendedManifest(EXTENDED, 'test.exmfst.json');
+                expect(settings.get().streaming.fragmentRequestProgressTimeout).to.equal(-1);
+                eventBus.trigger(Events.STREAM_TEARDOWN_COMPLETE);
+                expect(settings.get().streaming.fragmentRequestProgressTimeout).to.equal(5000);
+            });
+
+            it('a reset of the module puts it back too', function () {
+                settings.update({ streaming: { fragmentRequestProgressTimeout: 5000 } });
+                handler.tryProcessExtendedManifest(EXTENDED, 'test.exmfst.json');
+                handler.reset();
+                expect(settings.get().streaming.fragmentRequestProgressTimeout).to.equal(5000);
+            });
+
+            it('a plain MPD keeps the application\'s', function () {
+                settings.update({ streaming: { fragmentRequestProgressTimeout: 5000 } });
+                handler.tryProcessExtendedManifest(MPD, 'plain.mpd');
+                expect(settings.get().streaming.fragmentRequestProgressTimeout).to.equal(5000);
+            });
+
+            // An application that sets it again while the source is in force has abandonment back on from there, its
+            // own choice; the value it set stays once the source goes.
+            it('keeps a value the application set while the source was in force once the source is torn down', function () {
+                settings.update({ streaming: { fragmentRequestProgressTimeout: 5000 } });
+                handler.tryProcessExtendedManifest(EXTENDED, 'test.exmfst.json');
+                settings.update({ streaming: { fragmentRequestProgressTimeout: 8000 } });
+                eventBus.trigger(Events.STREAM_TEARDOWN_COMPLETE);
+                expect(settings.get().streaming.fragmentRequestProgressTimeout).to.equal(8000);
+            });
+        });
     });
 
     // Scheduling logic
@@ -1769,7 +1776,7 @@ describe('DodgeHandler', function () {
             onPaddingLoadedSpy = sinon.spy();
             setLastInitSpy = sinon.spy();
 
-            const mockStreamController = {
+            const mockStreamController = streamControllerMock({
                 getActiveStreamProcessors: () => [{
                     getScheduleController: () => ({
                         startScheduleTimer: startTimerSpy,
@@ -1779,14 +1786,14 @@ describe('DodgeHandler', function () {
                     getType: () => 'video',
                     getBufferController: () => ({ onPaddingLoaded: onPaddingLoadedSpy }),
                 }]
-            };
+            });
 
             handler = DodgeHandler(context).create({
                 eventBus,
                 events: Events,
                 settings,
                 streamController: mockStreamController,
-                mediaPlayer: { extend: () => {} }
+                mediaPlayer: mediaPlayerMock(context)
             });
             handler.registerEvents();
         });
@@ -2170,11 +2177,11 @@ describe('DodgeHandler', function () {
                 eventBus,
                 events: Events,
                 settings,
-                streamController: {
+                streamController: streamControllerMock({
                     getActiveStreamProcessors: () => [playing.processor],
                     getStreamById: (id) => streams[id] || null
-                },
-                mediaPlayer: { extend: () => {} }
+                }),
+                mediaPlayer: mediaPlayerMock(context)
             });
             handler.registerEvents();
         });
@@ -2251,6 +2258,37 @@ describe('DodgeHandler', function () {
             expect(handler.getBufferController('video')).to.equal(playing.bufferController);
         });
 
+        // dash.js's level metric is the one a stream last recorded, at its own appends and the element's timeupdate:
+        // BOLA reads it at a segment's arrival (DodgeBolaRuleOverride).
+        describe('refreshBufferLevel', function () {
+            let sourceBuffer, mediaSource;
+
+            beforeEach(function () {
+                sourceBuffer = {};
+                mediaSource = { readyState: 'open', sourceBuffers: [sourceBuffer] };
+                [playing, loading].forEach((spies) => {
+                    spies.bufferController.updateBufferLevel = sinon.spy();
+                    spies.bufferController.getMediaSource = () => mediaSource;
+                    spies.bufferController.getBuffer = () => ({ getBuffer: () => sourceBuffer });
+                });
+            });
+
+            it('records the level of the media type\'s stream again', function () {
+                handler.refreshBufferLevel('video');
+                expect(playing.bufferController.updateBufferLevel.calledOnce).to.be.true; // jshint ignore:line
+                expect(loading.bufferController.updateBufferLevel.called).to.be.false; // jshint ignore:line
+            });
+
+            it('records nothing where the stream\'s SourceBuffer is no longer attached to its MediaSource', function () {
+                mediaSource.sourceBuffers = [];
+                handler.refreshBufferLevel('video');
+                mediaSource.sourceBuffers = [sourceBuffer];
+                mediaSource.readyState = 'closed';
+                handler.refreshBufferLevel('video');
+                expect(playing.bufferController.updateBufferLevel.called).to.be.false; // jshint ignore:line
+            });
+        });
+
         // A response of a stream torn down since would otherwise act on the period that plays.
         it('a stream the stream controller does not know has no buffer controller, not the active one\'s', function () {
             expect(handler.getBufferController('video', 'stream-gone')).to.equal(null);
@@ -2319,8 +2357,8 @@ describe('DodgeHandler', function () {
                 eventBus: eventBus,
                 events: Events,
                 settings: settings,
-                streamController: { getActiveStreamProcessors: () => streamProcessors },
-                mediaPlayer: { extend: () => {} }
+                streamController: streamControllerMock({ getActiveStreamProcessors: () => streamProcessors }),
+                mediaPlayer: mediaPlayerMock(context)
             });
             handler.registerEvents();
         }
@@ -2544,12 +2582,16 @@ describe('DodgeHandler', function () {
     describe('isDodgeActive and isDodgeTrailing', function () {
         let handler;
 
+        // A stream processor whose buffer controller and representation the handler sees as absent unless a test
+        // gives them.
         function makeSP(defended, trailing) {
             return {
                 getDashHandler: () => ({
                     getIsDefended: () => defended,
                     getIsTrailing: () => trailing,
                 }),
+                getBufferController: () => null,
+                getRepresentation: () => null,
                 getType: () => 'video',
             };
         }
@@ -2561,10 +2603,10 @@ describe('DodgeHandler', function () {
                 eventBus,
                 events: Events,
                 settings,
-                streamController: {
+                streamController: streamControllerMock({
                     getActiveStreamProcessors: () => streamProcessors,
-                },
-                mediaPlayer: { extend: () => {} }
+                }),
+                mediaPlayer: mediaPlayerMock(context)
             });
         }
 
@@ -2660,11 +2702,11 @@ describe('DodgeHandler', function () {
                 eventBus,
                 events: Events,
                 settings,
-                streamController: {
+                streamController: streamControllerMock({
                     getActiveStreamProcessors: () => [sp],
-                    getActiveStream: () => ({ getHasFinishedBuffering: () => true })
-                },
-                mediaPlayer: { extend: () => {} }
+                    getActiveStream: () => ({ getStreamInfo: () => null, getHasFinishedBuffering: () => true })
+                }),
+                mediaPlayer: mediaPlayerMock(context)
             });
             expect(handler.isDodgeTrailing()).to.be.false; // jshint ignore:line
         });
@@ -2679,11 +2721,11 @@ describe('DodgeHandler', function () {
                 eventBus: EventBus(context).getInstance(),
                 events: Events,
                 settings: Settings(context).getInstance(),
-                streamController: {
+                streamController: streamControllerMock({
                     getActiveStreamProcessors: () => [sp],
-                    getActiveStream: () => ({ getHasFinishedBuffering: () => true })
-                },
-                mediaPlayer: { extend: () => {} }
+                    getActiveStream: () => ({ getStreamInfo: () => null, getHasFinishedBuffering: () => true })
+                }),
+                mediaPlayer: mediaPlayerMock(context)
             });
             expect(handler.isDodgeTrailing()).to.be.true; // jshint ignore:line
         });
@@ -2699,11 +2741,11 @@ describe('DodgeHandler', function () {
                 eventBus: EventBus(context).getInstance(),
                 events: Events,
                 settings: Settings(context).getInstance(),
-                streamController: {
+                streamController: streamControllerMock({
                     getActiveStreamProcessors: () => [sp],
-                    getActiveStream: () => ({ getHasFinishedBuffering: () => true })
-                },
-                mediaPlayer: { extend: () => {} }
+                    getActiveStream: () => ({ getStreamInfo: () => null, getHasFinishedBuffering: () => true })
+                }),
+                mediaPlayer: mediaPlayerMock(context)
             });
             expect(handler.holdsPlaybackEnd()).to.be.true; // jshint ignore:line
             isHeld = false;
@@ -2849,15 +2891,15 @@ describe('DodgeHandler', function () {
                     eventBus: bus,
                     events: Events,
                     settings: Settings(context).getInstance(),
-                    streamController: {
+                    streamController: streamControllerMock({
                         getActiveStreamProcessors: () => [sp],
                         getActiveStream: () => ({
                             getStreamInfo: () => streamInfo,
                             getHasFinishedBuffering: () => isFinished
                         }),
                         getIsStreamSwitchInProgress: () => isSwitching
-                    },
-                    mediaPlayer: { extend: () => {} }
+                    }),
+                    mediaPlayer: mediaPlayerMock(context)
                 });
                 handler.registerEvents();
             }
@@ -3124,8 +3166,8 @@ describe('DodgeHandler', function () {
                     eventBus: bus,
                     events: Events,
                     settings: Settings(context).getInstance(),
-                    streamController: null,
-                    mediaPlayer: { extend: () => {}, getVideoElement: () => ({ buffered }) }
+                    streamController: streamControllerMock(),
+                    mediaPlayer: mediaPlayerMock(context, { extend: () => {}, getVideoElement: () => ({ buffered }) })
                 });
                 expect(handler.getElementBufferedRanges()).to.equal(buffered);
             });
@@ -3139,8 +3181,8 @@ describe('DodgeHandler', function () {
                         eventBus: bus,
                         events: Events,
                         settings: Settings(context).getInstance(),
-                        streamController: null,
-                        mediaPlayer: { extend: () => {}, getVideoElement: () => ({ buffered, currentTime }) }
+                        streamController: streamControllerMock(),
+                        mediaPlayer: mediaPlayerMock(context, { extend: () => {}, getVideoElement: () => ({ buffered, currentTime }) })
                     });
                     return handler.isSeekingBeforeHole();
                 }
@@ -3179,15 +3221,42 @@ describe('DodgeHandler', function () {
                     eventBus: bus,
                     events: Events,
                     settings: Settings(context).getInstance(),
-                    streamController: {
+                    streamController: streamControllerMock({
                         getActiveStreamProcessors: () => [video, audio],
                         getActiveStream: () => ({ getStreamInfo: () => streamInfo, getHasFinishedBuffering: () => false })
-                    },
-                    mediaPlayer: { extend: () => {} }
+                    }),
+                    mediaPlayer: mediaPlayerMock(context)
                 });
                 handler.registerEvents();
                 bus.trigger(MediaPlayerEvents.PERIOD_SWITCH_COMPLETED, { toStreamInfo: streamInfo });
                 expect(calls).to.deep.equal(['video:level', 'audio:level', 'video:play']);
+            });
+
+            // A player keeps its event bus across sources. A handler left listening would play the next source's
+            // second period from its start a second time, at once, skipping what each member buffered before it.
+            it('stops listening for period switches at its reset', function () {
+                const calls = [];
+                const video = makeSP(true, false);
+                video.getBufferController = () => ({
+                    isTrailingPhaseOpen: () => false,
+                    holdsStreamEnd: () => false,
+                    updateBufferLevel: () => calls.push('level'),
+                    playFromPeriodStart: () => calls.push('play')
+                });
+                handler = DodgeHandler(context).create({
+                    eventBus: bus,
+                    events: Events,
+                    settings: Settings(context).getInstance(),
+                    streamController: streamControllerMock({
+                        getActiveStreamProcessors: () => [video],
+                        getActiveStream: () => ({ getStreamInfo: () => streamInfo, getHasFinishedBuffering: () => false })
+                    }),
+                    mediaPlayer: mediaPlayerMock(context)
+                });
+                handler.registerEvents();
+                handler.reset();
+                bus.trigger(MediaPlayerEvents.PERIOD_SWITCH_COMPLETED, { toStreamInfo: streamInfo });
+                expect(calls).to.deep.equal([]);
             });
 
             // A period that was not loaded ahead (a seek of the viewer's cancels the loading) begins to play before
@@ -3218,11 +3287,11 @@ describe('DodgeHandler', function () {
                         eventBus: bus,
                         events: Events,
                         settings: Settings(context).getInstance(),
-                        streamController: {
+                        streamController: streamControllerMock({
                             getActiveStreamProcessors: () => streamProcessors,
                             getActiveStream: () => ({ getStreamInfo: () => streamInfo, getHasFinishedBuffering: () => false })
-                        },
-                        mediaPlayer: { extend: () => {} }
+                        }),
+                        mediaPlayer: mediaPlayerMock(context)
                     });
                     handler.registerEvents();
                     handler.tryProcessExtendedManifest(JSON.stringify({
@@ -3262,8 +3331,8 @@ describe('DodgeHandler', function () {
                 eventBus,
                 events: Events,
                 settings,
-                streamController: null,
-                mediaPlayer: { extend: () => {} }
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(context)
             });
             expect(handler.isDodgeActive()).to.be.false; // jshint ignore:line
             expect(handler.isDodgeTrailing()).to.be.false; // jshint ignore:line
@@ -3363,8 +3432,8 @@ describe('DodgeHandler', function () {
                 eventBus,
                 events: Events,
                 settings,
-                streamController: null,
-                mediaPlayer: { extend: () => {}, updateSettings: () => {} }
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(context, { extend: () => {}, updateSettings: () => {} })
             });
             handler.registerEvents();
             return handler;
@@ -3423,8 +3492,8 @@ describe('DodgeHandler', function () {
                 eventBus,
                 events: Events,
                 settings,
-                streamController: null,
-                mediaPlayer: { extend: () => {}, updateSettings: () => {} }
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(context, { extend: () => {}, updateSettings: () => {} })
             });
             handler.registerEvents();
             return handler;
@@ -3518,8 +3587,8 @@ describe('DodgeHandler', function () {
                 eventBus,
                 events: Events,
                 settings,
-                streamController: null,
-                mediaPlayer: { extend: () => {}, updateSettings: () => {} }
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(context, { extend: () => {}, updateSettings: () => {} })
             });
         }
 
@@ -3616,8 +3685,8 @@ describe('DodgeHandler', function () {
             settings.update({ streaming: { cacheInitSegments }, dodge: { strictMode } });
             return DodgeHandler(context).create({
                 eventBus, events: Events, settings,
-                streamController: null,
-                mediaPlayer: { extend: () => {}, updateSettings: () => {} }
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(context, { extend: () => {}, updateSettings: () => {} })
             });
         }
 
@@ -3682,8 +3751,8 @@ describe('DodgeHandler', function () {
             settings.update({ streaming: { buffer }, dodge: { strictMode } });
             const handler = DodgeHandler(context).create({
                 eventBus, events: Events, settings,
-                streamController: null,
-                mediaPlayer: { extend: () => {}, updateSettings: () => {} }
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(context, { extend: () => {}, updateSettings: () => {} })
             });
             handler.tryProcessExtendedManifest(JSON.stringify(makeManifest()), 'test.exmfst.json');
             handler.reset();
@@ -3742,8 +3811,8 @@ describe('DodgeHandler', function () {
             settings.update({ streaming: { buffer: { syntheticStallEvents: { enabled } } } });
             const handler = DodgeHandler(context).create({
                 eventBus, events: Events, settings,
-                streamController: null,
-                mediaPlayer: { extend: () => {}, updateSettings: () => {} }
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(context, { extend: () => {}, updateSettings: () => {} })
             });
             handler.tryProcessExtendedManifest(bytes || JSON.stringify(makeManifest()), 'test.exmfst.json');
             enabledInForce = settings.get().streaming.buffer.syntheticStallEvents.enabled;
@@ -3799,8 +3868,8 @@ describe('DodgeHandler', function () {
             settings.update({ dodge: { paddingLengthBase, strictMode } });
             return DodgeHandler(context).create({
                 eventBus, events: Events, settings,
-                streamController: null,
-                mediaPlayer: { extend: () => {}, updateSettings: () => {} }
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(context, { extend: () => {}, updateSettings: () => {} })
             });
         }
 
@@ -3932,8 +4001,8 @@ describe('DodgeHandler', function () {
             settings = Settings(context).getInstance();
             handler = DodgeHandler(context).create({
                 eventBus, events: Events, settings,
-                streamController: null,
-                mediaPlayer: { extend: () => {} }
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(context)
             });
             handler.registerEvents();
             heard = [];
@@ -4023,6 +4092,63 @@ describe('DodgeHandler', function () {
 
             expect(heard.length).to.equal(0);
         });
+
+        // A switch in a shorter member's trailing padding requests again trailing buffer directives the buffer
+        // controller has credited, as a longer member at the same point of the plan requests again segments it has
+        // released, whose directives release nothing. Told at their trailing indices, they reached BOLA and
+        // InsufficientBufferRule's warm-up where the longer member's were told at the last position, or, after a
+        // seek of the viewer's, not at all.
+        describe('a trailing buffer directive the buffer controller has credited', function () {
+            const credited = new Set();
+
+            beforeEach(function () {
+                handler.reset();
+                credited.clear();
+                const processor = {
+                    getType: () => 'video',
+                    getBufferController: () => ({ isTrailingIndexCredited: (index) => credited.has(index) }),
+                    getScheduleController: () => ({ setShouldCheckPlaybackQuality: () => {}, startScheduleTimer: () => {} })
+                };
+                handler = DodgeHandler(context).create({
+                    eventBus, events: Events, settings,
+                    streamController: streamControllerMock({ getActiveStreamProcessors: () => [processor] }),
+                    mediaPlayer: mediaPlayerMock(context)
+                });
+                handler.registerEvents();
+                handler.addBufferDirectiveListener(listener);
+            });
+
+            function trailing(trailingIndex) {
+                return makeRequest({ index: 0, full: false, padding: true, trail: true, trailingIndex });
+            }
+
+            it('is told at the last position told, as a refetch is', function () {
+                respond(trailing(4));
+                credited.add(3);
+                credited.add(4);
+                respond(trailing(3));
+
+                expect(heard.map((h) => h.start)).to.deep.equal([16, 16]);
+            });
+
+            it('after a seek of the viewer\'s, is not told, as a refetch is not', function () {
+                respond(trailing(4));
+                credited.add(3);
+                credited.add(4);
+                eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { seekTime: 8 });
+                respond(trailing(3));
+
+                expect(heard.map((h) => h.start)).to.deep.equal([16]);
+            });
+
+            it('one not yet credited is told at its trailing index', function () {
+                respond(trailing(4));
+                credited.add(4);
+                respond(trailing(5));
+
+                expect(heard.map((h) => h.start)).to.deep.equal([16, 20]);
+            });
+        });
     });
 
     describe('_concatPartialSegments via _onFragmentLoadingCompleted', function () {
@@ -4065,8 +4191,8 @@ describe('DodgeHandler', function () {
 
             handler = DodgeHandler(context).create({
                 eventBus, events: Events, settings,
-                streamController: null,
-                mediaPlayer: { extend: () => {} }
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(context)
             });
             handler.registerEvents();
 
@@ -4218,10 +4344,10 @@ describe('DodgeHandler', function () {
                 };
                 handler = DodgeHandler(context).create({
                     eventBus, events: Events, settings,
-                    streamController: { getActiveStreamProcessors: () => [{ getType: () => 'video',
+                    streamController: streamControllerMock({ getActiveStreamProcessors: () => [{ getType: () => 'video',
                         getBufferController: () => bufferController,
-                        getScheduleController: () => scheduleController }] },
-                    mediaPlayer: { extend: () => {} }
+                        getScheduleController: () => scheduleController }] }),
+                    mediaPlayer: mediaPlayerMock(context)
                 });
                 handler.registerEvents();
                 paddingListener = {};
@@ -4374,8 +4500,8 @@ describe('DodgeHandler', function () {
 
             handler = DodgeHandler(context).create({
                 eventBus, events: Events, settings,
-                streamController: null,
-                mediaPlayer: { extend: () => {} }
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(context)
             });
             handler.registerEvents();
 
@@ -4729,8 +4855,8 @@ describe('DodgeHandler', function () {
 
             handler = DodgeHandler(context).create({
                 eventBus, events: Events, settings,
-                streamController: null,
-                mediaPlayer: { extend: () => {}, updateSettings: () => {} }
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(context, { extend: () => {}, updateSettings: () => {} })
             });
 
             listener = {};
@@ -4995,8 +5121,8 @@ describe('DodgeHandler', function () {
 
             handler = DodgeHandler(context).create({
                 eventBus, events: Events, settings,
-                streamController: null,
-                mediaPlayer: { extend: () => {}, updateSettings: () => {} }
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(context, { extend: () => {}, updateSettings: () => {} })
             });
 
             listener = {};
@@ -5360,8 +5486,8 @@ describe('DodgeHandler', function () {
             sinon.stub(Debug(context).getInstance(), 'getLogger').returns(loggerSpy);
             handler = DodgeHandler(context).create({
                 eventBus, events: Events, settings,
-                streamController: null,
-                mediaPlayer: { extend: () => {}, updateSettings: () => {} }
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(context, { extend: () => {}, updateSettings: () => {} })
             });
             listener = {};
             errorSpy = sinon.spy();
@@ -5506,8 +5632,8 @@ describe('DodgeHandler', function () {
 
             handler = DodgeHandler(context).create({
                 eventBus, events: Events, settings,
-                streamController: null,
-                mediaPlayer: { extend: () => {}, updateSettings: () => {} }
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(context, { extend: () => {}, updateSettings: () => {} })
             });
 
             listener = {};
@@ -5555,6 +5681,12 @@ describe('DodgeHandler', function () {
         it('cycles within the declared segment count are accepted', function () {
             // PT10S at two seconds a segment is five segments, indices 0 to 4.
             const xml = mpd(period(timedVideoSet(['v0'], 2)));
+            expect(gate('representation', xml, [entry('v0', cycles([0, 1, 2, 3, 4]))])).to.be.false; // jshint ignore:line
+        });
+
+        // A template duration that is not positive gives no count, so nothing is refused for being past it.
+        it('a template whose duration is not positive leaves the count open', function () {
+            const xml = mpd(period(timedVideoSet(['v0'], -2)));
             expect(gate('representation', xml, [entry('v0', cycles([0, 1, 2, 3, 4]))])).to.be.false; // jshint ignore:line
         });
 
@@ -5819,8 +5951,8 @@ describe('DodgeHandler', function () {
             sinon.stub(Debug(context).getInstance(), 'getLogger').returns(loggerSpy);
             handler = DodgeHandler(context).create({
                 eventBus, events: Events, settings,
-                streamController: null,
-                mediaPlayer: { extend: () => {}, updateSettings: () => {} }
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(context, { extend: () => {}, updateSettings: () => {} })
             });
             listener = {};
             errorSpy = sinon.spy();
@@ -6055,8 +6187,8 @@ describe('DodgeHandler', function () {
             sinon.stub(Debug(context).getInstance(), 'getLogger').returns(loggerSpy);
             handler = DodgeHandler(context).create({
                 eventBus, events: Events, settings,
-                streamController: null,
-                mediaPlayer: { extend: () => {}, updateSettings: () => {} }
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(context, { extend: () => {}, updateSettings: () => {} })
             });
             listener = {};
             errorSpy = sinon.spy();
@@ -6091,6 +6223,9 @@ describe('DodgeHandler', function () {
             })]);
             removeRepresentation(manifest, 'v1');
             expect(handler.rejectIfFilteredRepresentations(manifest)).to.be.true; // jshint ignore:line
+            // Named for the override too, not only for v1's own entry.
+            const message = loggerSpy.error.getCalls().map(c => c.args.join(' ')).join(' ');
+            expect(message).to.include('stream "v2" quality "v1" was removed');
         });
 
         it('an index quality the removal moves to another representation is refused', function () {
@@ -6156,8 +6291,8 @@ describe('DodgeHandler', function () {
 
             handler = DodgeHandler(context).create({
                 eventBus, events: Events, settings,
-                streamController: null,
-                mediaPlayer: { extend: () => {}, updateSettings: () => {} }
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(context, { extend: () => {}, updateSettings: () => {} })
             });
 
             listener = {};
@@ -6304,8 +6439,8 @@ describe('DodgeHandler', function () {
 
             handler = DodgeHandler(context).create({
                 eventBus, events: Events, settings,
-                streamController: null,
-                mediaPlayer: { extend: () => {} }
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(context)
             });
             handler.registerEvents();
 
@@ -6389,8 +6524,8 @@ describe('DodgeHandler', function () {
 
             handler = DodgeHandler(context).create({
                 eventBus, events: Events, settings,
-                streamController: null,
-                mediaPlayer: { extend: () => {} }
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(context)
             });
             handler.registerEvents();
         });
@@ -6482,8 +6617,8 @@ describe('DodgeHandler', function () {
             });
             handler = DodgeHandler(context).create({
                 eventBus, events: Events, settings,
-                streamController: { getActiveStreamProcessors: () => processors },
-                mediaPlayer: { extend: () => {} }
+                streamController: streamControllerMock({ getActiveStreamProcessors: () => processors }),
+                mediaPlayer: mediaPlayerMock(context)
             });
             handler.registerEvents();
 
@@ -6711,8 +6846,8 @@ describe('DodgeHandler', function () {
                 eventBus: EventBus(ctx).getInstance(),
                 events: Events,
                 settings: ctxSettings,
-                streamController: null,
-                mediaPlayer
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(ctx, mediaPlayer)
             });
         }
 
@@ -6738,8 +6873,8 @@ describe('DodgeHandler', function () {
                 eventBus: EventBus(ctx).getInstance(),
                 events: Events,
                 settings: playerSettings,
-                streamController: null,
-                mediaPlayer: { extend: () => {}, getDebug: () => Debug(ctx).getInstance() }
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(ctx, { extend: () => {}, getDebug: () => Debug(ctx).getInstance() })
             });
 
             expect(handler).to.exist; // jshint ignore:line
@@ -6773,8 +6908,8 @@ describe('DodgeHandler', function () {
                 eventBus: EventBus(ctx).getInstance(),
                 events: Events,
                 settings: ctxSettings,
-                streamController: null,
-                mediaPlayer: { extend: () => {} }
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(ctx)
             });
             handler.tryProcessExtendedManifest('<MPD/>', 'https://example.com/source.mpd');
 
@@ -6826,14 +6961,79 @@ describe('DodgeHandler', function () {
             expect(dodgeHandler.getPlayheadClock().getTime(now())).to.be.closeTo(5.5, 1e-9);
         });
 
+        // dash.js starts the presentation at a time the MPD and the application set (INITIAL_STREAM_SWITCH), the same
+        // in every member. Where a member's first frame lies past it, dash.js moves the element there before
+        // playback; with a start level, playback is asked for only after that move, and the clock started at each
+        // member's own first frame, ahead of a set-mate's by as much for the whole session.
+        it('starts where dash.js starts the presentation, not where the element stands when playback is asked for', function () {
+            bus.trigger(Events.INITIAL_STREAM_SWITCH, { startTime: 0 });
+            bus.trigger(Events.PLAYBACK_STARTED, { startTime: 0.04 });
+            reportMedia();
+            timers.tick(1500);
+            expect(dodgeHandler.getPlayheadClock().getTime(now())).to.be.closeTo(1.5, 1e-9);
+        });
+
+        it('starts at the target of a seek of the viewer\'s made before playback', function () {
+            bus.trigger(Events.INITIAL_STREAM_SWITCH, { startTime: 0 });
+            bus.trigger(Events.PLAYBACK_SEEKING, { seekTime: 30 });
+            bus.trigger(Events.PLAYBACK_STARTED, { startTime: 30.04 });
+            reportMedia();
+            timers.tick(1500);
+            expect(dodgeHandler.getPlayheadClock().getTime(now())).to.be.closeTo(31.5, 1e-9);
+        });
+
+        // Where the clock will start, for the level a stream reports before playback.
+        it('says where the clock will start: the presentation\'s start, or a viewer\'s seek made before playback', function () {
+            expect(dodgeHandler.getClockStartInSeconds()).to.be.NaN; // jshint ignore:line
+            bus.trigger(Events.INITIAL_STREAM_SWITCH, { startTime: 0 });
+            expect(dodgeHandler.getClockStartInSeconds()).to.equal(0);
+            bus.trigger(Events.PLAYBACK_SEEKING, { seekTime: 30 });
+            expect(dodgeHandler.getClockStartInSeconds()).to.equal(30);
+        });
+
+        // The start applies before the first play of a source only. Read afterwards, it would have the level of a
+        // stream whose clock is forgotten during playback (a manifest refreshed under strictMode false) measured from
+        // where the presentation started, and the clock anchored there again at the next `playing`.
+        it('says no start once playback has begun', function () {
+            bus.trigger(Events.INITIAL_STREAM_SWITCH, { startTime: 0 });
+            bus.trigger(Events.PLAYBACK_STARTED, { startTime: 0.04 });
+            expect(dodgeHandler.getClockStartInSeconds()).to.be.NaN; // jshint ignore:line
+        });
+
+        it('anchors at the element where the clock is forgotten during playback', function () {
+            bus.trigger(Events.INITIAL_STREAM_SWITCH, { startTime: 0 });
+            bus.trigger(Events.PLAYBACK_STARTED, { startTime: 0.04 });
+            timers.tick(30000);
+            dodgeHandler.getPlayheadClock().forget();
+            bus.trigger(Events.PLAYBACK_PLAYING, { playingTime: 30.02 });
+            reportMedia();
+            timers.tick(1000);
+            expect(dodgeHandler.getPlayheadClock().getTime(now())).to.be.closeTo(31.02, 1e-9);
+        });
+
+        it('says the start again for the next source', function () {
+            bus.trigger(Events.INITIAL_STREAM_SWITCH, { startTime: 0 });
+            bus.trigger(Events.PLAYBACK_STARTED, { startTime: 0.04 });
+            bus.trigger(Events.STREAM_TEARDOWN_COMPLETE, {});
+            bus.trigger(Events.INITIAL_STREAM_SWITCH, { startTime: 5 });
+            expect(dodgeHandler.getClockStartInSeconds()).to.equal(5);
+        });
+
+        it('starts where the element plays where dash.js has not said where the presentation starts', function () {
+            bus.trigger(Events.PLAYBACK_STARTED, { startTime: 0.04 });
+            reportMedia();
+            timers.tick(1500);
+            expect(dodgeHandler.getPlayheadClock().getTime(now())).to.be.closeTo(1.54, 1e-9);
+        });
+
         // A player plays on without text once text is switched off, and dash.js stops reporting the text level
         // then: the clock waits for text only while the player has text enabled.
         it('waits for text only while the player has text enabled', function () {
             let isTextEnabled = true;
             dodgeHandler.reset();
             dodgeHandler = DodgeHandler(context).create({
-                eventBus: bus, events: Events, settings: Settings(context).getInstance(), streamController: null,
-                mediaPlayer: { extend: () => {}, isTextEnabled: () => isTextEnabled }
+                eventBus: bus, events: Events, settings: Settings(context).getInstance(), streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(context, { extend: () => {}, isTextEnabled: () => isTextEnabled })
             });
             dodgeHandler.registerEvents();
             bus.trigger(Events.PLAYBACK_PLAYING, { playingTime: 0 });
@@ -7090,12 +7290,12 @@ describe('DodgeHandler', function () {
                 eventBus: bus,
                 events: Events,
                 settings,
-                streamController: {
+                streamController: streamControllerMock({
                     getActiveStreamProcessors: () => [playing],
                     getStreamById: (id) => ({ 'stream-1': { getStreamProcessors: () => [playing] },
                         'stream-2': { getStreamProcessors: () => [loading] } })[id] || null
-                },
-                mediaPlayer: { extend: () => {} }
+                }),
+                mediaPlayer: mediaPlayerMock(context)
             });
             created.registerEvents();
             return created;
@@ -7113,6 +7313,18 @@ describe('DodgeHandler', function () {
         afterEach(function () {
             handler.reset();
             settings.reset();
+        });
+
+        // A later period's stream, one request a segment: its first cycle releases segment 0, so before any response
+        // the plan still has every buffer directive to go.
+        it('does not take a plan whose first cycle releases a segment for one whose buffer directives have all gone out', function () {
+            const own = (label) => ({ label, init: [{ range: '0-855' }],
+                data: [{ index: 0, range: '0-99999', buffer: true }, { index: 1, range: '0-99999', buffer: true }] });
+            handler.tryProcessExtendedManifest(JSON.stringify({
+                start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
+                streams: [own('video_1000k'), own('video_2000k')]
+            }));
+            expect(holds(r2000, r1000, 0)).to.be.false; // jshint ignore:line
         });
 
         it('holds a switch up, once playback has begun, while the buffer does not cover the refetch and a segment', function () {

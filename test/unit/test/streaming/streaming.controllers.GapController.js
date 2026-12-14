@@ -1,6 +1,7 @@
 import GapController from '../../../../src/streaming/controllers/GapController.js';
 import EventBus from '../../../../src/core/EventBus.js';
 import Events from '../../../../src/core/events/Events.js';
+import MediaPlayerEvents from '../../../../src/streaming/MediaPlayerEvents.js';
 import Settings from '../../../../src/core/Settings.js';
 
 import PlaybackControllerMock from '../../mocks/PlaybackControllerMock.js';
@@ -397,6 +398,36 @@ describe('GapController', function () {
             clock.restore();
         });
 
+        // A quality switch that replaces the buffer (setRepresentationForTypeByIndex with forceReplace) fires
+        // BUFFER_REPLACEMENT_STARTED, which turns gap jumping off until the new media is rendered. dash.js turned it back
+        // on only at TRACK_CHANGE_RENDERED, which a switch within one adaptation set never brings: the stream stood at
+        // its next hole for good.
+        it('jumps gaps again once the quality a replacing switch brought is rendered, while a defense is active', function () {
+            context._dodgeHandler = { isDodgeActive: () => true };
+            streamControllerMock.getActiveStreamInfo = sinon.stub().returns({ id: 'p0' });
+            eventBus.trigger(Events.BUFFER_REPLACEMENT_STARTED, { streamId: 'p0', mediaType: 'video' });
+            eventBus.trigger(MediaPlayerEvents.QUALITY_CHANGE_RENDERED, { mediaType: 'video', streamId: 'p0' });
+            clock.tick(251);
+            delete context._dodgeHandler;
+            expect(playbackControllerMock.seek.calledOnceWith(10.1, true, true)).to.be.true;
+        });
+
+        // dash.js's own behavior, left alone without a defense: the fault is upstream's.
+        it('without a defense, jumps no gap after a replacing quality switch, as dash.js does', function () {
+            streamControllerMock.getActiveStreamInfo = sinon.stub().returns({ id: 'p0' });
+            eventBus.trigger(Events.BUFFER_REPLACEMENT_STARTED, { streamId: 'p0', mediaType: 'video' });
+            eventBus.trigger(MediaPlayerEvents.QUALITY_CHANGE_RENDERED, { mediaType: 'video', streamId: 'p0' });
+            clock.tick(251);
+            expect(playbackControllerMock.seek.called).to.be.false;
+        });
+
+        it('jumps no gap while a replacing switch\'s media is not rendered yet', function () {
+            streamControllerMock.getActiveStreamInfo = sinon.stub().returns({ id: 'p0' });
+            eventBus.trigger(Events.BUFFER_REPLACEMENT_STARTED, { streamId: 'p0', mediaType: 'video' });
+            clock.tick(251);
+            expect(playbackControllerMock.seek.called).to.be.false;
+        });
+
         it('dash.js jumps every gap', function () {
             expect(gapController._shouldJumpGap({ isToNextRange: true })).to.be.true;
             expect(gapController._shouldJumpGap({ isToNextRange: false })).to.be.true;
@@ -412,15 +443,27 @@ describe('GapController', function () {
             ask.restore();
         });
 
-        it('a jump whose wait ends with the playhead past the gap end seeks a millisecond past the playhead', function () {
-            // Only a wait can end there: dash.js waits for nothing on a static stream, and
-            // for a dynamic one until 0.1 s before the gap end.
-            gapController._gapJumpWaitMs = () => 200;
+        it('a jump whose wait ends with the playhead past the gap end seeks a millisecond past the playhead, where playback plays into holes', function () {
+            // Dodge's wait lets the playhead play into the hole (DodgeGapControllerOverride._gapJumpWaitMs), and a
+            // seek to where it already is would go nowhere.
+            const wait = sinon.stub(gapController, '_gapJumpWaitMs').returns(200);
+            const crossed = sinon.stub(gapController, '_shouldSeekCrossedGap').returns(true);
             clock.tick(251);
             playbackControllerMock.getTime = sinon.stub().returns(10.104);
             clock.tick(210);
+            wait.restore();
+            crossed.restore();
             expect(playbackControllerMock.seek.calledOnce).to.be.true;
             expect(playbackControllerMock.seek.firstCall.args[0]).to.be.closeTo(10.105, 1e-9);
+        });
+
+        it('dash.js seeks a dynamic stream to the gap end when its wait ends, wherever the playhead is', function () {
+            // dash.js waits until 0.1 s before the gap end; at a catch-up rate the playhead can be past it by then.
+            playbackControllerMock.getIsDynamic = sinon.stub().returns(true);
+            clock.tick(251);
+            playbackControllerMock.getTime = sinon.stub().returns(10.104);
+            clock.tick(210);
+            expect(playbackControllerMock.seek.calledOnceWith(10.1, true, true)).to.be.true;
         });
 
         // Dodge can end playback while a jump waits; the jump is asked about again when the wait ends.

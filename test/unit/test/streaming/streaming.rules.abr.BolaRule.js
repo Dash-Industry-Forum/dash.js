@@ -50,3 +50,15 @@ describe('BolaRule, the segments it hears', function () {
         rule.reset();
     });
 });
+
+// The level BOLA caps its placeholder buffer with at a segment's arrival is read through its instance, so an override
+// can change when it is read (DodgeBolaRuleOverride); by default it is the level dash.js last recorded.
+describe('BolaRule, the level it reads at a segment', function () {
+    it('reads the level dash.js last recorded through its instance', function () {
+        const ownContext = {};
+        const rule = BolaRule(ownContext).create({ dashMetrics: { getCurrentBufferLevel: (type) => (type === 'video' ? 9.5 : 0) } });
+
+        expect(rule._getLevelAtNewSegment('video')).to.equal(9.5);
+        rule.reset();
+    });
+});

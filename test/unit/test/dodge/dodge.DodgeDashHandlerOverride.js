@@ -18,6 +18,7 @@ import Constants from '../../../../src/streaming/constants/Constants.js';
 import ObjectsHelper from '../../helpers/ObjectsHelper.js';
 import VoHelper from '../../helpers/VOHelper.js';
 import { createDodgeContext, releaseDodgeContexts } from '../../helpers/DodgeContexts.js';
+import { mediaPlayerMock, streamControllerMock } from '../../helpers/DodgePlayerMocks.js';
 
 import sinon from 'sinon';
 import { expect } from 'chai';
@@ -35,6 +36,18 @@ function makeManifest() {
             ]
         }]
     };
+}
+
+// The DodgeHandler methods the override calls, each answering as no handler would: a test names the ones it
+// watches or needs to answer otherwise.
+function dodgeHandlerMock(methods) {
+    return Object.assign({
+        dropQueued() {},
+        getPlayheadClock: () => null,
+        recordStall() {},
+        getLastCompletedCycle: () => -1,
+        getLowestQueuedIndex: () => Infinity
+    }, methods);
 }
 
 function makeRepresentation() {
@@ -172,6 +185,25 @@ describe('DodgeDashHandlerOverride', function () {
             }
         );
     }
+
+    // dash.js drops a DashHandler at its reset (StreamProcessor.reset): one left listening on the player's event bus
+    // answers every later response and replacement, a page that plays one video after another collecting them.
+    it('stops listening to the event bus at its reset', function () {
+        const on = sinon.spy(eventBus, 'on');
+        const off = sinon.spy(eventBus, 'off');
+        try {
+            const own = buildOverride(Settings(context).getInstance());
+            const registered = on.getCalls().map((c) => [c.args[0], c.args[1]]);
+            expect(registered.length).to.be.above(0);
+            own.reset();
+            registered.forEach(([type, handler]) => {
+                expect(off.calledWith(type, handler), type).to.be.true; // jshint ignore:line
+            });
+        } finally {
+            on.restore();
+            off.restore();
+        }
+    });
 
     // Settings source
 
@@ -840,7 +872,7 @@ describe('DodgeDashHandlerOverride', function () {
         // plan cannot go on without it: the stream stalls (STALL-5), as every failure did before.
         it('a failure of a request that is not the last one built stalls the stream', function () {
             const recordStall = sinon.spy();
-            context._dodgeHandler = { recordStall };
+            context._dodgeHandler = dodgeHandlerMock({ recordStall });
             const first = override.getNextSegmentRequest({}, rep); // cycle 0
             override.getNextSegmentRequest({}, rep); // cycle 1
             fail(first);
@@ -851,7 +883,7 @@ describe('DodgeDashHandlerOverride', function () {
 
         it('a failure of a request built before a resume asks for nothing again and stalls nothing', function () {
             const recordStall = sinon.spy();
-            context._dodgeHandler = { recordStall };
+            context._dodgeHandler = dodgeHandlerMock({ recordStall });
             segmentsController.getSegmentByTime.callsFake((r, time) => makeSegment(r, Math.floor(time / 4)));
             const before = override.getNextSegmentRequest({}, rep); // cycle 0
             override.getSegmentRequestForTime({}, rep, 4.5);
@@ -960,12 +992,47 @@ describe('DodgeDashHandlerOverride', function () {
         // in every member of a set (PACE-11). Resumed at the real playhead, members on either side of a segment
         // boundary sent different cycles.
         it('resumes at the playhead clock\'s position, not at the real playhead\'s', function () {
-            context._dodgeHandler = { getPlayheadClock: () => ({ getTime: () => 9 }) };
+            context._dodgeHandler = dodgeHandlerMock({ getPlayheadClock: () => ({ getTime: () => 9 }) });
             replace('video');
             const de = representationFor('rep_de');
             override.updateDefendedStreamInfo(de);
             const first = override.getSegmentRequestForTime({}, de, 7.9);
             expect([first.index, first.padding]).to.deep.equal([2, false]);
+            context._dodgeHandler = undefined;
+        });
+
+        // dash.js resumes fragmented text turned back on at the real playhead (StreamProcessor's
+        // _onSetFragmentedTextAfterDisabled), which each member's own holes and stalls set, as a switch that replaces
+        // the buffer would.
+        it('a text track turned back on resumes at the playhead clock\'s position, not at the real playhead\'s', function () {
+            mockParent.getType.returns('text');
+            context._dodgeHandler = dodgeHandlerMock({ getPlayheadClock: () => ({ getTime: () => 9 }) });
+            eventBus.trigger(Events.SET_FRAGMENTED_TEXT_AFTER_DISABLED, {}, { mediaType: 'text', streamId: 'stream-1' });
+            const first = override.getSegmentRequestForTime({}, representationFor('rep_en'), 7.9);
+            expect([first.index, first.padding]).to.deep.equal([2, false]);
+            context._dodgeHandler = undefined;
+        });
+
+        // A text response that came in while text was off can have left a segment whole and queued, in one member and
+        // not in a set-mate whose pieces of it were still to come; released at the first buffer directive after,
+        // it raised that member's text level early, as a switch's queue did (SW-5).
+        it('a text track turned back on drops what text had queued', function () {
+            mockParent.getType.returns('text');
+            const dropQueued = sinon.spy();
+            context._dodgeHandler = dodgeHandlerMock({ getPlayheadClock: () => ({ getTime: () => 9 }), dropQueued });
+            eventBus.trigger(Events.SET_FRAGMENTED_TEXT_AFTER_DISABLED, {}, { mediaType: 'text', streamId: 'stream-1' });
+            expect(dropQueued.calledOnceWith('stream-1', 'text')).to.be.true; // jshint ignore:line
+            context._dodgeHandler = undefined;
+        });
+
+        it('a text track turned back on changes nothing for another media type, or in another stream', function () {
+            context._dodgeHandler = dodgeHandlerMock({ getPlayheadClock: () => ({ getTime: () => 9 }) });
+            // This stream is video: it asks for the time it is given, segment 1, not the clock's segment 2.
+            eventBus.trigger(Events.SET_FRAGMENTED_TEXT_AFTER_DISABLED, {}, { mediaType: 'text', streamId: 'stream-1' });
+            expect(override.getSegmentRequestForTime({}, representationFor('rep_en'), 7.9).index).to.equal(1);
+            mockParent.getType.returns('text');
+            eventBus.trigger(Events.SET_FRAGMENTED_TEXT_AFTER_DISABLED, {}, { mediaType: 'text', streamId: 'stream-2' });
+            expect(override.getSegmentRequestForTime({}, representationFor('rep_en'), 7.9).index).to.equal(1);
             context._dodgeHandler = undefined;
         });
     });
@@ -994,7 +1061,7 @@ describe('DodgeDashHandlerOverride', function () {
                 override.getNextSegmentRequest({}, en);
             }
             segmentsController.getSegmentByTime.returns(null);
-            context._dodgeHandler = { getPlayheadClock: () => ({ getTime: () => 16.5 }) };
+            context._dodgeHandler = dodgeHandlerMock({ getPlayheadClock: () => ({ getTime: () => 16.5 }) });
             eventBus.trigger(Events.BUFFER_REPLACEMENT_STARTED, { mediaType: 'video', streamId: 'stream-1' },
                 { mediaType: 'video', streamId: 'stream-1' });
         });
@@ -1656,6 +1723,55 @@ describe('DodgeDashHandlerOverride', function () {
             expect(request.queryParams.padding.length).to.be.greaterThan(0);
         });
 
+        // BaseURLController resolves nothing when every BaseURL is excluded or the MPD's are relative with nothing
+        // above them; an absolute media URL needs none.
+        it('no BaseURL resolved: an absolute media URL is requested as it stands, with the cache-busting parameter', function () {
+            const ctx = createDodgeContext();
+            Debug(ctx).getInstance();
+            const registry = DefenseRegistry(ctx).getInstance();
+            registry.reset();
+            const localRep = makeRepresentation();
+            const localOverride = DodgeDashHandlerOverride.call(
+                {
+                    context: ctx, factory: {}, parent: {
+                        getInitRequest: sinon.stub().returns(null),
+                        getNextSegmentRequest: sinon.stub().returns(null),
+                        reset: sinon.stub(),
+                        initialize: sinon.stub(),
+                        getStreamInfo: sinon.stub().returns({ manifestInfo: { isDynamic: false } }),
+                        getType: sinon.stub().returns('video'),
+                    }
+                },
+                {
+                    eventBus: EventBus(ctx).getInstance(),
+                    adapter: { getVoRepresentations: sinon.stub().returns([]) },
+                    debug: Debug(ctx).getInstance(),
+                    settings: Settings(ctx).getInstance(),
+                    urlUtils: URLUtils(ctx).getInstance(),
+                    segmentsController: {
+                        getSegmentByIndex: sinon.stub().callsFake(
+                            (r, idx) => makeTemplateSegment(r, idx, 'https://cdn.example.com/seg_$Number$.m4s')),
+                        getSegmentByTime: sinon.stub().returns(null),
+                    },
+                    baseURLController: { resolve: () => undefined },
+                    timelineConverter: objectsHelper.getDummyTimelineConverter(),
+                    playbackController: {
+                        getTimeSinceStreamEnd: sinon.stub().returns(0),
+                        getStreamEndTime: sinon.stub().returns(100),
+                    },
+                }
+            );
+            registry.addExtendedManifest({
+                start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
+                streams: [{ label: 'rep0', init: [{}], data: [{ index: 3, buffer: true }] }]
+            });
+            localOverride.updateDefendedStreamInfo(localRep);
+
+            const request = localOverride.getNextSegmentRequest({}, localRep);
+            expect(request.url).to.equal('https://cdn.example.com/seg_3.m4s');
+            expect(request.queryParams.padding).to.be.a('string');
+        });
+
         // BaseURL.queryParams isolation: each generated request must own its
         // queryParams object. Aliasing the BaseURL's object causes padding values
         // to be silently overwritten when another request is generated against the
@@ -1931,6 +2047,21 @@ describe('DodgeDashHandlerOverride', function () {
             const result = override.getInitRequest({}, rep);
             expect(mockParent.getInitRequest.calledOnce).to.be.true; // jshint ignore:line
             expect(result).to.deep.equal({ parentInit: true });
+        });
+
+        // A plain MPD with the module loaded plays as dash.js's: nothing is blocked, so nothing is reported as blocked.
+        it('with no extended manifest loaded, logs no error for a representation no defense covers', function () {
+            const loggerSpy = {
+                fatal: sinon.spy(), error: sinon.spy(), warn: sinon.spy(), info: sinon.spy(), debug: sinon.spy()
+            };
+            const getLogger = sinon.stub(Debug(context).getInstance(), 'getLogger').returns(loggerSpy);
+            try {
+                override = buildOverride(Settings(context).getInstance());
+            } finally {
+                getLogger.restore();
+            }
+            override.updateDefendedStreamInfo(rep);
+            expect(loggerSpy.error.called).to.be.false; // jshint ignore:line
         });
 
         it('with no extended manifest loaded, getNextSegmentRequestIdempotent falls back to parent (hasContent() = false)', function () {
@@ -2829,6 +2960,39 @@ describe('DodgeDashHandlerOverride', function () {
                 [[0, true], [1, false], [0, true], [2, false], [1, false], [3, false], [2, false], [3, false]]);
         });
 
+        // SW-5: a segment the outgoing representation has whole but not released is queued, and the switch drops it,
+        // so the new plan fetches it for real, though a later segment's piece was requested after it: needed from the
+        // lowest segment queued, in every member alike.
+        it('fetches a segment the outgoing representation queued for real, below a later segment requested', function () {
+            const queued = [
+                { index: 0 }, { index: 1 }, { index: 0, buffer: [0] },
+                { index: 2 }, { index: 2, buffer: [1, 2] },
+                { index: 3, buffer: [3] }
+            ];
+            defenseController.addExtendedManifest({
+                start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
+                streams: [
+                    { label: 'rep_low', init: [{ buffer: true }], data: queued },
+                    { label: 'rep_high', init: [{ buffer: true }], data: queued }
+                ]
+            });
+            const repLow = representationFor('rep_low');
+            playLowCycles(repLow, 4); // through cycle 3: segment 0 released, 1 whole and queued, 2 begun
+            context._dodgeHandler = dodgeHandlerMock({ getLastCompletedCycle: () => 3, getLowestQueuedIndex: () => 1 });
+            try {
+                const repHigh = representationFor('rep_high');
+                override.updateDefendedStreamInfo(repHigh);
+                const got = [];
+                for (let r = override.getNextSegmentRequest({}, repHigh); r;
+                    r = override.getNextSegmentRequest({}, repHigh)) {
+                    got.push([r.index, r.padding]);
+                }
+                expect(got).to.deep.equal([[0, true], [1, false], [0, true], [2, false], [2, false], [3, false]]);
+            } finally {
+                context._dodgeHandler = undefined;
+            }
+        });
+
         it('fetches an older segment\'s cycles as padding, its buffer directive included', function () {
             // A window of two whose buffer directives is on a piece of segment 0. A seek
             // to segment 1 starts the window over and fetches segment 0 as padding.
@@ -2975,6 +3139,29 @@ describe('DodgeDashHandlerOverride', function () {
             expect([first.index, first.padding]).to.deep.equal([1, false]);
         });
 
+        // With prefetchBursts the resume goes back a burst, here to the stream's first cycle, which once the batch is in
+        // starts the refetch like any other resume point: segment 0's pieces as padding, then segment 1's.
+        it('resumes at the stream\'s first cycle once the next batch brings it within reach', function () {
+            defenseController.addExtendedManifest({
+                start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
+                streams: [
+                    { label: 'rep_low', init: [{ buffer: true }], data: LOOKAHEAD },
+                    { label: 'rep_high', init: [{ buffer: true }], progressive: true, prefetchBursts: 1,
+                        data: [{ index: 0 }, { index: 0, buffer: [0] }] }
+                ]
+            });
+            playLowCycles(representationFor('rep_low'), 4);
+            const repHigh = representationFor('rep_high');
+            override.updateDefendedStreamInfo(repHigh);
+            expect(override.getNextSegmentRequest({}, repHigh)).to.be.null; // jshint ignore:line
+            defenseController.appendDataCycles('rep_high', null, [{ index: 1 }, { index: 1, buffer: [1] }]);
+            const sent = [];
+            for (let r = override.getNextSegmentRequest({}, repHigh); r; r = override.getNextSegmentRequest({}, repHigh)) {
+                sent.push([r.index, r.padding]);
+            }
+            expect(sent).to.deep.equal([[0, true], [0, true], [1, false], [1, false]]);
+        });
+
         // A member shorter than its set's longest pads the rest of the session
         // with trailing bursts. A switch there has no segment left to resume
         // for, and restarting the stream would both replay the video and name
@@ -3035,7 +3222,7 @@ describe('DodgeDashHandlerOverride', function () {
                             streams: ['rep_low', 'rep_high'].map(label => ({ label, init: [{ buffer: true }], data: member, prefetchBursts }))
                         });
                         override.reset();
-                        context._dodgeHandler = { getLastCompletedCycle: () => n - 1 };
+                        context._dodgeHandler = dodgeHandlerMock({ getLastCompletedCycle: () => n - 1 });
                         playLowCycles(representationFor('rep_low'), n);
                         const repHigh = representationFor('rep_high');
                         override.updateDefendedStreamInfo(repHigh);
@@ -3082,7 +3269,7 @@ describe('DodgeDashHandlerOverride', function () {
                 start: { mpd: '<MPD/>', base_uri: 'https://example.com/' },
                 streams: ['rep_low', 'rep_high'].map(label => ({ label, init: [{ buffer: true }], data: SHORT, prefetchBursts: 1 }))
             });
-            context._dodgeHandler = { getLastCompletedCycle: () => 5 };
+            context._dodgeHandler = dodgeHandlerMock({ getLastCompletedCycle: () => 5 });
             const repLow = representationFor('rep_low');
             override.updateDefendedStreamInfo(repLow);
             override.getInitRequest({}, repLow);
@@ -3117,7 +3304,7 @@ describe('DodgeDashHandlerOverride', function () {
                     streams: ['rep_low', 'rep_high'].map(label => ({ label, init: [{ buffer: true }], data: member, prefetchBursts: 2 }))
                 });
                 override.reset();
-                context._dodgeHandler = { getLastCompletedCycle: () => 6 };
+                context._dodgeHandler = dodgeHandlerMock({ getLastCompletedCycle: () => 6 });
                 playLowCycles(representationFor('rep_low'), 7);
                 const repHigh = representationFor('rep_high');
                 override.updateDefendedStreamInfo(repHigh);
@@ -3151,7 +3338,7 @@ describe('DodgeDashHandlerOverride', function () {
                     streams: ['rep_low', 'rep_high'].map(label => ({ label, init: [{ buffer: true }], data: member, prefetchBursts: 1 }))
                 });
                 override.reset();
-                context._dodgeHandler = { getLastCompletedCycle: () => 5 };
+                context._dodgeHandler = dodgeHandlerMock({ getLastCompletedCycle: () => 5 });
                 playLowCycles(representationFor('rep_low'), 6);
                 const repHigh = representationFor('rep_high');
                 override.updateDefendedStreamInfo(repHigh);
@@ -3204,7 +3391,7 @@ describe('DodgeDashHandlerOverride', function () {
                         const repLow = representationFor('rep_low');
                         const repHigh = representationFor('rep_high');
                         adapter.getVoRepresentations.returns([repLow, repHigh]);
-                        context._dodgeHandler = { getLastCompletedCycle: () => n - 1 };
+                        context._dodgeHandler = dodgeHandlerMock({ getLastCompletedCycle: () => n - 1 });
                         playLowCycles(repLow, n);
                         override.updateDefendedStreamInfo(repHigh);
                         const got = [];
@@ -3343,7 +3530,7 @@ describe('DodgeDashHandlerOverride', function () {
 
         it('a switch with the cursor on an answered buffer directive resumes at the next window', function () {
             addWindows();
-            context._dodgeHandler = { getLastCompletedCycle: sinon.stub().returns(3) };
+            context._dodgeHandler = dodgeHandlerMock({ getLastCompletedCycle: sinon.stub().returns(3) });
             playLowCycles(representationFor('rep_low'), 4); // cursor on window 0's buffer directive
             const repHigh = representationFor('rep_high');
             override.updateDefendedStreamInfo(repHigh);
@@ -3872,7 +4059,7 @@ describe('DodgeDashHandlerOverride', function () {
 
             beforeEach(function () {
                 dropQueued = sinon.spy();
-                context._dodgeHandler = { dropQueued };
+                context._dodgeHandler = dodgeHandlerMock({ dropQueued });
                 pc.getStreamEndTime.returns(8);
             });
 
@@ -3972,7 +4159,7 @@ describe('DodgeDashHandlerOverride', function () {
                 pc.getTime.returns(7);
                 segmentsController.getSegmentByTime = sinon.stub().callsFake((r, time) => makeSegment(r, Math.floor(time / 4)));
                 endOverride.restartInitCycles(rep, true);
-                context._dodgeHandler = { getPlayheadClock: () => ({ getTime: () => 7 }) };
+                context._dodgeHandler = dodgeHandlerMock({ getPlayheadClock: () => ({ getTime: () => 7 }) });
                 eventBus.trigger(Events.BUFFER_REPLACEMENT_STARTED, { mediaType: 'video', streamId: 'stream-1' },
                     { mediaType: 'video', streamId: 'stream-1' });
                 endOverride.getInitRequest({}, rep);
@@ -4068,7 +4255,7 @@ describe('DodgeDashHandlerOverride', function () {
         // controller counts the level from there; a seek that comes after it, before the switch's resume, takes the
         // resume over, as the buffer controller then counts from where a seek resumes.
         it('resumes as a seek does where the seek comes after a switch that replaced the buffer', function () {
-            context._dodgeHandler = { getPlayheadClock: () => ({ getTime: () => 4.3 }) };
+            context._dodgeHandler = dodgeHandlerMock({ getPlayheadClock: () => ({ getTime: () => 4.3 }) });
             eventBus.trigger(Events.BUFFER_REPLACEMENT_STARTED, { mediaType: 'video', streamId: 'stream-1' },
                 { mediaType: 'video', streamId: 'stream-1' });
             expect(resumeAt(4.3).index).to.equal(0);
@@ -4366,7 +4553,7 @@ describe('DodgeDashHandlerOverride', function () {
             // reset by the switch, started the plan again from its first cycle.
             it('goes on from where the plan was where a seek past the plan follows a switch that replaced the buffer' +
                 order, function () {
-                context._dodgeHandler = { getPlayheadClock: () => ({ getTime: () => 10 }) };
+                context._dodgeHandler = dodgeHandlerMock({ getPlayheadClock: () => ({ getTime: () => 10 }) });
                 eventBus.trigger(Events.BUFFER_REPLACEMENT_STARTED, { mediaType: 'video', streamId: 'stream-1' },
                     { mediaType: 'video', streamId: 'stream-1' });
                 switchOverride.updateDefendedStreamInfo(repHigh);
@@ -4378,7 +4565,7 @@ describe('DodgeDashHandlerOverride', function () {
 
             it('goes on from where the plan was where the switch that replaced the buffer is first seen after a seek ' +
                 'past the plan' + order, function () {
-                context._dodgeHandler = { getPlayheadClock: () => ({ getTime: () => 10 }) };
+                context._dodgeHandler = dodgeHandlerMock({ getPlayheadClock: () => ({ getTime: () => 10 }) });
                 eventBus.trigger(Events.BUFFER_REPLACEMENT_STARTED, { mediaType: 'video', streamId: 'stream-1' },
                     { mediaType: 'video', streamId: 'stream-1' });
                 seekTo(33, isOverrideFirst);
@@ -4444,7 +4631,7 @@ describe('DodgeDashHandlerOverride', function () {
         // segment 2, which prefetching resumes two bursts back, not at the cursor's resume (segment 3) or at the real
         // playhead dash.js asks for (21.9 s, segment 5, which resumes at 3 too).
         it('resumes at the playhead clock where no seek follows a switch that replaced the buffer', function () {
-            context._dodgeHandler = { getPlayheadClock: () => ({ getTime: () => 10 }) };
+            context._dodgeHandler = dodgeHandlerMock({ getPlayheadClock: () => ({ getTime: () => 10 }) });
             eventBus.trigger(Events.BUFFER_REPLACEMENT_STARTED, { mediaType: 'video', streamId: 'stream-1' },
                 { mediaType: 'video', streamId: 'stream-1' });
             switchOverride.updateDefendedStreamInfo(repHigh);
@@ -4511,7 +4698,7 @@ describe('DodgeDashHandlerOverride', function () {
                 switchOverride.getNextSegmentRequest({}, repA);
             }
             // The playhead clock at 10 s, segment 2, which prefetching resumes two bursts back, at segment 0.
-            context._dodgeHandler = { getPlayheadClock: () => ({ getTime: () => 10 }) };
+            context._dodgeHandler = dodgeHandlerMock({ getPlayheadClock: () => ({ getTime: () => 10 }) });
             eventBus.trigger(Events.BUFFER_REPLACEMENT_STARTED, { mediaType: 'video', streamId: 'stream-1' },
                 { mediaType: 'video', streamId: 'stream-1' });
             switchOverride.updateDefendedStreamInfo(repB);
@@ -4552,7 +4739,7 @@ describe('DodgeDashHandlerOverride', function () {
         // again reads no floors of the resume the switch that replaced the buffer had kept for that, and the
         // stream resumes for the time dash.js asks for (9 s, segment 2, two bursts back: segment 0).
         it('keeps nothing of the replaced switch\'s resume once the resume at the playhead clock has been tried', function () {
-            context._dodgeHandler = { getPlayheadClock: () => ({ getTime: () => 40 }) };
+            context._dodgeHandler = dodgeHandlerMock({ getPlayheadClock: () => ({ getTime: () => 40 }) });
             expect(switchOverride.getSegmentRequestForTime({}, repC, 9)).to.be.null; // jshint ignore:line
             switchOverride.updateDefendedStreamInfo(repA);
             switchOverride.getInitRequest({}, repA);
@@ -5027,7 +5214,7 @@ describe('DodgeDashHandlerOverride', function () {
 
         it('an index that does not resolve stalls the stream at once', function () {
             const recordStall = sinon.spy();
-            context._dodgeHandler = { recordStall };
+            context._dodgeHandler = dodgeHandlerMock({ recordStall });
 
             defenseController.addExtendedManifest(makeTimelineManifest([
                 { index: 99, buffer: true },
@@ -5049,8 +5236,8 @@ describe('DodgeDashHandlerOverride', function () {
                 eventBus,
                 events: Events,
                 settings: Settings(context).getInstance(),
-                streamController: null,
-                mediaPlayer: { extend: () => {} }
+                streamController: streamControllerMock(),
+                mediaPlayer: mediaPlayerMock(context)
             });
             context._dodgeHandler = handler;
             try {

@@ -14,12 +14,13 @@ describe('DodgeBolaRuleOverride: what BOLA hears of a defended stream', function
     const alternate = { id: 'video_low', mediaInfo: { type: 'video' } };
 
     beforeEach(function () {
-        parent = { _onMediaFragmentLoaded: sinon.spy(), reset: sinon.spy() };
+        parent = { _onMediaFragmentLoaded: sinon.spy(), reset: sinon.spy(), _getLevelAtNewSegment: sinon.stub().returns(7) };
         dodgeHandler = {
             addBufferDirectiveListener: sinon.spy((fn) => {
                 listener = fn;
             }),
-            removeBufferDirectiveListener: sinon.spy()
+            removeBufferDirectiveListener: sinon.spy(),
+            refreshBufferLevel: sinon.spy()
         };
         override = DodgeBolaRuleOverride.call({ context: { _dodgeHandler: dodgeHandler }, parent, factory: {} });
     });
@@ -65,6 +66,23 @@ describe('DodgeBolaRuleOverride: what BOLA hears of a defended stream', function
 
         expect(parent._onMediaFragmentLoaded.calledTwice).to.be.true; // jshint ignore:line
         expect(parent._onMediaFragmentLoaded.secondCall.args[0].chunk.start).to.equal(0);
+    });
+
+    // BOLA caps its placeholder buffer at a segment's arrival with the level dash.js last recorded, which a stream
+    // records at moments of its own (its appends, the element's timeupdate): members of a set whose levels are equal at
+    // every moment would cap it differently. The level of a media type BOLA hears from buffer directives is recorded
+    // again first, at the response or buffer directive every member reaches at the same moment.
+    it('records the level of a media type it hears from buffer directives again before BOLA reads it at a segment', function () {
+        directive(8);
+        expect(override._getLevelAtNewSegment('video')).to.equal(7);
+        expect(dodgeHandler.refreshBufferLevel.calledOnceWith('video')).to.be.true; // jshint ignore:line
+        expect(dodgeHandler.refreshBufferLevel.calledBefore(parent._getLevelAtNewSegment)).to.be.true; // jshint ignore:line
+    });
+
+    it('leaves a media type no buffer directive has reached to dash.js\'s reading', function () {
+        directive(8, 'video');
+        expect(override._getLevelAtNewSegment('audio')).to.equal(7);
+        expect(dodgeHandler.refreshBufferLevel.called).to.be.false; // jshint ignore:line
     });
 
     it('reset stops listening and resets the rule', function () {

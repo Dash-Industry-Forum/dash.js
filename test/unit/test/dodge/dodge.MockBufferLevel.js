@@ -96,6 +96,19 @@ describe('Dodge mock buffer reporting', function () {
         expect(bufferController.getBufferLevel()).to.equal(0);
     });
 
+    // DodgeBufferControllerOverride reports a defended stream's level to the microsecond (PACE-6).
+    it('reports the level unchanged unless overridden', function () {
+        expect(bufferController._getReportedLevelInSeconds(2.9999999999999996)).to.equal(2.9999999999999996);
+    });
+
+    it('reports the level the hook gives', function () {
+        bufferController._getReportedLevelInSeconds = (levelInSeconds) => levelInSeconds + 1;
+        bufferController.setMockBuffer(0.5);
+        bufferController.updateBufferLevel();
+
+        expect(bufferController.getBufferLevel()).to.equal(1.5);
+    });
+
     // A defended stream measures its level against the playhead a player without
     // holes would have, which DodgeBufferControllerOverride answers for.
     // While a better copy of a buffered segment goes in (SW-7),
@@ -494,7 +507,8 @@ describe('Dodge mock buffer: the real duration of an appended segment', function
     beforeEach(function () {
         bufferContext = createDodgeContext();
         Debug(bufferContext).getInstance();
-        bufferContext._dodgeHandler = { getPlayheadClock: () => null, setLastInitializedRepresentation: () => {} };
+        bufferContext._dodgeHandler = { getPlayheadClock: () => null, setLastInitializedRepresentation: () => {},
+            isDefendedRepresentation: () => false };
         FactoryMaker.extend('BufferController', DodgeBufferControllerOverride, true, bufferContext);
         bufferController = makeBufferController(bufferContext);
         sourceBuffer = new ScriptedSourceBuffer();
@@ -723,7 +737,8 @@ describe('Dodge mock buffer: each segment of a flush is measured on its own', fu
     beforeEach(function () {
         bufferContext = createDodgeContext();
         Debug(bufferContext).getInstance();
-        bufferContext._dodgeHandler = { getPlayheadClock: () => null, setLastInitializedRepresentation: () => {} };
+        bufferContext._dodgeHandler = { getPlayheadClock: () => null, setLastInitializedRepresentation: () => {},
+            isDefendedRepresentation: () => false };
         FactoryMaker.extend('BufferController', DodgeBufferControllerOverride, true, bufferContext);
         merged = BufferController(bufferContext).create({
             streamInfo: { id: 'stream-1' },
@@ -788,7 +803,8 @@ describe('Dodge mock buffer: a released segment is in the level from its release
         isDefended = true;
         bufferContext = createDodgeContext();
         Debug(bufferContext).getInstance();
-        bufferContext._dodgeHandler = { getPlayheadClock: () => null, setLastInitializedRepresentation: () => {} };
+        bufferContext._dodgeHandler = { getPlayheadClock: () => null, setLastInitializedRepresentation: () => {},
+            isDefendedRepresentation: () => false };
         FactoryMaker.extend('BufferController', DodgeBufferControllerOverride, true, bufferContext);
         merged = BufferController(bufferContext).create({
             streamInfo: { id: 'stream-1' },

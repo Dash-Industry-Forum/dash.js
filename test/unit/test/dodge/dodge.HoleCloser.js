@@ -1,4 +1,4 @@
-import { closeHoleBefore, readTrackTiming, shiftToBufferEnd } from '../../../../src/dodge/utils/HoleCloser.js';
+import { closeHoleBefore, readTrackTiming, shiftToBufferEnd } from '../../../../src/dodge/buffer/HoleCloser.js';
 import { fullBox, init, read, segment, u32 } from '../../helpers/Fmp4.js';
 
 import { expect } from 'chai';
@@ -70,6 +70,15 @@ describe('Dodge hole closer', function () {
             expect(read(closeHoleBefore(bytes, opts(1.8)).bytes).tfdt).to.equal(30750 - delta);
         });
 
+        it('closes a hole as wide as the decode time, moving the first frame to decode time 0', function () {
+            // A later period's first segment: its decode time starts near 0 and the timestamp offset places it.
+            const bytes = segment({ tfdt: 512, durations: [512, 512] });
+            const closed = closeHoleBefore(bytes, opts(10, { timestampOffset: 10 }));
+            const p = read(closed.bytes);
+            expect(p.tfdt).to.equal(0);
+            expect(p.durations).to.deep.equal([1024, 512]);
+        });
+
         it('counts the SourceBuffer\'s timestamp offset', function () {
             const bytes = segment({ tfdt: 30750, durations: [512, 512] });
             const closed = closeHoleBefore(bytes, opts(11.8, { timestampOffset: 10 }));
@@ -100,6 +109,10 @@ describe('Dodge hole closer', function () {
                 .to.be.null;
             expect(closeHoleBefore(segment({ tfdt: 30750, durations: [512, 512], extraTraf: true }), opts(1.8)))
                 .to.be.null;
+            // One traf with a second run (one 3-byte sample, sizes present): the rewrite would leave the second run's
+            // data offset behind.
+            expect(closeHoleBefore(segment({ tfdt: 30750, durations: [512, 512],
+                extraTrafBox: fullBox('trun', 0, 0x000200, u32(1), u32(3)) }), opts(1.8))).to.be.null;
             expect(closeHoleBefore(segment({ tfdt: 30750, defaultDuration: 512, dataOffset: false }), opts(1.8)))
                 .to.be.null;
             expect(closeHoleBefore(segment({ tfdt: 30750, defaultDuration: 512, extraTrafBox: fullBox('saio', 0, 0, u32(1), u32(0)) }), opts(1.8))).to.be.null; // jshint ignore:line
@@ -194,6 +207,18 @@ describe('Dodge hole closer', function () {
             const bytes = segment({ tfdt: 30720, durations: [512, 512] });
             expect(shiftToBufferEnd(bytes, shiftOpts({ ranges: [[0, 2.0]] }))).to.be.null; // jshint ignore:line
             expect(shiftToBufferEnd(bytes, shiftOpts({ ranges: [[0, 1.8], [3, 4]] }))).to.be.null; // jshint ignore:line
+        });
+
+        it('moves a segment with a 32-bit decode time, unless the move would take it past 32 bits', function () {
+            const bytes = segment({ tfdt: 30720, tfdtVersion: 0, durations: [512, 512] });
+            expect(read(shiftToBufferEnd(bytes, shiftOpts()).bytes).tfdt).to.equal(30720 + 512);
+            // 2^32 - 512 ticks moved by a frame of 512 reaches 2^32: a 64-bit decode time takes it, a 32-bit one cannot.
+            const lastTicks = 0x100000000 - 512;
+            const nearEnd = shiftOpts({ ranges: [[0, (lastTicks + 512) / ts]] });
+            expect(shiftToBufferEnd(segment({ tfdt: lastTicks, tfdtVersion: 0, durations: [512, 512] }), nearEnd))
+                .to.be.null;
+            const wide = shiftToBufferEnd(segment({ tfdt: lastTicks, tfdtVersion: 1, durations: [512, 512] }), nearEnd);
+            expect(read(wide.bytes).tfdt).to.equal(0x100000000);
         });
 
         it('leaves alone an overlap wider than the limit, which is not a rung change\'s', function () {
