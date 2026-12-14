@@ -5,36 +5,38 @@ import Settings from '../../../../src/core/Settings.js';
 import MediaPlayerEvents from '../../../../src/streaming/MediaPlayerEvents.js';
 import VideoModelMock from '../../mocks/VideoModelMock.js';
 
+// Stands in for the browser MediaSource: unit tests never use real MSE. A test opens it by setting readyState.
+class FakeMediaSource extends EventTarget {
+    constructor() {
+        super();
+        this.readyState = 'closed';
+        this.duration = NaN;
+        this.sourceBuffers = [];
+        this.clearLiveSeekableRange = vi.fn();
+        this.setLiveSeekableRange = vi.fn();
+    }
+}
+
 describe('MediaSourceController', () => {
     let context;
     let settings;
     let mediaSourceController;
 
-    // Creates the MediaSource of the controller and attaches it to a video element; resolves once it is open
-    function createOpenMediaSource() {
+    // Creates the MediaSource of the controller in the open state, as after its sourceopen event
+    function createOpenMediaSource(sourceBuffers = []) {
         const source = mediaSourceController.createMediaSource();
-        const opened = new Promise((resolve) => source.addEventListener('sourceopen', resolve, { once: true }));
-        document.createElement('video').src = URL.createObjectURL(source);
-        return opened.then(() => source);
-    }
-
-    // Replaces the SourceBuffers of a MediaSource with plain objects
-    function stubSourceBuffers(source, sourceBuffers) {
-        Object.defineProperty(source, 'sourceBuffers', { get: () => sourceBuffers });
+        source.readyState = 'open';
+        source.sourceBuffers = sourceBuffers;
+        return source;
     }
 
     function bufferedUntil(end) {
         return { length: 1, start: () => 0, end: () => end };
     }
 
-    // Replaces the live seekable range methods, which not every browser provides, with spies
-    function spyOnLiveSeekableRange(source) {
-        source.clearLiveSeekableRange = vi.fn();
-        source.setLiveSeekableRange = vi.fn();
-        return source;
-    }
-
     beforeEach(() => {
+        vi.stubGlobal('MediaSource', FakeMediaSource);
+        vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:media-source');
         context = {};
         settings = Settings(context).getInstance();
         mediaSourceController = MediaSourceController(context).getInstance();
@@ -51,7 +53,7 @@ describe('MediaSourceController', () => {
         it('creates a closed MediaSource', () => {
             const source = mediaSourceController.createMediaSource();
 
-            expect(source).toBeInstanceOf(MediaSource);
+            expect(source).toBeInstanceOf(FakeMediaSource);
             expect(source.readyState).toBe('closed');
         });
     });
@@ -59,12 +61,13 @@ describe('MediaSourceController', () => {
     describe('attachMediaSource', () => {
         it('sets an object URL of the MediaSource as source of the video model and returns it', () => {
             const videoModel = new VideoModelMock();
-            mediaSourceController.createMediaSource();
+            const source = mediaSourceController.createMediaSource();
 
             const objectURL = mediaSourceController.attachMediaSource(videoModel);
 
-            expect(objectURL).toMatch(/^blob:/);
-            expect(videoModel.getSource()).toBe(objectURL);
+            expect(URL.createObjectURL).toHaveBeenCalledExactlyOnceWith(source);
+            expect(objectURL).toBe('blob:media-source');
+            expect(videoModel.getSource()).toBe('blob:media-source');
         });
 
         describe('with a ManagedMediaSource', () => {
@@ -73,7 +76,6 @@ describe('MediaSourceController', () => {
 
             beforeEach(() => {
                 vi.stubGlobal('ManagedMediaSource', class extends EventTarget {});
-                vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:managed');
                 videoModel = new VideoModelMock();
                 videoModel.setDisableRemotePlayback = vi.fn();
                 managedMediaSource = mediaSourceController.createMediaSource();
@@ -119,16 +121,16 @@ describe('MediaSourceController', () => {
             expect(source.duration).toBeNaN();
         });
 
-        it('sets the duration of an open MediaSource', async () => {
-            const source = await createOpenMediaSource();
+        it('sets the duration of an open MediaSource', () => {
+            const source = createOpenMediaSource();
 
             mediaSourceController.setDuration(8);
 
             expect(source.duration).toBe(8);
         });
 
-        it.each([null, NaN])('ignores the duration %s', async (value) => {
-            const source = await createOpenMediaSource();
+        it.each([null, NaN])('ignores the duration %s', (value) => {
+            const source = createOpenMediaSource();
             mediaSourceController.setDuration(8);
 
             mediaSourceController.setDuration(value);
@@ -139,18 +141,17 @@ describe('MediaSourceController', () => {
         it.each([
             [Infinity, true],
             [Math.pow(2, 32), false]
-        ])('sets an infinite duration as %s when mediaSourceDurationInfinity is %s', async (expected, durationInfinity) => {
+        ])('sets an infinite duration as %s when mediaSourceDurationInfinity is %s', (expected, durationInfinity) => {
             settings.update({ streaming: { buffer: { mediaSourceDurationInfinity: durationInfinity } } });
-            const source = await createOpenMediaSource();
+            const source = createOpenMediaSource();
 
             mediaSourceController.setDuration(Infinity);
 
             expect(source.duration).toBe(expected);
         });
 
-        it('clamps the duration to the highest buffered end time to avoid setting it below buffered coded frames', async () => {
-            const source = await createOpenMediaSource();
-            stubSourceBuffers(source, [
+        it('clamps the duration to the highest buffered end time to avoid setting it below buffered coded frames', () => {
+            const source = createOpenMediaSource([
                 { updating: false, buffered: bufferedUntil(20) },
                 { updating: false, buffered: bufferedUntil(26.5) },
                 { updating: false, buffered: { length: 0 } }
@@ -161,10 +162,9 @@ describe('MediaSourceController', () => {
             expect(source.duration).toBe(26.5);
         });
 
-        it('sets the duration 50 ms later while a SourceBuffer is updating', async () => {
-            const source = await createOpenMediaSource();
+        it('sets the duration 50 ms later while a SourceBuffer is updating', () => {
             const sourceBuffer = { updating: true, buffered: { length: 0 } };
-            stubSourceBuffers(source, [sourceBuffer]);
+            const source = createOpenMediaSource([sourceBuffer]);
             vi.useFakeTimers({ toFake: ['setTimeout'] });
 
             mediaSourceController.setDuration(8);
@@ -181,7 +181,7 @@ describe('MediaSourceController', () => {
 
     describe('setSeekable', () => {
         it('does not change the seekable range while the MediaSource is not open', () => {
-            const source = spyOnLiveSeekableRange(mediaSourceController.createMediaSource());
+            const source = mediaSourceController.createMediaSource();
 
             mediaSourceController.setSeekable(1, 2);
 
@@ -189,8 +189,8 @@ describe('MediaSourceController', () => {
             expect(source.setLiveSeekableRange).not.toHaveBeenCalled();
         });
 
-        it('replaces the live seekable range of an open MediaSource', async () => {
-            const source = spyOnLiveSeekableRange(await createOpenMediaSource());
+        it('replaces the live seekable range of an open MediaSource', () => {
+            const source = createOpenMediaSource();
 
             mediaSourceController.setSeekable(1, 5);
 
@@ -204,8 +204,8 @@ describe('MediaSourceController', () => {
             ['a negative start', -1, 5],
             ['an empty range', 5, 5],
             ['a start after the end', 6, 5]
-        ])('ignores %s', async (_, start, end) => {
-            const source = spyOnLiveSeekableRange(await createOpenMediaSource());
+        ])('ignores %s', (_, start, end) => {
+            const source = createOpenMediaSource();
 
             mediaSourceController.setSeekable(start, end);
 
@@ -214,8 +214,8 @@ describe('MediaSourceController', () => {
     });
 
     describe('clearSeekableRange', () => {
-        it('clears the live seekable range of an open MediaSource', async () => {
-            const source = spyOnLiveSeekableRange(await createOpenMediaSource());
+        it('clears the live seekable range of an open MediaSource', () => {
+            const source = createOpenMediaSource();
 
             mediaSourceController.clearSeekableRange();
 
@@ -223,7 +223,7 @@ describe('MediaSourceController', () => {
         });
 
         it('does not clear the live seekable range while the MediaSource is not open', () => {
-            const source = spyOnLiveSeekableRange(mediaSourceController.createMediaSource());
+            const source = mediaSourceController.createMediaSource();
 
             mediaSourceController.clearSeekableRange();
 

@@ -41,7 +41,7 @@ describe('CatchupController', () => {
     }
 
     // Live playback that is running and has catchup enabled, with the given latency, target latency and buffer level
-    function playLive({ latency = 5, liveDelay = 3, bufferLevel = 2, playbackRate = 1.0 } = {}) {
+    function playLive({ latency = 5, liveDelay = 3, bufferLevel = 2, playbackRate = 1.0, maxDrift = NaN } = {}) {
         vi.spyOn(playbackControllerMock, 'getIsDynamic').mockReturnValue(true);
         vi.spyOn(playbackControllerMock, 'isPaused').mockReturnValue(false);
         vi.spyOn(playbackControllerMock, 'isSeeking').mockReturnValue(false);
@@ -50,7 +50,7 @@ describe('CatchupController', () => {
         vi.spyOn(playbackControllerMock, 'getLiveDelay').mockReturnValue(liveDelay);
         vi.spyOn(playbackControllerMock, 'getBufferLevel').mockReturnValue(bufferLevel);
         vi.spyOn(mediaPlayerModelMock, 'getCatchupModeEnabled').mockReturnValue(true);
-        vi.spyOn(mediaPlayerModelMock, 'getCatchupMaxDrift').mockReturnValue(NaN);
+        vi.spyOn(mediaPlayerModelMock, 'getCatchupMaxDrift').mockReturnValue(maxDrift);
         vi.spyOn(videoModelMock, 'getPlaybackRate').mockReturnValue(playbackRate);
     }
 
@@ -145,6 +145,20 @@ describe('CatchupController', () => {
 
             expect(videoModelMock.setPlaybackRate.mock.calls).toEqual([[1.0, true]]);
         });
+
+        // The player reuses the controller after a reset, for instance when a new source is attached
+        it('starts catchup on playback progress again when initialized after the reset', () => {
+            catchupController.initialize();
+            playLive();
+            catchupController.reset();
+
+            catchupController.initialize();
+            progress();
+
+            expect(appliedRates()).toHaveLength(2);
+            expect(appliedRates()[0]).toBe(1.0);
+            expect(appliedRates()[1]).toBeCloseTo(RATE_LATENCY_2S_ABOVE_TARGET, 4);
+        });
     });
 
     describe('settings and stream events', () => {
@@ -195,6 +209,16 @@ describe('CatchupController', () => {
 
             expect(appliedRates()).toHaveLength(1);
             expect(appliedRates()[0]).toBeCloseTo(RATE_LATENCY_2S_ABOVE_TARGET, 4);
+        });
+
+        it('speeds up instead of seeking when the latency is 2s above the target and maxDrift is 10s', () => {
+            playLive({ latency: 5, liveDelay: 3, maxDrift: 10 });
+
+            progress();
+
+            expect(appliedRates()).toHaveLength(1);
+            expect(appliedRates()[0]).toBeCloseTo(RATE_LATENCY_2S_ABOVE_TARGET, 4);
+            expect(playbackControllerMock.seekToCurrentLive).not.toHaveBeenCalled();
         });
 
         it('slows down to about 0.5 when the latency is 1s below the target', () => {
