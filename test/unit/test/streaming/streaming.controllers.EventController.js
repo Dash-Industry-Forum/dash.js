@@ -51,6 +51,12 @@ describe('EventController', () => {
         return listener.mock.calls.map(([e]) => e.event);
     }
 
+    // Literal expectations: the triggered events are the objects passed in, so comparing with those would hide a
+    // change made to them in place
+    function idsAndValues(events) {
+        return events.map(({ id, eventStream }) => [id, eventStream.value]);
+    }
+
     function advanceOneRefresh() {
         vi.advanceTimersByTime(settings.get().streaming.events.eventControllerRefreshDelay);
     }
@@ -102,7 +108,7 @@ describe('EventController', () => {
 
                 eventController.addInbandEvents(events, PERIOD_ID);
 
-                expect(triggeredEvents(onEvent)).toEqual(events);
+                expect(idsAndValues(triggeredEvents(onEvent))).toEqual([['event0', 'value1'], ['event0', 'value2']]);
             });
 
             it('triggers two inband events with different ids and the same value', () => {
@@ -111,7 +117,7 @@ describe('EventController', () => {
 
                 eventController.addInbandEvents(events, PERIOD_ID);
 
-                expect(triggeredEvents(onEvent)).toEqual(events);
+                expect(idsAndValues(triggeredEvents(onEvent))).toEqual([['event0', 'value1'], ['event1', 'value1']]);
             });
 
             it('triggers two inband events with different scheme ids and the same id and value', () => {
@@ -124,8 +130,10 @@ describe('EventController', () => {
 
                 eventController.addInbandEvents(events, PERIOD_ID);
 
-                expect(triggeredEvents(onFirstEvent)).toEqual([events[0]]);
-                expect(triggeredEvents(onSecondEvent)).toEqual([events[1]]);
+                expect(idsAndValues(triggeredEvents(onFirstEvent))).toEqual([['event0', 'value1']]);
+                expect(idsAndValues(triggeredEvents(onSecondEvent))).toEqual([['event0', 'value1']]);
+                expect(triggeredEvents(onFirstEvent)[0].eventStream.schemeIdUri).toBe('inbandEvent1');
+                expect(triggeredEvents(onSecondEvent)[0].eventStream.schemeIdUri).toBe('inbandEvent2');
             });
 
             it('triggers only the first of two events with the same scheme id, value and id', () => {
