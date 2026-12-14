@@ -34,6 +34,7 @@ import { playwright } from '@vitest/browser-playwright';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { COVERAGE_EXCLUDE, COVERAGE_INCLUDE } from './test/unit/config/coverage-files.mjs';
+import { loaderContractServer } from './test/unit/config/loader-contract-server.mjs';
 
 const require = createRequire(import.meta.url);
 // Vite module ids use forward slashes on every platform, also on Windows
@@ -70,7 +71,7 @@ const COVERAGE_FLOOR = {
 // The floor applies only in the coverage-floor mode that npm run test:coverage sets, so that runs of
 // single test files with --coverage do not fail on it
 export default defineConfig(({ mode }) => ({
-    plugins: [unitTestChai()],
+    plugins: [unitTestChai(), loaderContractServer()],
     resolve: {
         alias: {
             // chai 4 from the root node_modules, see unitTestChai()
