@@ -754,9 +754,7 @@ describe('FetchLoader', () => {
             request.customData.abort();
 
             expect(reader.cancel).toHaveBeenCalledOnce();
-            // Current behaviour, not the intended one (#5290): abort() calls this.onabort() on the request instead of
-            // this.customData.onabort(); the TypeError is swallowed, so onabort is never called
-            expect(request.customData.onabort).not.toHaveBeenCalled();
+            expect(request.customData.onabort).toHaveBeenCalledOnce();
         });
 
         it('swallows the error when cancelling a closed reader fails', async () => {
