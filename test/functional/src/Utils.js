@@ -2,7 +2,12 @@ import CoreUtils from '../../../src/core/Utils.js'
 
 class Utils {
 
-    static getTestvectorsForTestcase(testcase) {
+    /**
+     * Returns the testvectors a testcase runs on. A testvector without includedTestfiles is included in every testcase.
+     * With requireExplicitInclusion, a testcase that needs a specific fixture layout runs only on testvectors that list
+     * it by name in includedTestfiles. Excluded testcases are never selected.
+     */
+    static getTestvectorsForTestcase(testcase, { requireExplicitInclusion = false } = {}) {
         const testvectors = window.__karma__.config.testvectors
 
         if (!testvectors || testvectors.length === 0) {
@@ -23,10 +28,11 @@ class Utils {
             const includedTestfiles = testvector.includedTestfiles || []
             const excludedTestfiles = testvector.excludedTestfiles || []
 
-            const isIncluded = includedTestfiles.length === 0 ||
+            const isExplicitlyIncluded = includedTestfiles.indexOf(testcase) >= 0
+            const isIncludedByDefault = includedTestfiles.length === 0 ||
                 includedTestfiles.indexOf('all') >= 0 ||
-                includedTestfiles.indexOf(testcase) >= 0 ||
                 includedTestfiles.indexOf(category) >= 0
+            const isIncluded = isExplicitlyIncluded || (!requireExplicitInclusion && isIncludedByDefault)
             const isExcluded = excludedTestfiles.indexOf(testcase) >= 0
 
             if (isIncluded && !isExcluded) {

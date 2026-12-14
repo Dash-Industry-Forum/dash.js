@@ -5,9 +5,9 @@ describe('Functional Utils', () => {
     const testcase = 'playback/play';
 
     // The functional tests run in Karma, which provides the testvectors on window.__karma__
-    function getSelectedTestvectors(testvector) {
+    function getSelectedTestvectors(testvector, options) {
         vi.stubGlobal('__karma__', { config: { testvectors: [testvector] } });
-        return Utils.getTestvectorsForTestcase(testcase);
+        return Utils.getTestvectorsForTestcase(testcase, options);
     }
 
     afterEach(() => {
@@ -67,6 +67,37 @@ describe('Functional Utils', () => {
             const selected = getSelectedTestvectors(testvector);
 
             expect(selected).toHaveLength(0);
+        });
+
+        describe('with requireExplicitInclusion', () => {
+            const options = { requireExplicitInclusion: true };
+
+            it('selects a testvector that includes the testcase by name', () => {
+                const selected = getSelectedTestvectors({ includedTestfiles: [testcase] }, options);
+
+                expect(selected).toHaveLength(1);
+            });
+
+            [
+                { name: 'has no testfile filters', testvector: {} },
+                { name: 'only excludes another testcase', testvector: { excludedTestfiles: ['playback/seek'] } },
+                { name: 'includes "all"', testvector: { includedTestfiles: ['all'] } },
+                { name: 'includes the category', testvector: { includedTestfiles: ['playback/*'] } }
+            ].forEach(({ name, testvector }) => {
+                it(`does not select a testvector that ${name}`, () => {
+                    const selected = getSelectedTestvectors(testvector, options);
+
+                    expect(selected).toHaveLength(0);
+                });
+            });
+
+            it('does not select a testvector that includes and excludes the testcase by name', () => {
+                const testvector = { includedTestfiles: [testcase], excludedTestfiles: [testcase] };
+
+                const selected = getSelectedTestvectors(testvector, options);
+
+                expect(selected).toHaveLength(0);
+            });
         });
     });
 });
