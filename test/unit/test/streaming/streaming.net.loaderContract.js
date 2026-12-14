@@ -132,4 +132,64 @@ describe.each(LOADERS)('%s loader contract', (name, Loader) => {
         expect(request.customData.onabort).not.toHaveBeenCalled();
         expect(request.customData.ontimeout).not.toHaveBeenCalled();
     });
+
+    it('ends a request whose connection fails mid-body: onloadend once, not a success', async () => {
+        const request = createRequest({ fail: 'body' });
+        const response = createResponse();
+        createLoader().load(request, response);
+
+        await vi.waitFor(() => expect(request.customData.onloadend).toHaveBeenCalledOnce(), WAIT);
+
+        expect(isHttpLoaderSuccess(response)).toBe(false);
+        expect(request.customData.onabort).not.toHaveBeenCalled();
+        expect(request.customData.ontimeout).not.toHaveBeenCalled();
+    });
+
+    it.each(['headers', 'body'])('times out a request that stalls at its %s: ontimeout, then onloadend, no onabort', async (stall) => {
+        const request = createRequest({ stall }, { timeout: 200 });
+        const response = createResponse();
+        createLoader().load(request, response);
+
+        await vi.waitFor(() => expect(request.customData.onloadend).toHaveBeenCalledOnce(), WAIT);
+
+        expect(request.customData.ontimeout).toHaveBeenCalledOnce();
+        expect(request.customData.ontimeout).toHaveBeenCalledBefore(request.customData.onloadend);
+        expect(request.customData.onabort).not.toHaveBeenCalled();
+        expect(isHttpLoaderSuccess(response)).toBe(false);
+    });
+
+    it('applies no timeout when the timeout is 0', async () => {
+        const request = createRequest({ stall: 'body' }, { timeout: 0 });
+        createLoader().load(request, createResponse());
+
+        await vi.waitFor(() => expect(request.customData.onprogress).toHaveBeenCalled(), WAIT);
+        // Waits out twice the timeout of the test above; the only fixed wait in this suite
+        await new Promise((resolve) => setTimeout(resolve, 400));
+
+        expect(request.customData.ontimeout).not.toHaveBeenCalled();
+        expect(request.customData.onloadend).not.toHaveBeenCalled();
+    });
+
+    it('aborts a request mid-body: onabort once, no onloadend', async () => {
+        const request = createRequest({ stall: 'body' });
+        createLoader().load(request, createResponse());
+        await vi.waitFor(() => expect(request.customData.onprogress).toHaveBeenCalled(), WAIT);
+
+        request.customData.abort();
+
+        await vi.waitFor(() => expect(request.customData.onabort).toHaveBeenCalledOnce(), WAIT);
+        expect(request.customData.onloadend).not.toHaveBeenCalled();
+        expect(request.customData.ontimeout).not.toHaveBeenCalled();
+    });
+
+    it('ignores an abort after the request completed', async () => {
+        const request = createRequest({ chunks: 2 });
+        createLoader().load(request, createResponse());
+        await vi.waitFor(() => expect(request.customData.onloadend).toHaveBeenCalledOnce(), WAIT);
+
+        request.customData.abort();
+
+        expect(request.customData.onabort).not.toHaveBeenCalled();
+        expect(request.customData.onloadend).toHaveBeenCalledOnce();
+    });
 });
