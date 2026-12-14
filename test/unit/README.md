@@ -122,9 +122,8 @@ Do not commit `it.only`, `it.skip` or commented-out tests. When a test needs a b
 
 ## Lint rules
 
-`npm run lint` checks the test files with `@vitest/eslint-plugin` (see `eslint.config.mjs`). Files that still use
-`done` callbacks or contain tests without an assertion are listed in `DONE_CALLBACK_FILES` and `NO_EXPECT_FILES`.
-Converting a file means removing it from these lists; nothing is added to them.
+`npm run lint` checks the test files with `@vitest/eslint-plugin` (see `eslint.config.mjs`). Every test file follows
+the rules; no file is exempt from `vitest/no-done-callback` or `vitest/expect-expect`.
 
 ## Coverage
 
