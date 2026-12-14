@@ -84,6 +84,12 @@ describe.each(LOADERS)('%s loader contract', (name, Loader) => {
         return (response.data ? response.data.byteLength : 0) + progressBytes;
     }
 
+    // Lets callbacks that a loader fires late (from a rejected promise or a native event) arrive before a test
+    // asserts that they were not called
+    function settle() {
+        return new Promise((resolve) => setTimeout(resolve, 50));
+    }
+
     // The success check of HTTPLoader (_onRequestEnd) for a GET request
     function isHttpLoaderSuccess(response) {
         return response.status >= 200 && response.status <= 299 && !!response.data;
@@ -163,7 +169,7 @@ describe.each(LOADERS)('%s loader contract', (name, Loader) => {
         createLoader().load(request, createResponse());
 
         await vi.waitFor(() => expect(request.customData.onprogress).toHaveBeenCalled(), WAIT);
-        // Waits out twice the timeout of the test above; the only fixed wait in this suite
+        // Waits out twice the timeout of the test above
         await new Promise((resolve) => setTimeout(resolve, 400));
 
         expect(request.customData.ontimeout).not.toHaveBeenCalled();
@@ -178,6 +184,8 @@ describe.each(LOADERS)('%s loader contract', (name, Loader) => {
         request.customData.abort();
 
         await vi.waitFor(() => expect(request.customData.onabort).toHaveBeenCalledOnce(), WAIT);
+        await settle();
+        expect(request.customData.onabort).toHaveBeenCalledOnce();
         expect(request.customData.onloadend).not.toHaveBeenCalled();
         expect(request.customData.ontimeout).not.toHaveBeenCalled();
     });
@@ -188,6 +196,7 @@ describe.each(LOADERS)('%s loader contract', (name, Loader) => {
         await vi.waitFor(() => expect(request.customData.onloadend).toHaveBeenCalledOnce(), WAIT);
 
         request.customData.abort();
+        await settle();
 
         expect(request.customData.onabort).not.toHaveBeenCalled();
         expect(request.customData.onloadend).toHaveBeenCalledOnce();
