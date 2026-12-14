@@ -439,14 +439,15 @@ function FetchLoader() {
             downloadedData = downloadedData.filter(data => data.bytes > ((bytesReceived / 4) / downloadedData.length));
             if (downloadedData.length > 1) {
                 let time = 0;
+                // n chunks have n - 1 gaps between them
                 const avgTimeDistance = (downloadedData[downloadedData.length - 1].timestamp -
-                    downloadedData[0].timestamp) / downloadedData.length;
+                    downloadedData[0].timestamp) / (downloadedData.length - 1);
                 downloadedData.forEach((data, index) => {
-                    // To be counted the data has to be over a threshold
+                    // Gaps up to the average count as download time, longer gaps as idle time
                     const next = downloadedData[index + 1];
                     if (next) {
                         const distance = next.timestamp - data.timestamp;
-                        time += distance < avgTimeDistance ? distance : 0;
+                        time += distance <= avgTimeDistance ? distance : 0;
                     }
                 });
                 return time;

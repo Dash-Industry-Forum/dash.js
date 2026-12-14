@@ -197,20 +197,18 @@ describe('FetchLoader', () => {
 
             const downloadTime = fetchLoader.calculateDownloadedTime(downloadedData, 400);
 
-            // Current behaviour, not the intended one (#5290): the threshold divides the span by the 4 chunks, not by
-            // the 3 gaps: (200 - 100) / 4 = 25. The gaps 10 and 10 count, the gap 80 does not
+            // Average gap: (200 - 100) / 3 gaps = 33.3. The gaps 10 and 10 count, the gap 80 does not
             expect(downloadTime).toBe(20);
         });
 
-        it('returns 0 for evenly spaced chunks', () => {
+        it('counts every gap for evenly spaced chunks', () => {
             const fetchLoader = createUnderTest();
             const downloadedData = toDownloadedData([[100, 100], [110, 100], [120, 100], [130, 100]]);
 
             const downloadTime = fetchLoader.calculateDownloadedTime(downloadedData, 400);
 
-            // Current behaviour, not the intended one (#5290): no gap is shorter than the threshold (30 / 4 = 7.5), so
-            // nothing counts, and HTTPLoader falls back to the wall-clock time for a download time of 0
-            expect(downloadTime).toBe(0);
+            // Every gap (10) equals the average gap (30 / 3 = 10)
+            expect(downloadTime).toBe(30);
         });
 
         it('ignores chunks that carry less than a quarter of the average chunk size', () => {
@@ -577,8 +575,7 @@ describe('FetchLoader', () => {
             await loadUntilEnd(fetchLoader, request);
             vi.unstubAllGlobals();
 
-            // Current behaviour, not the intended one (#5290): the threshold divides the span by the 3 chunks, not by
-            // the 2 gaps: (200 - 100) / 3 = 33.3. Only the gap of 10 counts
+            // Average gap: (200 - 100) / 2 gaps = 50. Only the gap of 10 counts, the gap of 90 does not
             expect(finalProgressEvent(request).time).toBe(10);
         });
     });
