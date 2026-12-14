@@ -12,7 +12,8 @@ const EXCLUSION_TIMEOUT = 20000;
 
 let playerAdapter;
 
-Utils.getTestvectorsForTestcase(TESTCASE).forEach((item) => {
+// Needs SegmentBase content with a sidx per Representation, so it runs only on testvectors that list it
+Utils.getTestvectorsForTestcase(TESTCASE, { requireExplicitInclusion: true }).forEach((item) => {
     const mpd = item.url;
 
     describe(`${TESTCASE} - ${item.name} - ${mpd}`, () => {
