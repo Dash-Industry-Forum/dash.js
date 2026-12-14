@@ -1,51 +1,72 @@
-import {expect} from 'chai';
+import { describe, it, afterEach, expect, vi } from 'vite-plus/test';
 import Utils from '../../../functional/src/Utils.js';
 
 describe('Functional Utils', () => {
     const testcase = 'playback/play';
-    let originalTestvectors;
 
-    before(() => {
-        originalTestvectors = window.__karma__.config.testvectors;
-    });
-
-    afterEach(() => {
-        window.__karma__.config.testvectors = originalTestvectors;
-    });
-
+    // The functional tests run in Karma, which provides the testvectors on window.__karma__
     function getSelectedTestvectors(testvector) {
-        window.__karma__.config.testvectors = [testvector];
+        vi.stubGlobal('__karma__', { config: { testvectors: [testvector] } });
         return Utils.getTestvectorsForTestcase(testcase);
     }
 
-    it('should select a testvector without testfile filters', () => {
-        const testvector = {name: 'unfiltered'};
-
-        expect(getSelectedTestvectors(testvector)).to.deep.equal([testvector]);
+    afterEach(() => {
+        vi.unstubAllGlobals();
     });
 
-    it('should select exact, category and all inclusions', () => {
-        expect(getSelectedTestvectors({includedTestfiles: [testcase]})).to.have.lengthOf(1);
-        expect(getSelectedTestvectors({includedTestfiles: ['playback/*']})).to.have.lengthOf(1);
-        expect(getSelectedTestvectors({includedTestfiles: ['all']})).to.have.lengthOf(1);
-    });
+    describe('getTestvectorsForTestcase', () => {
+        it('selects a testvector without testfile filters', () => {
+            const testvector = { name: 'unfiltered' };
 
-    it('should reject an unrelated inclusion', () => {
-        expect(getSelectedTestvectors({includedTestfiles: ['text/*']})).to.be.empty;
-    });
+            const selected = getSelectedTestvectors(testvector);
 
-    it('should treat a missing or empty inclusion list as all tests before applying exclusions', () => {
-        expect(getSelectedTestvectors({excludedTestfiles: ['playback/seek']})).to.have.lengthOf(1);
-        expect(getSelectedTestvectors({includedTestfiles: [], excludedTestfiles: ['playback/seek']})).to.have.lengthOf(1);
-        expect(getSelectedTestvectors({excludedTestfiles: [testcase]})).to.be.empty;
-    });
+            expect(selected).toEqual([testvector]);
+        });
 
-    it('should give an exact exclusion priority over an inclusion', () => {
-        const testvector = {
-            includedTestfiles: ['all', testcase, 'playback/*'],
-            excludedTestfiles: [testcase]
-        };
+        [
+            { name: 'an exact inclusion', includedTestfiles: [testcase] },
+            { name: 'a category inclusion', includedTestfiles: ['playback/*'] },
+            { name: 'the "all" inclusion', includedTestfiles: ['all'] }
+        ].forEach(({ name, includedTestfiles }) => {
+            it(`selects a testvector with ${name}`, () => {
+                const selected = getSelectedTestvectors({ includedTestfiles });
 
-        expect(getSelectedTestvectors(testvector)).to.be.empty;
+                expect(selected).toHaveLength(1);
+            });
+        });
+
+        it('does not select a testvector when only another category is included', () => {
+            const selected = getSelectedTestvectors({ includedTestfiles: ['text/*'] });
+
+            expect(selected).toHaveLength(0);
+        });
+
+        [
+            { name: 'missing', testvector: { excludedTestfiles: ['playback/seek'] } },
+            { name: 'empty', testvector: { includedTestfiles: [], excludedTestfiles: ['playback/seek'] } }
+        ].forEach(({ name, testvector }) => {
+            it(`selects a testvector when the inclusion list is ${name} and another testcase is excluded`, () => {
+                const selected = getSelectedTestvectors(testvector);
+
+                expect(selected).toHaveLength(1);
+            });
+        });
+
+        it('does not select a testvector when the inclusion list is missing and the testcase is excluded', () => {
+            const selected = getSelectedTestvectors({ excludedTestfiles: [testcase] });
+
+            expect(selected).toHaveLength(0);
+        });
+
+        it('does not select a testvector when the testcase is both included and excluded', () => {
+            const testvector = {
+                includedTestfiles: ['all', testcase, 'playback/*'],
+                excludedTestfiles: [testcase]
+            };
+
+            const selected = getSelectedTestvectors(testvector);
+
+            expect(selected).toHaveLength(0);
+        });
     });
 });
