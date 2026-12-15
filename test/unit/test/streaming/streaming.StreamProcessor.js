@@ -443,6 +443,7 @@ describe('StreamProcessor', () => {
                 getNextSegmentRequestIdempotent: vi.fn().mockReturnValue(null),
                 getSegmentRequestForTime: vi.fn().mockReturnValue(null),
                 repeatSegmentRequest: vi.fn().mockReturnValue(null),
+                getTimeToRepeatRequest: vi.fn().mockReturnValue(NaN),
                 isLastSegmentRequested: vi.fn().mockReturnValue(false),
                 getCurrentIndex: vi.fn().mockReturnValue(9),
                 getValidTimeAheadOfTargetTime: vi.fn().mockReturnValue(NaN),
@@ -1020,10 +1021,14 @@ describe('StreamProcessor', () => {
                 expect(scheduleController.startScheduleTimer).toHaveBeenCalledWith(0);
             });
 
-            it('requests an abandoned media segment again from its middle', () => {
-                trigger(Events.FRAGMENT_LOADING_ABANDONED, { request: createMediaRequest() });
+            it('requests an abandoned media segment again', () => {
+                const request = createMediaRequest();
+                dashHandler.getTimeToRepeatRequest.mockReturnValue(8.001);
 
-                expect(streamProcessor.getBufferingTime()).toBe(9);
+                trigger(Events.FRAGMENT_LOADING_ABANDONED, { request });
+
+                expect(dashHandler.getTimeToRepeatRequest).toHaveBeenCalledWith(request);
+                expect(streamProcessor.getBufferingTime()).toBe(8.001);
                 expect(scheduleController.startScheduleTimer).toHaveBeenCalledWith(0);
             });
 
@@ -1038,13 +1043,14 @@ describe('StreamProcessor', () => {
             it('tries the next request for a media segment that failed to load', () => {
                 const retry = createMediaRequest();
                 dashHandler.getSegmentRequestForTime.mockReturnValue(retry);
+                dashHandler.getTimeToRepeatRequest.mockReturnValue(8.001);
 
                 trigger(Events.FRAGMENT_LOADING_COMPLETED, {
                     error: {},
                     request: createMediaRequest({ serviceLocation: 'cdn-a' })
                 });
 
-                expect(dashHandler.getSegmentRequestForTime).toHaveBeenCalledWith(mediaInfo, representations[0], 9);
+                expect(dashHandler.getSegmentRequestForTime).toHaveBeenCalledWith(mediaInfo, representations[0], 8.001);
                 expect(fragmentModel.executeRequest).toHaveBeenCalledWith(retry);
             });
 
