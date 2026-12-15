@@ -315,9 +315,14 @@ function StreamController() {
      */
     function _raiseNoStreamsError(e) {
         logger.error(e);
-        errHandler.error(new DashJSError(Errors.MANIFEST_ERROR_ID_NOSTREAMS_CODE, e.message + ' nostreamscomposed', manifestModel.getValue()));
+        const failedSessionId = sessionId;
         hasInitialisationError = true;
-        reset();
+        errHandler.error(new DashJSError(Errors.MANIFEST_ERROR_ID_NOSTREAMS_CODE, e.message + ' nostreamscomposed', manifestModel.getValue()));
+        // An ERROR listener may have reset the failed session already and attached another source, e.g. a fallback.
+        // Resetting again would tear down that new session.
+        if (failedSessionId === sessionId) {
+            reset();
+        }
     }
 
     /**

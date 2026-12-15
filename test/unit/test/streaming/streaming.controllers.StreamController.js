@@ -422,6 +422,27 @@ describe('StreamController', () => {
                         expect(errHandlerMock.errorValue).toContain('10 seconds');
                     });
 
+                    it('keeps a source that the application attaches from the error callback of the timeout', async () => {
+                        settings.update({ streaming: { liveContentPendingTimeoutInSeconds: 10 } });
+                        const fallbackLoader = new ManifestLoaderMock();
+                        const fallbackLoaderResetSpy = vi.spyOn(fallbackLoader, 'reset');
+                        // Like MediaPlayer.attachSource called from an ERROR listener
+                        errHandlerMock.error = (error) => {
+                            errHandlerMock.errorCode = error.code;
+                            streamController.reset();
+                            streamController.setConfig({ manifestLoader: fallbackLoader });
+                            streamController.initialize(false);
+                            streamController.load('https://example.com/fallback.mpd');
+                        };
+                        await updateManifest(PENDING_MANIFEST);
+
+                        vi.advanceTimersByTime(10000);
+
+                        expect(errHandlerMock.errorCode).toBe(Errors.MANIFEST_ERROR_ID_NOSTREAMS_CODE);
+                        expect(fallbackLoader.loadManifest).toBe(true);
+                        expect(fallbackLoaderResetSpy).not.toHaveBeenCalled();
+                    });
+
                     it('counts the timeout from the first pending MPD', async () => {
                         settings.update({ streaming: { liveContentPendingTimeoutInSeconds: 10 } });
                         await updateManifest(PENDING_MANIFEST);
