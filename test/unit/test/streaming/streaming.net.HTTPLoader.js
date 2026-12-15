@@ -7,6 +7,7 @@ import MediaPlayerModelMock from '../../mocks/MediaPlayerModelMock.js';
 import ServiceDescriptionControllerMock from '../../mocks/ServiceDescriptionControllerMock.js';
 import {HTTPRequest} from '../../../../src/streaming/vo/metrics/HTTPRequest.js';
 import Settings from '../../../../src/core/Settings.js';
+import BoxParser from '../../../../src/streaming/utils/BoxParser.js';
 import CmcdController from '../../../../src/streaming/controllers/CmcdController.js';
 import ClientDataReportingController from '../../../../src/streaming/controllers/ClientDataReportingController.js';
 
@@ -384,6 +385,85 @@ describe('HTTPLoader', function () {
                 customParametersModel.removeRequestInterceptor(requestInterceptor);
                 sandbox.restore();
             }
+        });
+    });
+
+    describe('progress timeout of a low latency Fetch request', () => {
+        const BOX_SIZE = 4096;
+        const CHUNKS = 16;
+        const CHUNK_INTERVAL_MS = 25;
+
+        // One mdat box in equal chunks. Nothing arrives after the given number of chunks
+        function _stubFetch(deliveredChunks) {
+            const box = new Uint8Array(BOX_SIZE);
+            new DataView(box.buffer).setUint32(0, BOX_SIZE);
+            box.set([0x6d, 0x64, 0x61, 0x74], 4);
+            const chunkSize = BOX_SIZE / CHUNKS;
+            let interval;
+            const stream = new ReadableStream({
+                start(controller) {
+                    let sent = 0;
+                    interval = setInterval(() => {
+                        controller.enqueue(box.slice(sent * chunkSize, (sent + 1) * chunkSize));
+                        sent++;
+                        if (sent === deliveredChunks) {
+                            clearInterval(interval);
+                        }
+                        if (sent === CHUNKS) {
+                            controller.close();
+                        }
+                    }, CHUNK_INTERVAL_MS);
+                },
+                cancel() {
+                    clearInterval(interval);
+                }
+            });
+            vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(stream))));
+        }
+
+        function _load(progressTimeout) {
+            settings.update({ streaming: { fragmentRequestProgressTimeout: progressTimeout } });
+            mediaPlayerModelMock.setRetryAttemptsForType(HTTPRequest.MEDIA_SEGMENT_TYPE, 0);
+            httpLoader = _createHttpLoader(BoxParser(context).getInstance());
+            const callbacks = _createCallbacks();
+            httpLoader.load({
+                request: {
+                    url: 'https://example.com/segment.m4s',
+                    responseType: 'arraybuffer',
+                    type: HTTPRequest.MEDIA_SEGMENT_TYPE,
+                    availabilityTimeComplete: false
+                },
+                ...callbacks
+            });
+            return callbacks;
+        }
+
+        afterEach(() => {
+            vi.unstubAllGlobals();
+            sinon.restore();
+        });
+
+        it('should not abort a request that keeps receiving chunks of an incomplete box', async () => {
+            _stubFetch(CHUNKS);
+
+            // The box takes 400 ms, longer than the timeout, but a chunk arrives every 25 ms
+            const callbacks = _load(200);
+
+            await vi.waitFor(() => expect(callbacks.success.called || callbacks.error.called).to.equal(true), 3000);
+            sinon.assert.calledOnce(callbacks.success);
+            sinon.assert.notCalled(callbacks.error);
+        });
+
+        it('should record a stalled request with status 0', async () => {
+            _stubFetch(2);
+            const addHttpRequest = sinon.spy(dashMetrics, 'addHttpRequest');
+
+            const callbacks = _load(100);
+
+            await vi.waitFor(() => sinon.assert.calledOnce(callbacks.error), 3000);
+            sinon.assert.notCalled(callbacks.success);
+            sinon.assert.calledOnce(addHttpRequest);
+            expect(addHttpRequest.firstCall.args[2]).to.equal(0);
         });
     });
 

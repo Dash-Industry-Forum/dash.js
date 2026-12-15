@@ -137,6 +137,9 @@ function FetchLoader() {
 
             if (value && value.length > 0) {
                 _startRequestTimeout(commonMediaRequest, commonMediaResponse);
+                if (commonMediaRequest.customData.onchunk) {
+                    commonMediaRequest.customData.onchunk();
+                }
                 _handleReceivedChunkData(value)
             }
 

@@ -197,6 +197,18 @@ function HTTPLoader(cfg) {
                 lastTraceReceivedCount = event.loaded;
             }
 
+            _restartProgressTimeout();
+
+            if (config.progress && event) {
+                config.progress(event);
+            }
+        };
+
+        /**
+         * Restarts the progress timeout. Called for each progress event. FetchLoader also calls it for each chunk,
+         * because it only fires progress events for the first byte and for completed boxes.
+         */
+        const _restartProgressTimeout = function () {
             if (progressTimeout) {
                 clearTimeout(progressTimeout);
                 progressTimeout = null;
@@ -216,12 +228,10 @@ function HTTPLoader(cfg) {
                     }
                     commonMediaRequest.customData.onabort = null;
                     commonMediaRequest.customData.abort();
+                    // With fetch() the status is already set from the response headers. Report a network error instead
+                    commonMediaResponse.status = 0;
                     _onloadend();
                 }, settings.get().streaming.fragmentRequestProgressTimeout);
-            }
-
-            if (config.progress && event) {
-                config.progress(event);
             }
         };
 
@@ -352,6 +362,7 @@ function HTTPLoader(cfg) {
                     httpRequest.customData.request = requestObject;
                     httpRequest.customData.onloadend = _onloadend;
                     httpRequest.customData.onprogress = _onprogress;
+                    httpRequest.customData.onchunk = _restartProgressTimeout;
                     httpRequest.customData.onabort = _onabort;
                     httpRequest.customData.ontimeout = _ontimeout;
 
