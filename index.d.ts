@@ -1174,6 +1174,8 @@ export interface DashHandler {
 
     getStreamInfo(): StreamInfo;
 
+    getTimeToRepeatRequest(request: FragmentRequest): number;
+
     getType(): string;
 
     getValidTimeAheadOfTargetTime(time: number, mediaInfo: MediaInfo, representation: Representation, targetThreshold: number): number;

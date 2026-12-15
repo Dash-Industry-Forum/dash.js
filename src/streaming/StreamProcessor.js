@@ -1083,7 +1083,7 @@ function StreamProcessor(config) {
 
             // in case of a media segment we reset the buffering time
             else {
-                setExplicitBufferingTime(e.request.startTime + (e.request.duration / 2));
+                setExplicitBufferingTime(dashHandler.getTimeToRepeatRequest(e.request));
             }
 
             // In case of a seek the schedule controller was stopped and will be started once the buffer has been pruned.
@@ -1131,7 +1131,7 @@ function StreamProcessor(config) {
 
         // Media segment could not be loaded
         else if (e.request.type === HTTPRequest.MEDIA_SEGMENT_TYPE) {
-            setExplicitBufferingTime(e.request.startTime + (e.request.duration / 2));
+            setExplicitBufferingTime(dashHandler.getTimeToRepeatRequest(e.request));
             _onMediaFragmentNeeded({}, false);
         }
     }
