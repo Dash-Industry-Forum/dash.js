@@ -1,6 +1,9 @@
 import { describe, it, beforeEach, afterEach, expect, vi } from 'vite-plus/test';
 import { Cta608Parser } from '@svta/cml-608';
 import StreamController from '../../../../src/streaming/controllers/StreamController.js';
+import MediaController from '../../../../src/streaming/controllers/MediaController.js';
+import TimelineSegmentsGetter from '../../../../src/dash/utils/TimelineSegmentsGetter.js';
+import CustomParametersModel from '../../../../src/streaming/models/CustomParametersModel.js';
 import DashAdapter from '../../../../src/dash/DashAdapter.js';
 import DashParser from '../../../../src/dash/parser/DashParser.js';
 import TimelineConverter from '../../../../src/dash/utils/TimelineConverter.js';
@@ -24,6 +27,7 @@ import BaseURLControllerMock from '../../mocks/BaseURLControllerMock.js';
 import TextControllerMock from '../../mocks/TextControllerMock.js';
 import ContentSteeringControllerMock from '../../mocks/ContentSteeringControllerMock.js';
 import URIFragmentModelMock from '../../mocks/URIFragmentModelMock.js';
+import DomStorageMock from '../../mocks/DomStorageMock.js';
 
 // Startup of a live MPD whose content may not be listed yet, through the real MPD parser, DashAdapter, capability
 // filter, TimelineConverter and StreamController, up to the switch to the first stream. Each MPD must end in exactly
@@ -34,7 +38,8 @@ import URIFragmentModelMock from '../../mocks/URIFragmentModelMock.js';
 //   MANIFEST_ERROR_ID_NOSTREAMS_CODE (see streaming.Stream.js), as for any MPD without supported content.
 // - error: StreamController raises an error before the switch
 // A startup that fails although the MPD lists playable content, or that waits for content which is listed but not
-// supported, means the content check accepts or rejects MPDs differently than the startup handles them.
+// supported, means the content check accepts or rejects MPDs differently than the startup handles them. A start must
+// also find a segment at the start time for the track that each media type selects initially.
 
 const PENDING = 'pending';
 const STARTS = 'starts';
@@ -96,6 +101,12 @@ const CASES = [
         expected: STARTS
     },
     {
+        title: 'an empty audio language that the settings prefer',
+        periods: period(video(SEGMENTS) + audio(SEGMENTS) + audio(EMPTY, { id: '3', lang: 'de' })),
+        initialSettings: { audio: { lang: 'de' } },
+        expected: STARTS
+    },
+    {
         title: 'an empty second audio language',
         periods: period(video(SEGMENTS) + audio(SEGMENTS) + audio(EMPTY, { id: '3', lang: 'de' })),
         expected: STARTS
@@ -134,6 +145,7 @@ describe('StreamController', () => {
     let adapter;
     let streamController;
     let outcomes;
+    let startTime;
 
     function stubFactories() {
         const mediaSource = { readyState: 'open', addEventListener: vi.fn(), removeEventListener: vi.fn() };
@@ -239,7 +251,8 @@ describe('StreamController', () => {
         stubFactories();
         streamController = createUnderTest();
         eventBus.on(Events.MANIFEST_CONTENT_PENDING, () => outcomes.add(PENDING));
-        eventBus.on(Events.INITIAL_STREAM_SWITCH, () => {
+        eventBus.on(Events.INITIAL_STREAM_SWITCH, (e) => {
+            startTime = e.startTime;
             const streamInfo = adapter.getStreamsInfo()[0];
             const hasMedia = [Constants.VIDEO, Constants.AUDIO].some((type) => {
                 return adapter.getAllMediaInfoForType(streamInfo, type).length > 0;
@@ -252,8 +265,37 @@ describe('StreamController', () => {
         streamController.reset();
     });
 
+    // For each media type of the Period at the start time, the first Representation of the initially selected track
+    // and the segment it has at the start time
+    function getStartSegmentsOfSelectedTracks(initialSettings = {}) {
+        const streamInfo = adapter.getStreamsInfo().filter((info) => info.start <= startTime).pop();
+        const mediaController = MediaController(context).getInstance();
+        mediaController.setConfig({
+            adapter,
+            settings: Settings(context).getInstance(),
+            domStorage: new DomStorageMock(),
+            customParametersModel: CustomParametersModel(context).getInstance(),
+            mediaPlayerModel: { getAbrBitrateParameter: () => -1 }
+        });
+        const segmentsGetter = TimelineSegmentsGetter(context).create({
+            timelineConverter: TimelineConverter(context).getInstance()
+        }, true);
+        return [Constants.VIDEO, Constants.AUDIO]
+            .filter((type) => adapter.getAllMediaInfoForType(streamInfo, type).length > 0)
+            .map((type) => {
+                if (initialSettings[type]) {
+                    mediaController.setInitialSettings(type, initialSettings[type]);
+                }
+                adapter.getAllMediaInfoForType(streamInfo, type).forEach((track) => mediaController.addTrack(track));
+                mediaController.setInitialMediaSettingsForType(type, streamInfo);
+                const track = mediaController.getCurrentTrackFor(type, streamInfo.id);
+                const representation = adapter.getVoRepresentations(track)[0];
+                return { type, lang: track.lang, segment: segmentsGetter.getSegmentByTime(representation, startTime) };
+            });
+    }
+
     describe('startup of a live MPD whose content may not be listed yet', () => {
-        CASES.forEach(({ title, periods, expected }) => {
+        CASES.forEach(({ title, periods, initialSettings, expected }) => {
             it(`ends in "${expected}" for ${title}`, async () => {
                 load(mpd(periods));
 
@@ -261,6 +303,11 @@ describe('StreamController', () => {
 
                 expect(result).toEqual([expected]);
                 expect(errHandler.errorCode).toBeUndefined();
+                if (expected === STARTS) {
+                    getStartSegmentsOfSelectedTracks(initialSettings).forEach(({ type, lang, segment }) => {
+                        expect(segment, `segment of the selected ${type} track ${lang} at ${startTime}`).not.toBeNull();
+                    });
+                }
             });
         });
     });
