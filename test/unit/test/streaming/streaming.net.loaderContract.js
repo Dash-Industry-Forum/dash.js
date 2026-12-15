@@ -57,7 +57,8 @@ describe.each(LOADERS)('%s loader contract', (name, Loader) => {
 
     function createRequest(query, overrides = {}) {
         const request = {
-            url: ROUTE + '?' + new URLSearchParams(query),
+            // A unique URL per request: Firefox holds back a fetch() for a URL that another request is still loading
+            url: ROUTE + '?' + new URLSearchParams({ ...query, id: requests.length }),
             method: 'GET',
             responseType: 'arraybuffer',
             credentials: 'omit',
@@ -188,6 +189,31 @@ describe.each(LOADERS)('%s loader contract', (name, Loader) => {
         expect(request.customData.onabort).toHaveBeenCalledOnce();
         expect(request.customData.onloadend).not.toHaveBeenCalled();
         expect(request.customData.ontimeout).not.toHaveBeenCalled();
+    });
+
+    it('aborts only its own request when two requests overlap on one loader', async () => {
+        const loader = createLoader();
+        const first = createRequest({ stall: 'body' });
+        const second = createRequest({ stall: 'body' });
+        loader.load(first, createResponse());
+        loader.load(second, createResponse());
+        await vi.waitFor(() => {
+            expect(first.customData.onprogress).toHaveBeenCalled();
+            expect(second.customData.onprogress).toHaveBeenCalled();
+        }, WAIT);
+
+        first.customData.abort();
+        await settle();
+
+        expect(first.customData.onabort).toHaveBeenCalledOnce();
+        expect(second.customData.onabort).not.toHaveBeenCalled();
+        expect(second.customData.onloadend).not.toHaveBeenCalled();
+
+        second.customData.abort();
+        await settle();
+
+        expect(second.customData.onabort).toHaveBeenCalledOnce();
+        expect(first.customData.onabort).toHaveBeenCalledOnce();
     });
 
     it('ignores an abort after the request completed', async () => {

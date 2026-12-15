@@ -386,6 +386,34 @@ describe('HTTPLoader', function () {
         });
     });
 
+    it('should abort only the stalled request on progress timeout when requests overlap', async () => {
+        settings.update({ streaming: { fragmentRequestProgressTimeout: 10 } });
+        mediaPlayerModelMock.setRetryAttemptsForType(HTTPRequest.MEDIA_SEGMENT_TYPE, 0);
+        httpLoader = _createHttpLoader();
+        const stalledRequestFailed = new Promise((resolve) => {
+            httpLoader.load({
+                request: { type: HTTPRequest.MEDIA_SEGMENT_TYPE },
+                ..._createCallbacks({ error: resolve })
+            });
+        });
+        const secondCallbacks = _createCallbacks();
+        const secondAbort = sinon.spy();
+        await httpLoader.load({
+            request: { type: HTTPRequest.MEDIA_SEGMENT_TYPE },
+            ...secondCallbacks,
+            abort: secondAbort
+        });
+        expect(requests.length).to.equal(2);
+
+        requests[0].onprogress({ lengthComputable: true, loaded: 5, total: 100 });
+        await stalledRequestFailed;
+
+        expect(requests[0].aborted).to.equal(true);
+        expect(!!requests[1].aborted).to.equal(false);
+        sinon.assert.notCalled(secondAbort);
+        sinon.assert.notCalled(secondCallbacks.error);
+    });
+
     it('should abort the intercepted replacement request when abort() is called', async () => {
         const customParametersModel = CustomParametersModel(context).getInstance();
         let originalRequest;
