@@ -35,10 +35,10 @@ import { getDodgeSettings } from '../utils/PlayerServices.js';
 /**
  * Dodge override for StreamProcessor.
  *
- * A defended stream's requests follow its plan, and members of an anonymity set must send theirs alike, so the
- * places where StreamProcessor would act on what only one member has (its cache, BOLA's state of its video, the
- * end of its own appends) answer from the plan instead. StreamProcessor calls the hooks below through its
- * instance; without the module, they keep dash.js's behavior.
+ * A defended stream's requests follow its plan, and members of an anonymity set must send theirs alike, so the places
+ * where StreamProcessor would act on what only one member has (its cache, BOLA's state of its video, the end of its own
+ * appends) answer from the plan instead. StreamProcessor calls the hooks below through its instance; without the
+ * module, they keep dash.js's behavior.
  *
  * Registered via mediaPlayer.extend('StreamProcessor', DodgeStreamProcessorOverride, true).
  */
@@ -90,8 +90,7 @@ function DodgeStreamProcessorOverride() {
     }
 
     /**
-     * BOLA's delay would hold a defended stream's request back past the wait that runs from the response, by an
-     * amount that follows BOLA's state of this video.
+     * A defended stream's request waits only the wait from the response, not BOLA's delay.
      * @return {number}
      */
     function _getDelayLoadingTime() {
@@ -113,9 +112,9 @@ function DodgeStreamProcessorOverride() {
 
     /**
      * A defended stream's timer is re-armed at each response (DodgeHandler), and the wait runs from the response. An
-     * append ends when the member's own segment has gone in, which differs between the members of an anonymity set,
-     * so its end does not re-arm the timer. Nothing re-arms a stream no defense covers at its responses, so its
-     * timer is re-armed where dash.js re-arms it, at the end of an append.
+     * append ends when the member's own segment has gone in, which differs between the members of an anonymity set, so
+     * its end does not re-arm the timer. Nothing re-arms a stream no defense covers at its responses, so its timer is
+     * re-armed where dash.js re-arms it, at the end of an append.
      * @return {boolean}
      */
     function _isScheduledByResponses() {
@@ -141,15 +140,14 @@ function DodgeStreamProcessorOverride() {
      * Prepare a defended stream for a seek within the period, before dash.js's own handling.
      *
      * Nothing buffered at the target: dash.js aborts the requests under way and the queued appends, clears the buffer
-     * whole, and asks for the init segment again. The init cycle sequence is restarted first, so every member sends
-     * all of it wherever it was in it. The DashHandler is given the target, so that the stream resumes from there
-     * init first and drops what it had queued.
+     * whole, and asks for the init segment again. The init cycle sequence is restarted first, so every member sends all
+     * of it wherever it was in it. The DashHandler is given the target, so that the stream resumes from there init
+     * first and drops what it had queued.
      *
-     * Buffer kept: the target can lie where this member has no media, so the buffer controller puts the element at
-     * the next media. The level is also reported right after dash.js's handling, since the playhead clock waits at
-     * the target for every media type to report media past it. dash.js alone reports it at a moment that depends
-     * on whether the member's buffering has completed, which differs between a shorter and a longer member, and
-     * their requests after the seek could then go out a poll apart.
+     * Buffer kept: the target can lie where this member has no media, so the buffer controller puts the element at the
+     * next media. The level is also reported right after dash.js's handling, since the playhead clock waits at the
+     * target for every media type to report media past it. dash.js alone reports it at a moment that depends on whether
+     * the member's buffering has completed, which differs between a shorter and a longer member.
      * @param {object} e
      * @return {Promise}
      */
@@ -194,8 +192,8 @@ function DodgeStreamProcessorOverride() {
     /**
      * Stream ends the media source once every stream reports its buffering completed, and the element's `ended`
      * follows. A shorter member of an anonymity set has sent its whole plan a buffer target before a longer member's
-     * playhead gets to the end of its media, so a defended stream reports it once its buffer controller no longer
-     * holds the end for the end of the plan.
+     * playhead gets to the end of its media, so a defended stream reports it once its buffer controller no longer holds
+     * the end for the end of the plan.
      * @return {boolean}
      */
     function isBufferingCompleted() {
@@ -207,9 +205,9 @@ function DodgeStreamProcessorOverride() {
 
     /**
      * dash.js prunes the media behind the playhead in the background, every bufferPruningInterval, at moments of each
-     * member's own (its playhead, and what the page keeps behind it), and a request that waited for it would go out a
-     * poll late in that member alone. A defended stream's requests follow its plan, not the buffered ranges, so it
-     * waits only for a removal that reaches the playhead or beyond, a seek's or a switch's clear.
+     * member's own (its playhead, and what the page keeps behind it). A defended stream's requests follow its plan, not
+     * the buffered ranges, so it waits only for a removal that reaches the playhead or beyond, a seek's or a switch's
+     * clear.
      * @return {boolean}
      */
     function _shouldWaitForPruning() {

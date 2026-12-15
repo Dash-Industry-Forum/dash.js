@@ -117,6 +117,10 @@ module.exports = function (config) {
         // if true, Karma captures browsers, runs the tests and exits
         singleRun: true,
 
+        // how long Karma waits for a message from a browser before dropping it: Karma's client can send results 50 at
+        // a time, and 50 of the Dodge set simulations take several minutes
+        browserNoActivityTimeout: 600000,
+
         // Concurrency level
         // how many browser should be started simultaneous
         concurrency: 1

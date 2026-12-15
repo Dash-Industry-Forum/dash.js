@@ -35,34 +35,29 @@ let warnedBase = false;
 let warnedRandom = false;
 
 /**
- * If this is a Dodge request and `dodge.paddingLengthBase` is non-zero, extend
- * the `padding` query parameter that was already merged into the URL so that
- * the approximate HTTP/1.1 wire size of the request equals
+ * If this is a Dodge request and `dodge.paddingLengthBase` is non-zero, extend the `padding` query parameter that was
+ * already merged into the URL so that the approximate HTTP/1.1 wire size of the request equals
  * `paddingLengthBase + Math.round(Math.random() * paddingLengthRandom)`.
  *
- * Wire size is approximated as: URL length + sum of header char counts
- * for each header. This covers the request line and all headers, capturing the
- * two components that vary across Dodge cycles (URL and Range header length).
+ * Wire size is approximated as: URL length + sum of header char counts for each header. This covers the request line
+ * and all headers, capturing the two components that vary across Dodge cycles (URL and Range header length).
  *
- * The URL is resolved against the document before it is measured, so every
- * request is measured on the same footing. A page may hand `attachSource` a
- * relative manifest URL, and that request arrives here written the way the page
- * wrote it. Measuring it as written would leave out the host, which the wire
- * carries in a `Host` header either way, so it would go out shorter than an
- * absolute request padded to the same target.
+ * The URL is resolved against the document before it is measured, so every request is measured on the same footing. A
+ * page may hand `attachSource` a relative manifest URL, and that request arrives here written the way the page wrote
+ * it.
  *
- * padSelectedRequest calls it, for the loader overrides, for the requests
- * DodgeHandler.shouldPadRequest() selects: every request of a defended source.
+ * padSelectedRequest calls it, for the loader overrides, for the requests DodgeHandler.shouldPadRequest() selects:
+ * every request of a defended source.
  *
- * A target is drawn from [paddingLengthBase, paddingLengthBase + paddingLengthRandom],
- * so only a request no longer than paddingLengthBase, its padding parameter included,
- * reaches every draw; a longer one goes out at its own length on some draws or all.
+ * A target is drawn from [paddingLengthBase, paddingLengthBase + paddingLengthRandom], so only a request no longer than
+ * paddingLengthBase, its padding parameter included, reaches every draw; a longer one goes out at its own length on
+ * some draws or all.
  *
  * @param {Object} commonMediaRequest - The CommonMediaRequest about to be sent.
  * @param {Object} settings - dash.js Settings instance.
  * @param {Object} logger - Logger instance for warnings.
- * @returns {boolean} False when the request's own length could reach the wire: it is
- *          longer than paddingLengthBase, or its URL could not be resolved.
+ * @returns {boolean} False when the request's own length could reach the wire: it is longer than paddingLengthBase, or
+ *          its URL could not be resolved.
  */
 export function applyRequestPadding(commonMediaRequest, settings, logger) {
     const dodgeSettings = settings.get().dodge || {};
@@ -88,12 +83,9 @@ export function applyRequestPadding(commonMediaRequest, settings, logger) {
         return true;
     }
 
-    // Approximate the HTTP/1.1 wire size: URL length (request line) plus all
-    // headers. Each header contributes key.length + ': '.length + value.length
-    // + '\r\n'.length = key.length + value.length + 4 bytes.
-    // Resolve first: a relative URL measured as written omits the host, and
-    // `new URL` with no base throws on one outright, which would skip the
-    // padding for that request entirely.
+    // Approximate the HTTP/1.1 wire size: URL length (request line) plus all headers. Each header contributes
+    // key.length + ': '.length + value.length + '\r\n'.length = key.length + value.length + 4 bytes. Resolve first: a
+    // relative URL measured as written omits the host, and `new URL` with no base throws on one outright.
     let resolved;
     try {
         resolved = new URL(commonMediaRequest.url, window.location.href);
@@ -103,16 +95,14 @@ export function applyRequestPadding(commonMediaRequest, settings, logger) {
         return false;
     }
 
-    // A blob: or data: source never leaves the browser, so there is no wire
-    // size to normalize - and browsers refuse a blob: URL that carries a query
-    // string, so padding it would turn the manifest load into a network error.
+    // A blob: or data: source never leaves the browser, so there is no wire size to normalize - and browsers refuse a
+    // blob: URL that carries a query string.
     if (resolved.protocol === 'blob:' || resolved.protocol === 'data:') {
         return true;
     }
 
-    // HTTPLoader._addPathwayCloningParameters() re-appends request.queryParams
-    // on every attempt, so a retried request arrives carrying one copy of the
-    // cache-busting parameter per attempt. Collapse them before measuring.
+    // HTTPLoader._addPathwayCloningParameters() re-appends request.queryParams on every attempt, so a retried request
+    // arrives carrying one copy of the cache-busting parameter per attempt. Collapse them before measuring.
     const current = resolved.searchParams.get(queryParam) || '';
     if (current) {
         resolved.searchParams.set(queryParam, current);
@@ -140,14 +130,12 @@ export function applyRequestPadding(commonMediaRequest, settings, logger) {
         return size <= paddingLengthBase;
     }
 
-    // Extend the padding query param in the URL by appending zeros.
-    // When the param doesn't already exist (e.g. the manifest request, or an
-    // absolute URL that was not built by Dodge), adding it introduces overhead
-    // (?key= or &key=) that must be subtracted from the zeros count.
+    // Extend the padding query param in the URL by appending zeros. When the param doesn't already exist (e.g. the
+    // manifest request, or an absolute URL that was not built by Dodge), adding it introduces overhead (?key= or &key=)
+    // that must be subtracted from the zeros count.
     //
-    // The resolved URL is what goes back on the request, so a relative one is
-    // rewritten absolute. It addresses the same resource, and it is what the
-    // size above was measured from.
+    // The resolved URL is what goes back on the request, so a relative one is rewritten absolute. It addresses the same
+    // resource, and it is what the size above was measured from.
     resolved.searchParams.set(queryParam, current);
 
     const overhead = resolved.toString().length - resolvedUrl.length;

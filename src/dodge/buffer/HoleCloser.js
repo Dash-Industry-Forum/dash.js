@@ -29,28 +29,24 @@
  *  POSSIBILITY OF SUCH DAMAGE.
  */
 
-// Already a dash.js dependency (BoxParser, the MSS module); it parses MP4 boxes into
-// objects with named fields and writes them back (isoFile.write()), recomputing sizes.
+// Already a dash.js dependency (BoxParser, the MSS module); it parses MP4 boxes into objects with named fields and
+// writes them back (isoFile.write()), recomputing sizes.
 import ISOBoxer from 'codem-isoboxer';
 
 /**
  * Closing a hole in the video buffer before the decoder reaches it.
  *
- * Encodes at different qualities do not share frame boundaries, so a segment
- * that follows one from another quality can start a few frames after the buffer
- * ends. Some browsers (e.g., Chrome) do not read across holes longer than a
- * couple of frames; instead, they wait for a seek, and the seek holds the
- * playhead for >100ms, including sound, while the pipeline restarts. A segment
- * that would start after the buffer's end therefore has its first frame moved
- * back to that end before it is appended: its decode time earlier and its duration
- * longer by the hole. Every other frame keeps its time, so sound and picture stay
- * in step, and the frame simply shows a little early, where the previous one
- * would otherwise have been held. The bytes on the wire are untouched.
+ * Encodes at different qualities do not share frame boundaries, so a segment that follows one from another quality can
+ * start a few frames after the buffer ends. Some browsers (e.g., Chrome) do not read across holes longer than a couple
+ * of frames; instead, they wait for a seek, and the seek holds the playhead for >100ms, including sound, while the
+ * pipeline restarts. A segment that would start after the buffer's end therefore has its first frame moved back to that
+ * end before it is appended: its decode time earlier and its duration longer by the hole. Every other frame keeps its
+ * time, so sound and picture stay in step, and the frame simply shows a little early, where the previous one would
+ * otherwise have been held. The bytes on the wire are untouched.
  */
 
-// ISO/IEC 14496-12 8.8.8: the run carries a duration for each sample.
-// Bit 0x100 of trun.flags: each trun entry has its own sample_duration
-// (else tfhd's or trex's default applies).
+// ISO/IEC 14496-12 8.8.8: the run carries a duration for each sample. Bit 0x100 of trun.flags: each trun entry has its
+// own sample_duration (else tfhd's or trex's default applies).
 const TRUN_SAMPLE_DURATION_PRESENT = 0x000100;
 
 // Parses bytes into codem-isoboxer's tree; null when the bytes are not a complete, readable MP4.
@@ -90,12 +86,10 @@ function _toBufferSeconds(presentationInTicks, opts) {
 }
 
 /**
- * The media timescale, trex's default sample duration, and the edit list's
- * media time (the offset taken out of every presentation time) of an init
- * segment's first track.
+ * The media timescale, trex's default sample duration, and the edit list's media time (the offset taken out of every
+ * presentation time) of an init segment's first track.
  *
- * Called once per representation's init segment (cached by the caller);
- * the result feeds both functions below.
+ * Called once per representation's init segment (cached by the caller); the result feeds both functions below.
  *
  * @param {ArrayBuffer|Uint8Array} data - An initialization segment.
  * @returns {{timescale: number, defaultSampleDurationInTicks: (number|null), presentationOffsetInTicks: number}|null}
@@ -110,8 +104,8 @@ export function readTrackTiming(data) {
     }
     const elst = isoFile.fetch('elst');
     const edits = elst ? elst.entries : [];
-    // Only "no edit list" or "one edit with a media_time >= 0" are handled; media_time -1 is an empty edit
-    // (a delay before the track starts), which browsers apply differently. null makes the caller skip closing.
+    // Only "no edit list" or "one edit with a media_time >= 0" are handled; media_time -1 is an empty edit (a delay
+    // before the track starts), which browsers apply differently. null makes the caller skip closing.
     if (edits.length > 1 || (edits.length === 1 && edits[0].media_time < 0)) {
         return null;
     }
@@ -125,16 +119,13 @@ export function readTrackTiming(data) {
 }
 
 /**
- * Move a media segment that would begin inside a buffered range later, every
- * frame by the same amount, so that it begins at that range's end: the
- * overlap a quality overwrite brings where the next quality's segments start
- * earlier. The frames keep their durations and their order; the segment shows up to
- * `maxShiftInSeconds` late, and the next one, which is not moved, begins that much
- * before its end. The data does not move, since no box changes size.
+ * Move a media segment that would begin inside a buffered range later, every frame by the same amount, so that it
+ * begins at that range's end: the overlap a quality overwrite brings where the next quality's segments start earlier.
+ * The frames keep their durations and their order; the segment shows up to `maxShiftInSeconds` late, and the next one,
+ * which is not moved, begins that much before its end. The data does not move, since no box changes size.
  *
- * The opposite case to closeHoleBefore: the new segment starts BEFORE the buffer's
- * end (overlap), so it is delayed as a whole by rewriting tfdt alone. Used only after
- * a quality overwrite, once playback has begun.
+ * The opposite case to closeHoleBefore: the new segment starts BEFORE the buffer's end (overlap), so it is delayed as a
+ * whole by rewriting tfdt alone. Used only after a quality overwrite, once playback has begun.
  *
  * @param {ArrayBuffer|Uint8Array} data - One media segment of one track.
  * @param {Object} opts
@@ -142,8 +133,8 @@ export function readTrackTiming(data) {
  * @param {number} opts.timestampOffset - The SourceBuffer's timestampOffset, in seconds.
  * @param {Array<Array<number>>} opts.ranges - The SourceBuffer's buffered ranges, as [start, end] in seconds.
  * @param {number} opts.maxShiftInSeconds - The widest overlap to move away.
- * @param {number} [opts.defaultSampleDurationInTicks] - trex's default, used when neither the trun nor the tfhd
- *        carries one.
+ * @param {number} [opts.defaultSampleDurationInTicks] - trex's default, used when neither the trun nor the tfhd carries
+ *        one.
  * @param {number} [opts.presentationOffsetInTicks] - The edit list's media time (`readTrackTiming`).
  * @returns {{bytes: Uint8Array, startInSeconds: number, shiftInSeconds: number}|null} The rewritten segment, where its
  *          earliest frame was shown before and how far it moved; null when it does not begin inside a buffered range,
@@ -157,8 +148,7 @@ export function shiftToBufferEnd(data, opts) {
     const truns = isoFile.fetchAll('trun');
     const tfhd = isoFile.fetch('tfhd');
     const tfdt = isoFile.fetch('tfdt');
-    // Only the plain DASH layout (one moof, one traf, one non-empty trun,
-    // a tfhd and a tfdt) is rewritten.
+    // Only the plain DASH layout (one moof, one traf, one non-empty trun, a tfhd and a tfdt) is rewritten.
     if (isoFile.fetchAll('moof').length !== 1 || isoFile.fetchAll('traf').length !== 1 || truns.length !== 1 || !tfhd ||
             !tfdt || truns[0].sample_count === 0) {
         return null;
@@ -180,25 +170,23 @@ export function shiftToBufferEnd(data, opts) {
     const range = opts.ranges.find(([s, e]) => startInSeconds > s && startInSeconds < e);
     // How far the segment must move to start exactly at that range's end.
     const shiftInTicks = range ? Math.round((range[1] - startInSeconds) * opts.timescale) : 0;
-    // Refuse: no overlap (0 ticks), an overlap wider than maxShiftInSeconds, or a
-    // 32-bit (version 0) tfdt that would overflow.
+    // Refuse: no overlap (0 ticks), an overlap wider than maxShiftInSeconds, or a 32-bit (version 0) tfdt that would
+    // overflow.
     if (shiftInTicks < 1 || range[1] - startInSeconds > opts.maxShiftInSeconds ||
             (tfdt.version === 0 && tfdt.baseMediaDecodeTime + shiftInTicks > 0xffffffff)) {
         return null;
     }
-    // Every frame moves later by the shift because all decode times derive from tfdt;
-    // no size changes.
+    // Every frame moves later by the shift because all decode times derive from tfdt; no size changes.
     tfdt.baseMediaDecodeTime += shiftInTicks;
     return { bytes: new Uint8Array(isoFile.write()), startInSeconds, shiftInSeconds: shiftInTicks / opts.timescale };
 }
 
 /**
- * Move a media segment's first frame back to the end of the buffered range it
- * follows, when it would start after that end by no more than `maxGapInSeconds`.
+ * Move a media segment's first frame back to the end of the buffered range it follows, when it would start after that
+ * end by no more than `maxGapInSeconds`.
  *
- * The hole case: the new segment starts AFTER the buffer's end. Fix: start its
- * first frame earlier by the hole (tfdt - hole) and make that frame longer by the
- * hole, so every later frame keeps its time.
+ * The hole case: the new segment starts AFTER the buffer's end. Fix: start its first frame earlier by the hole (tfdt -
+ * hole) and make that frame longer by the hole, so every later frame keeps its time.
  *
  * @param {ArrayBuffer|Uint8Array} data - One media segment of one track.
  * @param {Object} opts
@@ -206,11 +194,11 @@ export function shiftToBufferEnd(data, opts) {
  * @param {number} opts.timestampOffset - The SourceBuffer's timestampOffset, in seconds.
  * @param {Array<Array<number>>} opts.ranges - The SourceBuffer's buffered ranges, as [start, end] in seconds.
  * @param {number} opts.maxGapInSeconds - The widest hole to close; a wider one is a gap in the content.
- * @param {number} [opts.defaultSampleDurationInTicks] - trex's default, used when neither the trun nor the tfhd
- *        carries one.
+ * @param {number} [opts.defaultSampleDurationInTicks] - trex's default, used when neither the trun nor the tfhd carries
+ *        one.
  * @param {number} [opts.presentationOffsetInTicks] - The edit list's media time (`readTrackTiming`).
- * @returns {{bytes: Uint8Array, gapInSeconds: number}|null} The rewritten segment and the hole it closed, or null
- *          when there is nothing to close or the segment is not in a shape this can rewrite.
+ * @returns {{bytes: Uint8Array, gapInSeconds: number}|null} The rewritten segment and the hole it closed, or null when
+ *          there is nothing to close or the segment is not in a shape this can rewrite.
  */
 export function closeHoleBefore(data, opts) {
     const isoFile = _parseForRewrite(data);
@@ -222,16 +210,15 @@ export function closeHoleBefore(data, opts) {
     const truns = isoFile.fetchAll('trun');
     const tfhd = isoFile.fetch('tfhd');
     const tfdt = isoFile.fetch('tfdt');
-    // Plain DASH layout only. saio (auxiliary info offsets, used by encryption) would
-    // point at moved bytes.
+    // Plain DASH layout only. saio (auxiliary info offsets, used by encryption) would point at moved bytes.
     if (moofs.length !== 1 || trafs.length !== 1 || truns.length !== 1 || !tfhd || !tfdt || isoFile.fetch('saio')) {
         return null;
     }
     const moof = moofs[0];
     const trun = truns[0];
-    // The samples' data must be addressed from the moof's start, which a longer run moves.
-    // The trun may grow below (a duration per frame added), shifting mdat; data_offset can be corrected, an
-    // absolute base_data_offset in the tfhd could not without more rewriting, so such segments are refused.
+    // The samples' data must be addressed from the moof's start, which a longer run moves. The trun may grow below (a
+    // duration per frame added), shifting mdat; data_offset can be corrected, an absolute base_data_offset in the tfhd
+    // could not without more rewriting, so such segments are refused.
     if (tfhd.base_data_offset !== undefined || trun.data_offset === undefined || trun.sample_count === 0) {
         return null;
     }
@@ -245,9 +232,9 @@ export function closeHoleBefore(data, opts) {
     // Each frame's duration, explicit or default.
     const durationsInTicks = samples.map((sample) => (hasDurations ? sample.sample_duration : fallbackDurationInTicks));
 
-    // The first sample has to be the first shown, since it is the one moved back.
-    // Lengthening frame 0 only fills the hole if frame 0 is also the first frame displayed; with B-frames, a
-    // later frame could display earlier, and then the segment is refused (left to the gap controller's seek).
+    // The first sample has to be the first shown, since it is the one moved back. Lengthening frame 0 only fills the
+    // hole if frame 0 is also the first frame displayed; with B-frames, a later frame could display earlier, and then
+    // the segment is refused (left to the gap controller's seek).
     let firstShownInTicks = Infinity;
     let decodeTimeInTicks = tfdt.baseMediaDecodeTime;
     for (let i = 0; i < samples.length; i++) {
@@ -262,8 +249,8 @@ export function closeHoleBefore(data, opts) {
 
     // Where the browser would place the segment.
     const startInSeconds = _toBufferSeconds(firstShownInTicks, opts);
-    // Find the end of the buffered range just before the segment; if the segment starts inside a
-    // range, there is no hole to close (an overlap is shiftToBufferEnd's case).
+    // Find the end of the buffered range just before the segment; if the segment starts inside a range, there is no
+    // hole to close (an overlap is shiftToBufferEnd's case).
     let bufferEndInSeconds = -Infinity;
     for (const [s, e] of opts.ranges) {
         if (startInSeconds >= s && startInSeconds < e) {
@@ -274,23 +261,20 @@ export function closeHoleBefore(data, opts) {
         }
     }
     const gapInTicks = Math.round((startInSeconds - bufferEndInSeconds) * opts.timescale);
-    // Refuse: nothing buffered before it, no hole (under a tick), a hole wider than maxGapInSeconds
-    // (a real gap in the content, not a representation change), a tfdt that would go negative, or a 32-bit
-    // duration overflow.
+    // Refuse: nothing buffered before it, no hole (under a tick), a hole wider than maxGapInSeconds (a real gap in the
+    // content, not a representation change), a tfdt that would go negative, or a 32-bit duration overflow.
     if (!isFinite(bufferEndInSeconds) || gapInTicks < 1 || startInSeconds - bufferEndInSeconds > opts.maxGapInSeconds ||
             gapInTicks > tfdt.baseMediaDecodeTime || durationsInTicks[0] + gapInTicks > 0xffffffff) {
         return null;
     }
 
-    // The first sample starts earlier by the hole and lasts longer by it, so every later
-    // sample keeps its decode and presentation time. Remember the moof's size before the
-    // edit, to measure how much the trun grows.
+    // The first sample starts earlier by the hole and lasts longer by it, so every later sample keeps its decode and
+    // presentation time. Remember the moof's size before the edit, to measure how much the trun grows.
     const moofSizeInBytes = moof.size;
     tfdt.baseMediaDecodeTime -= gapInTicks;
     if (!hasDurations) {
-        // Give every sample a duration of its own, so that the first can differ.
-        // Sets the flag and writes each frame's default duration explicitly (4
-        // more bytes per frame in trun).
+        // Give every sample a duration of its own, so that the first can differ. Sets the flag and writes each frame's
+        // default duration explicitly (4 more bytes per frame in trun).
         trun.flags |= TRUN_SAMPLE_DURATION_PRESENT;
         samples.forEach((sample, i) => {
             sample.sample_duration = durationsInTicks[i];
@@ -298,9 +282,9 @@ export function closeHoleBefore(data, opts) {
     }
     // Frame 0 lasts longer by the hole, so frame 1 starts exactly where it did before.
     samples[0].sample_duration = durationsInTicks[0] + gapInTicks;
-    // The run grew by a duration per sample, and the data it points at moved as far.
-    // getLength() recomputes the moof's size with the edits; data_offset is relative to the moof's start,
-    // so it grows by the same number of bytes the moof grew (0 when the durations were already there).
+    // The run grew by a duration per sample, and the data it points at moved as far. getLength() recomputes the moof's
+    // size with the edits; data_offset is relative to the moof's start, so it grows by the same number of bytes the
+    // moof grew (0 when the durations were already there).
     trun.data_offset += moof.getLength() - moofSizeInBytes;
     return { bytes: new Uint8Array(isoFile.write()), gapInSeconds: gapInTicks / opts.timescale };
 }

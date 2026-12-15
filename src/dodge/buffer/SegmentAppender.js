@@ -34,29 +34,25 @@ import { getBufferedRanges, toRangePairs } from './BufferRanges.js';
 import Constants from '../../streaming/constants/Constants.js';
 import { HTTPRequest } from '../../streaming/vo/metrics/HTTPRequest.js';
 
-// How far short of a segment's start the playhead must be, once playback is
-// under way, for a better copy of it to go in. Some browsers (e.g., Chrome)
-// decode ahead of the playhead, and replacing frames they have already read
-// pause the picture until a keyframe it can use arrives.
+// How far short of a segment's start the playhead must be, once playback is under way, for a better copy of it to go
+// in. Some browsers (e.g., Chrome) decode ahead of the playhead, and replacing frames they have already read pause the
+// picture until a keyframe it can use arrives.
 const UPGRADE_LEAD_IN_SECONDS = 0.5;
 
-// How far ahead of the playhead an overlap a quality overwrite brings is moved
-// away, at least. Some browsers' (e.g., Chrome's) video streams read ahead of the
-// playhead, and while playback stalls they read the whole buffer, which then holds
-// up to the stall threshold, so the lead is at least that (_getOverlapLeadInSeconds);
-// further ahead, MSE takes out the overlapped frames before the stream has read
-// them, and nothing is lost but those frames.
+// How far ahead of the playhead an overlap a quality overwrite brings is moved away, at least. Some browsers' (e.g.,
+// Chrome's) video streams read ahead of the playhead, and while playback stalls they read the whole buffer, which then
+// holds up to the stall threshold, so the lead is at least that (_getOverlapLeadInSeconds); further ahead, MSE takes
+// out the overlapped frames before the stream has read them, and nothing is lost but those frames.
 const OVERLAP_LEAD_IN_SECONDS = 2;
 
-// The widest overlap moved away. Representations whose segments start at different
-// frames overlap by a few frames on a quality override; a wider overlap is not one,
-// and moving a segment that far would put its picture behind the sound.
+// The widest overlap moved away. Representations whose segments start at different frames overlap by a few frames on a
+// quality override; a wider overlap is not one, and moving a segment that far would put its picture behind the sound.
 const OVERLAP_SHIFT_MAX_IN_SECONDS = 0.25;
 
 // The DOMException code of a QuotaExceededError, as BufferController reads it off a failed append.
 const QUOTA_EXCEEDED_ERROR_CODE = 22;
-// How long an append the SourceBuffer still has no room for waits, after the media behind the playhead was cleared
-// for it, before it is tried again: the playhead has moved on and more is behind it.
+// How long an append the SourceBuffer still has no room for waits, after the media behind the playhead was cleared for
+// it, before it is tried again: the playhead has moved on and more is behind it.
 const QUOTA_RETRY_IN_MS = 1000;
 // What is kept behind the playhead when the SourceBuffer has no room, at least: the least dash.js keeps after a
 // QuotaExceededError (BufferController._handleQuotaExceededError's bufferToKeep). The segment at the playhead is kept
@@ -67,16 +63,15 @@ const QUOTA_KEEP_BEHIND_IN_SECONDS = 1;
  * How a defended stream's segments go into its SourceBuffer, for DodgeBufferControllerOverride.
  *
  * - Releases and init segments are appended one at a time, in the order they were released: the event bus does not
- *   await its handlers, so a flush that releases several segments starts every handler back to back. Each goes to
- *   the SourceBuffer only once it is idle (_handOverWhenIdle), and again where it has no room
- *   (_appendAgainWhileNoRoom).
+ *   await its handlers, so a flush that releases several segments starts every handler back to back. Each goes to the
+ *   SourceBuffer only once it is idle (_handOverWhenIdle), and again where it has no room (_appendAgainWhileNoRoom).
  * - A quality override's media goes in between its own representation's init segment and the home representation's
- *   (_appendMediaFragment). Init segments are cached here for it, an alternate representation's without being
- *   appended. dash.js's own init cache, which a defended stream never appends from, is read only where this one
- *   lacks a segment (its `cacheInitSegments` setting on).
- * - A video segment that would start a few frames after the buffer's end, where a quality override or the encode
- *   leaves a hole, has its first frame moved back to that end before it is appended (buffer/HoleCloser.js), so the
- *   decoder plays across and no seek, with its pause, is needed; an overlap near the playhead is moved later.
+ *   (_appendMediaFragment). Init segments are cached here for it, an alternate representation's without being appended.
+ *   dash.js's own init cache, which a defended stream never appends from, is read only where this one lacks a segment
+ *   (its `cacheInitSegments` setting on).
+ * - A video segment that would start a few frames after the buffer's end, where a quality override or the encode leaves
+ *   a hole, has its first frame moved back to that end before it is appended (buffer/HoleCloser.js), so the decoder
+ *   plays across and no seek, with its pause, is needed; an overlap near the playhead is moved later.
  * - A better copy of a segment the runtime fetched again goes in place of the buffered one (appendUpgrade).
  *
  * A clear of the buffer starts a new generation (cut): what was chained before it is not appended after it.
@@ -94,8 +89,8 @@ const QUOTA_KEEP_BEHIND_IN_SECONDS = 1;
  * @param {function(): number} deps.getNominalDurationInSeconds
  * @param {function(number): number} deps.getNominalStartInSeconds
  * @param {function(Object): void} deps.onReleaseAppendBegin - A release's append is about to begin.
- * @param {function(number): void} deps.onUpgradeAppended - What a better copy added to where the buffer at the
- *        playhead ends, once it is in.
+ * @param {function(number): void} deps.onUpgradeAppended - What a better copy added to where the buffer at the playhead
+ *        ends, once it is in.
  * @param {function(string): void} deps.setLastInitializedRepresentation
  * @returns {Object}
  */
@@ -207,8 +202,8 @@ export function createSegmentAppender(deps) {
     }
 
     /**
-     * Whether an append's error is this module's to answer: a QuotaExceededError of a chunk the chain handed over, in
-     * a defended stream, which is appended again (_appendAgainWhileNoRoom) with the buffer targets left as they are.
+     * Whether an append's error is this module's to answer: a QuotaExceededError of a chunk the chain handed over, in a
+     * defended stream, which is appended again (_appendAgainWhileNoRoom) with the buffer targets left as they are.
      * Every other error is dash.js's, an append dash.js makes itself (an init segment from its cache) included.
      * @param {Object} e - BufferController's append result, with its error.
      * @returns {boolean}
@@ -224,8 +219,8 @@ export function createSegmentAppender(deps) {
     }
 
     // The buffer has been cleared: what was chained before is not appended, and what the SourceBuffer had no room for
-    // is not tried again. SourceBufferSink.abort() drops the appends queued behind the one in progress without
-    // settling them, so what is appended next does not wait for what was chained before.
+    // is not tried again. SourceBufferSink.abort() drops the appends queued behind the one in progress without settling
+    // them, so what is appended next does not wait for what was chained before.
     function cut() {
         appendGeneration += 1;
         appendChain = Promise.resolve();
@@ -258,28 +253,25 @@ export function createSegmentAppender(deps) {
     }
 
     /**
-     * A release's append. Where the chunk carries a homeRepresentationId (a quality
-     * override), the media bytes come from an alternate representation and need
-     * that representation's init segment.
+     * A release's append. Where the chunk carries a homeRepresentationId (a quality override), the media bytes come
+     * from an alternate representation and need that representation's init segment.
      *
      * Sandwich the media append between changeType() + init segment switches:
      *   changeType(alt) -> append(altInit) -> append(media)
      *   -> changeType(home) -> append(homeInit)
      *
-     * The changeType() calls reset the SourceBuffer's parser state to
-     * WAITING_FOR_SEGMENT so each init is parsed as an initialization segment
-     * rather than as a (malformed) media segment.
+     * The changeType() calls reset the SourceBuffer's parser state to WAITING_FOR_SEGMENT so each init is parsed as an
+     * initialization segment rather than as a (malformed) media segment.
      *
-     * Stalls if either init is missing. When changeType is available
-     * (capability supported AND setting enabled), wraps the sandwich with
-     * changeType calls; otherwise appends init/media/init without them.
+     * Stalls if either init is missing. When changeType is available (capability supported AND setting enabled), wraps
+     * the sandwich with changeType calls; otherwise appends init/media/init without them.
      */
     async function _appendMediaFragment(e, generation) {
         const isCut = () => generation !== appendGeneration;
         const chunk = e.chunk;
         if (chunk && chunk.representation && chunk.segmentType === HTTPRequest.MEDIA_SEGMENT_TYPE) {
-            // A fresh append of this index replaces whatever copy was there; _closeHole and _shiftOverlap below mark
-            // it moved if they rewrite this copy.
+            // A fresh append of this index replaces whatever copy was there; _closeHole and _shiftOverlap below mark it
+            // moved if they rewrite this copy.
             appendedCopies.set(chunk.index, { bandwidth: chunk.representation.bandwidth, isMovedBack: false });
         }
 
@@ -316,18 +308,14 @@ export function createSegmentAppender(deps) {
                     return;
                 }
 
-                // That append made StreamProcessor record the alternate
-                // representation as the one the SourceBuffer is initialized for,
-                // and start the schedule timer. Put the home representation back
-                // before yielding again: a tick that ran now would see the home
-                // representation as needing an init segment, find its init cycles
-                // used up, and replay the whole sequence on the wire. This runs in
-                // the microtask that follows the append, so it lands ahead of the
-                // timer. The home init append below records the same thing again.
+                // That append made StreamProcessor record the alternate representation as the one the SourceBuffer is
+                // initialized for, and start the schedule timer. Put the home representation back before yielding
+                // again, so that the next tick sees the home representation as initialized. This runs in the microtask
+                // that follows the append, so it lands ahead of the timer. The home init append below records the same
+                // thing again.
                 setLastInitializedRepresentation(homeRepId);
 
-                // Quality-override media (a segment fetched from a sibling representation)
-                // gets hole closing too.
+                // Quality-override media (a segment fetched from a sibling representation) gets hole closing too.
                 await _appendWithRoom(() => {
                     const overrideChunk = _closeHole(chunk);
                     onReleaseAppendBegin(e.request);
@@ -346,8 +334,8 @@ export function createSegmentAppender(deps) {
             return;
         }
 
-        // The normal path: every media segment goes through _closeHole
-        // (a no-op unless video, defended, and a hole or overlap).
+        // The normal path: every media segment goes through _closeHole (a no-op unless video, defended, and a hole or
+        // overlap).
         return _appendWithRoom(() => {
             const appendedChunk = _closeHole(chunk);
             onReleaseAppendBegin(e.request);
@@ -356,8 +344,8 @@ export function createSegmentAppender(deps) {
     }
 
     /**
-     * Append a chunk of the chain once the SourceBuffer is idle, and again while it
-     * has no room for it (_appendAgainWhileNoRoom). `prepare` gives the chunk, once.
+     * Append a chunk of the chain once the SourceBuffer is idle, and again while it has no room for it
+     * (_appendAgainWhileNoRoom). `prepare` gives the chunk, once.
      *
      * @param {function(): Object} prepare - Gives the chunk to append.
      * @param {Object|null} request - The request that fetched it.
@@ -380,9 +368,8 @@ export function createSegmentAppender(deps) {
     }
 
     /**
-     * Hand a chunk of the chain to the SourceBuffer, marked as the chain's while
-     * its append is under way, so that takesAppendedError takes over a
-     * QuotaExceededError of the chain's chunks alone. An init segment's chunk is
+     * Hand a chunk of the chain to the SourceBuffer, marked as the chain's while its append is under way, so that
+     * takesAppendedError takes over a QuotaExceededError of the chain's chunks alone. An init segment's chunk is
      * appended again as the same object, so the marks are counted.
      *
      * @param {Object} chunk - The chunk.
@@ -407,12 +394,12 @@ export function createSegmentAppender(deps) {
 
     /**
      * Where a clear for room ends: QUOTA_KEEP_BEHIND_IN_SECONDS behind the playhead, and before the segment the
-     * playhead plays. MSE's removal runs on to the next keyframe after the end of the range it is given, so a clear
-     * ending inside that segment would take its frames out to its end, and the picture would skip a segment. dash.js's
-     * own clear keeps it (getClearRanges, from the start time of the request at the playhead). A segment's first frame
-     * sits within half a segment of its nominal start, so the segment the playhead plays begins after the nominal start
-     * of the segment that holds the time half a segment before the playhead, less half a segment: the clear ends there,
-     * where the next keyframe is that segment's or an earlier one's.
+     * playhead plays. MSE's removal runs on to the next keyframe after the end of the range it is given, so ending the
+     * clear before that segment keeps all of its frames. dash.js's own clear keeps it (getClearRanges, from the start
+     * time of the request at the playhead). A segment's first frame sits within half a segment of its nominal start, so
+     * the segment the playhead plays begins after the nominal start of the segment that holds the time half a segment
+     * before the playhead, less half a segment: the clear ends there, where the next keyframe is that segment's or an
+     * earlier one's.
      * @param {number} playheadInSeconds
      * @return {number}
      * @private
@@ -431,26 +418,22 @@ export function createSegmentAppender(deps) {
     /**
      * Append again a chunk the SourceBuffer had no room for.
      *
-     * dash.js answers a QuotaExceededError by lowering the buffer targets for good,
-     * stopping the scheduler, and resuming at the segment that did not fit. When
-     * the error comes depends on a member's own bytes, so the members of a set
-     * would schedule apart from then on. For a defended stream, the media behind
-     * the playhead is cleared but for the segment at the playhead and at least
-     * QUOTA_KEEP_BEHIND_IN_SECONDS, which changes nothing a request waits on, and
-     * the chunk is tried again, at once and then every QUOTA_RETRY_IN_MS while
-     * there is still no room.
+     * dash.js answers a QuotaExceededError by lowering the buffer targets for good, stopping the scheduler, and
+     * resuming at the segment that did not fit. When the error comes depends on a member's own bytes, so the members of
+     * a set would schedule apart from then on. For a defended stream, the media behind the playhead is cleared but for
+     * the segment at the playhead and at least QUOTA_KEEP_BEHIND_IN_SECONDS, which changes nothing a request waits on,
+     * and the chunk is tried again, at once and then every QUOTA_RETRY_IN_MS while there is still no room.
      *
-     * Meanwhile the chain holds what comes after the chunk, and the plan keeps
-     * its timing: the scheduler reads the mock buffer, which credits a segment
-     * from its release (DodgeBufferControllerOverride). Only the real playhead
-     * can run out.
+     * Meanwhile the chain holds what comes after the chunk, and the plan keeps its timing: the scheduler reads the mock
+     * buffer, which credits a segment from its release (DodgeBufferControllerOverride). Only the real playhead can run
+     * out.
      */
     async function _appendAgainWhileNoRoom(chunk, bytes, request, isCut) {
         let isNoRoomLogged = false;
         for (let tries = 0; chunk && quotaRejected.has(chunk); tries++) {
             quotaRejected.delete(chunk);
-            // At once, so that a chunk kept to be appended again later, an init segment's, has its bytes whatever
-            // ends the tries.
+            // At once, so that a chunk kept to be appended again later, an init segment's, has its bytes whatever ends
+            // the tries.
             chunk.bytes = bytes;
             if (isCut()) {
                 return;
@@ -467,8 +450,8 @@ export function createSegmentAppender(deps) {
             const canClear = ranges.length > 0 && ranges[0][0] < behindEndInSeconds;
             if (!canClear && !ranges.some(range => range[1] > playheadInSeconds) && !isNoRoomLogged) {
                 // Nothing behind the playhead to clear and nothing ahead of it to play: the stream's own media will
-                // make no room. dash.js's answer would lower its buffer targets for good at this member's own moment,
-                // so the chain holds the segment and tries again while the plan goes on, until a seek or a switch.
+                // make no room. The chain holds the segment and tries again while the plan goes on, until a seek or a
+                // switch.
                 isNoRoomLogged = true;
                 logger.error('The SourceBuffer has no room for ' + type + ' segment ' + chunk.index + ' with nothing ' +
                     'buffered around the playhead; holding it and trying again every ' + QUOTA_RETRY_IN_MS + ' ms');
@@ -487,10 +470,10 @@ export function createSegmentAppender(deps) {
 
     // SourceBufferSink.abort(), which every quality switch calls, empties the sink's queue of appends without settling
     // them, and the chain waits for each append it hands over. An append handed over while the SourceBuffer is busy
-    // (dash.js's pruning removes media every bufferPruningInterval) waits in that queue and could be dropped there, the
-    // chain then waiting for good; handed over once the SourceBuffer is idle it begins at once, and an abort waits for
-    // it to end. The check and the hand-over run in one task, so no remove begins between them. updateend ends every
-    // operation of a SourceBuffer, and the sink's own appends wait for it too.
+    // (dash.js's pruning removes media every bufferPruningInterval) waits in that queue; handed over once the
+    // SourceBuffer is idle it begins at once, and an abort waits for it to end. The check and the hand-over run in one
+    // task, so no remove begins between them. updateend ends every operation of a SourceBuffer, and the sink's own
+    // appends wait for it too.
     function _handOverWhenIdle(handOver) {
         const sink = parent.getBuffer();
         const sourceBuffer = sink ? sink.getBuffer() : null;
@@ -509,60 +492,51 @@ export function createSegmentAppender(deps) {
     }
 
     /**
-     * A segment the runtime fetched again after a resume, already in the buffer
-     * at another representation (DodgeHandler._collectUpgrade). Appended in
-     * place of the buffered copy when it is a better one, a higher bandwidth,
-     * and the decoder cannot have read it yet: the bytes were downloaded either
-     * way. It goes straight into the SourceBuffer, behind the releases already
-     * queued, so no append event fires and the scheduler does not hear of it;
-     * what it changes in the buffered time is taken back out of the mock
-     * buffer once it is in, so the plan's timing stays as it was.
+     * A segment the runtime fetched again after a resume, already in the buffer at another representation
+     * (DodgeHandler._collectUpgrade). Appended in place of the buffered copy when it is a better one, a higher
+     * bandwidth, and the decoder cannot have read it yet: the bytes were downloaded either way. It goes straight into
+     * the SourceBuffer, behind the releases already queued, so no append event fires and the scheduler does not see it;
+     * what it changes in the buffered time is taken back out of the mock buffer once it is in, so the plan's timing
+     * stays as it was.
      *
-     * The copy must also end where the next buffered segment begins.
-     * Representations that do not share frame boundaries end a higher
-     * representation's segment after a lower representation's next one begins,
-     * and overwriting that segment's first frame takes it out of the buffer; so
-     * does overwriting a first frame the hole closer moved back. While the next
-     * segment is buffered that way the copy is held, and it goes in behind that
-     * segment's own better copy, from the same representation.
+     * The copy must also end where the next buffered segment begins. Representations that do not share frame boundaries
+     * end a higher representation's segment after a lower representation's next one begins, and overwriting that
+     * segment's first frame takes it out of the buffer; so does overwriting a first frame the hole closer moved back.
+     * While the next segment is buffered that way the copy is held, and it goes in behind that segment's own better
+     * copy, from the same representation.
      *
-     * Caller: DodgeHandler._collectUpgrade, with a segment re-downloaded after a
-     * quality switch (a "demoted" refetch whose bytes would otherwise be discarded
-     * as padding). Returns whether it went into the SourceBuffer now.
+     * Caller: DodgeHandler._collectUpgrade, with a segment re-downloaded after a quality switch (a "demoted" refetch
+     * whose bytes would otherwise be discarded as padding). Returns whether it went into the SourceBuffer now.
      *
      * @param {Object} chunk - The whole segment.
      * @returns {Promise<boolean>} Whether it was appended now.
      */
     function appendUpgrade(chunk) {
-        // sink: dash.js's SourceBufferSink (wraps the MSE SourceBuffer);
-        // bufferedBandwidth: that of the copy now buffered for this index.
+        // sink: dash.js's SourceBufferSink (wraps the MSE SourceBuffer); bufferedBandwidth: that of the copy now
+        // buffered for this index.
         const sink = parent.getBuffer();
         const bufferedCopy = chunk && chunk.representation ? appendedCopies.get(chunk.index) : undefined;
         const bufferedBandwidth = bufferedCopy ? bufferedCopy.bandwidth : undefined;
-        // Drop held copies the playhead has come too close to: they can no
-        // longer go in safely.
+        // Drop held copies the playhead has come too close to: they can no longer go in safely.
         heldUpgrades.forEach((held, index) => {
             if (!_isAheadOfDecoder(held)) {
                 heldUpgrades.delete(index);
             }
         });
-        // Refuse: no sink, a quality-override chunk, never appended before,
-        // or not better.
+        // Refuse: no sink, a quality-override chunk, never appended before, or not better.
         if (!sink || chunk.homeRepresentationId || bufferedBandwidth === undefined ||
                 !(chunk.representation.bandwidth > bufferedBandwidth)) {
             return Promise.resolve(false);
         }
-        // Refuse when the decoder may already have read this segment
-        // (see _isAheadOfDecoder).
+        // Refuse when the decoder may already have read this segment (see _isAheadOfDecoder).
         if (!_isAheadOfDecoder(chunk)) {
             logger.debug('Kept the buffered copy of ' + type + ' segment ' + chunk.index + ': the playhead is at ' +
                 playbackController.getTime().toFixed(3));
             return Promise.resolve(false);
         }
-        // Hold when the next segment is from another representation or was
-        // rewritten: this copy could end past that segment's start and overwrite
-        // its first frame. It goes in later, right after that segment's own
-        // upgrade (end of this function).
+        // Hold when the next segment is from another representation or was rewritten: this copy could end past that
+        // segment's start and overwrite its first frame. It goes in later, right after that segment's own upgrade (end
+        // of this function).
         const nextIndex = chunk.index + 1;
         const nextCopy = appendedCopies.get(nextIndex);
         if (nextCopy && (nextCopy.bandwidth !== chunk.representation.bandwidth || nextCopy.isMovedBack)) {
@@ -580,8 +554,8 @@ export function createSegmentAppender(deps) {
         const generation = appendGeneration;
         const isCut = {};
         const appended = appendChain
-            // Appended straight into the sink (not via appendToBuffer),
-            // so no BYTES_APPENDED event: the scheduler does not see it.
+            // Appended straight into the sink (not via appendToBuffer), so no BYTES_APPENDED event: the scheduler does
+            // not see it.
             .then(() => _handOverWhenIdle(() => {
                 if (generation !== appendGeneration) {
                     return isCut;
@@ -608,9 +582,8 @@ export function createSegmentAppender(deps) {
                 if (addedInSeconds) {
                     onUpgradeAppended(addedInSeconds);
                 }
-                // At warn, as dash.js logs a gap it jumps, so the default log level
-                // keeps it; the playhead says how much of the segment the better copy
-                // showed.
+                // At warn, as dash.js logs a gap it jumps, so the default log level keeps it; the playhead says how
+                // much of the segment the better copy showed.
                 logger.warn('Upgraded ' + type + ' segment ' + chunk.index + ' to ' + chunk.representation.id +
                     ' at playhead ' + (playbackController ? playbackController.getTime().toFixed(3) : 'NaN'));
                 return true;
@@ -621,9 +594,8 @@ export function createSegmentAppender(deps) {
                 return false;
             });
         appendChain = appended;
-        // Now that this segment is upgraded, release the previous segment's held copy
-        // if it is from the same representation (recursion: a refetch of several segments is
-        // applied from the last one back).
+        // Now that this segment is upgraded, release the previous segment's held copy if it is from the same
+        // representation (recursion: a refetch of several segments is applied from the last one back).
         const heldBefore = heldUpgrades.get(chunk.index - 1);
         if (heldBefore && heldBefore.representation.bandwidth === chunk.representation.bandwidth) {
             heldUpgrades.delete(chunk.index - 1);
@@ -646,13 +618,12 @@ export function createSegmentAppender(deps) {
     }
 
     /**
-     * Where the buffer read as ending at `endInSeconds` ends once the hole a better copy's append leaves is bridged.
-     * As the copy's first frame goes in, MSE takes the buffered copy's frames out up to the next keyframe, and the
-     * copy's own frames come in one by one, so read while the append is under way, the buffer ends inside the segment
-     * it replaces. A defended stream's level, which the scheduler, dash.js's dynamic ABR strategy, and the playhead
-     * clock read, would fall by up to a segment for as long as the append takes, which each member's own bytes set.
-     * The bridge goes to the end of what is buffered from the segment's end on, or to where the buffer ended when
-     * the append began; a buffer that ends short of the segment is left as it is.
+     * Where the buffer read as ending at `endInSeconds` ends once the hole a better copy's append leaves is bridged. As
+     * the copy's first frame goes in, MSE takes the buffered copy's frames out up to the next keyframe, and the copy's
+     * own frames come in one by one, so read while the append is under way, the buffer ends inside the segment it
+     * replaces. The bridge keeps a defended stream's level independent of how long each member's append takes. The
+     * bridge goes to the end of what is buffered from the segment's end on, or to where the buffer ended when the
+     * append began; a buffer that ends short of the segment is left as it is.
      *
      * @param {number} endInSeconds - Where the buffer at the playhead ends, holes up to `tolerance` bridged.
      * @param {number} tolerance - The largest hole bridged (NaN: none).
@@ -669,10 +640,9 @@ export function createSegmentAppender(deps) {
     }
 
     /**
-     * Whether a better copy of `chunk` can go in without replacing frames the
-     * decoder may have read: anywhere short of the segment's end before playback
-     * begins, or resumes after a seek of the viewer's, and during playback only
-     * while the playhead is UPGRADE_LEAD_IN_SECONDS or more short of the start.
+     * Whether a better copy of `chunk` can go in without replacing frames the decoder may have read: anywhere short of
+     * the segment's end before playback begins, or resumes after a seek of the viewer's, and during playback only while
+     * the playhead is UPGRADE_LEAD_IN_SECONDS or more short of the start.
      */
     function _isAheadOfDecoder(chunk) {
         if (!playbackController) {
@@ -688,11 +658,10 @@ export function createSegmentAppender(deps) {
     }
 
     /**
-     * The media timescale of a representation's track, from its init segment,
-     * once that has been seen.
+     * The media timescale of a representation's track, from its init segment, once that has been seen.
      *
-     * Cached per representation: parse its init segment once (from the init
-     * segments cached here, or dash.js's init cache where its setting keeps one).
+     * Cached per representation: parse its init segment once (from the init segments cached here, or dash.js's init
+     * cache where its setting keeps one).
      */
     function _getTrackTiming(representationId) {
         if (!trackTimings.has(representationId)) {
@@ -708,14 +677,11 @@ export function createSegmentAppender(deps) {
     }
 
     /**
-     * The chunk to append for a media segment: for a defended video stream
-     * whose segment would start after the buffer's end by no more than the gap
-     * controller's `smallGapLimit`, a copy with its first frame moved back to
-     * that end; otherwise the chunk itself. The buffer level does not change
-     * with it: such a hole counts as buffered already.
+     * The chunk to append for a media segment: for a defended video stream whose segment would start after the buffer's
+     * end by no more than the gap controller's `smallGapLimit`, a copy with its first frame moved back to that end;
+     * otherwise the chunk itself. The buffer level does not change with it: such a hole counts as buffered already.
      *
-     * Returns the chunk to append (rewritten copy or the original). Only for
-     * defended video media segments with bytes.
+     * Returns the chunk to append (rewritten copy or the original). Only for defended video media segments with bytes.
      */
     function _closeHole(chunk) {
         if (type !== Constants.VIDEO || !isDefended() ||
@@ -723,8 +689,8 @@ export function createSegmentAppender(deps) {
                 !chunk.representation) {
             return chunk;
         }
-        // sourceBuffer: the MSE SourceBuffer itself (needed for timestampOffset);
-        // timing: the representation's init data.
+        // sourceBuffer: the MSE SourceBuffer itself (needed for timestampOffset); timing: the representation's init
+        // data.
         const sink = parent.getBuffer();
         const sourceBuffer = sink ? sink.getBuffer() : null;
         const timing = _getTrackTiming(chunk.representation.id);
@@ -732,8 +698,8 @@ export function createSegmentAppender(deps) {
             return chunk;
         }
         const ranges = toRangePairs(sink.getAllBufferRanges());
-        // Try to close a hole first (the segment starts after the buffer's end
-        // by <= smallGapLimit, default 1.5 s in dash.js).
+        // Try to close a hole first (the segment starts after the buffer's end by <= smallGapLimit, default 1.5 s in
+        // dash.js).
         const closed = closeHoleBefore(chunk.bytes, {
             timescale: timing.timescale,
             defaultSampleDurationInTicks: timing.defaultSampleDurationInTicks,
@@ -749,9 +715,8 @@ export function createSegmentAppender(deps) {
         // At warn, as dash.js logs a gap it jumps.
         logger.warn('Closed a hole of ' + closed.gapInSeconds.toFixed(6) + ' s before ' + type + ' segment ' + chunk.index +
             ' of ' + chunk.representation.id);
-        // Mark the index as rewritten; append a shallow copy of the chunk with
-        // the rewritten bytes (the original stays intact).
-        // _appendMediaFragment recorded this index's copy before it prepared the chunk.
+        // Mark the index as rewritten; append a shallow copy of the chunk with the rewritten bytes (the original stays
+        // intact). _appendMediaFragment recorded this index's copy before it prepared the chunk.
         appendedCopies.get(chunk.index).isMovedBack = true;
         const copy = Object.assign(Object.create(Object.getPrototypeOf(chunk)), chunk);
         copy.bytes = closed.bytes.buffer;
@@ -759,11 +724,10 @@ export function createSegmentAppender(deps) {
     }
 
     /**
-     * A defended video segment from another representation than the
-     * segment before it, which would begin inside the buffered range, up to
-     * OVERLAP_SHIFT_MAX_IN_SECONDS before its end, with the playhead at most
-     * _getOverlapLeadInSeconds() short of it and playback under way: appended
-     * moved later by the overlap, to begin at the buffer's end.
+     * A defended video segment from another representation than the segment before it, which would begin inside the
+     * buffered range, up to OVERLAP_SHIFT_MAX_IN_SECONDS before its end, with the playhead at most
+     * _getOverlapLeadInSeconds() short of it and playback under way: appended moved later by the overlap, to begin at
+     * the buffer's end.
      *
      * @param {Object} chunk - The media segment about to be appended.
      * @param {Object} timing - Its track's timing (`readTrackTiming`).

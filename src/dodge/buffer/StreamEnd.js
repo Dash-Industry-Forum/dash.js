@@ -35,15 +35,15 @@ import { getLargestBufferedEnd } from './BufferRanges.js';
 // playback rate between two looks moves when the clock gets there.
 const PLAN_END_CHECK_IN_SECONDS = 0.25;
 
-// How far past the end of its media, or its declared duration where that lies later, a defended source holds the
-// media source's duration until the end of the plan. WebKit takes media whose buffered range ends exactly at the
-// duration to play on to it (MediaSourcePrivate::hasFutureTime), so any distance would do; a quarter of a second
-// keeps clear of frame times' rounding.
+// How far past the end of its media, or its declared duration where that lies later, a defended source holds the media
+// source's duration until the end of the plan. WebKit takes media whose buffered range ends exactly at the duration to
+// play on to it (MediaSourcePrivate::hasFutureTime), so any distance would do; a quarter of a second keeps clear of
+// frame times' rounding.
 const DURATION_PAST_MEDIA_IN_SECONDS = 0.25;
 
-// How far past the largest end of the media the element is put at the end of the plan, past every media
-// type's media: Firefox, put at the very end of an audio that ends after the video, plays it out through its audio
-// output before it ends, 0.25 s later than a millisecond past it.
+// How far past the largest end of the media the element is put at the end of the plan, past every media type's media:
+// Firefox, put at the very end of an audio that ends after the video, plays it out through its audio output before it
+// ends, 0.25 s later than a millisecond past it.
 const END_SEEK_PAST_MEDIA_IN_SECONDS = 0.001;
 
 /**
@@ -61,8 +61,8 @@ const END_SEEK_PAST_MEDIA_IN_SECONDS = 0.001;
  * @param {Object} deps.logger
  * @param {function(): boolean} deps.isDefended
  * @param {function(): (Object|null)} deps.getPlayheadClock
- * @param {function(): boolean} deps.isBufferingCompleted - Whether the stream's buffering has completed, as
- *        everything outside BufferController sees it.
+ * @param {function(): boolean} deps.isBufferingCompleted - Whether the stream's buffering has completed, as everything
+ *        outside BufferController sees it.
  * @param {function(): number} deps.getReportedEndInSeconds - Where the stream last told the playhead clock its media
  *        and mock buffer end.
  * @param {function(): void} deps.markPlaybackAtPlanEnd - DodgeHandler's record that the element is put at the end.
@@ -93,25 +93,19 @@ export function createStreamEnd(deps) {
     /**
      * Whether this stream's end waits for the end of the plan.
      *
-     * Stream ends the media source once every stream reports its buffering
-     * completed, and the element's `ended` follows once the playhead gets to the
-     * end of what is buffered. Left alone, that moment shows where the member's
-     * content ends: a shorter member has its last trailing padding in early, and
-     * a longer member's media can end short of the plan's last segment. So the
-     * end waits until the playhead clock gets to the end of the plan (where this
-     * stream's media and mock buffer end), or stops for want of another media
-     * type's media: every member's clock is there at the same moment. Only
-     * the last period's end waits.
+     * Stream ends the media source once every stream reports its buffering completed, and the element's `ended` follows
+     * once the playhead gets to the end of what is buffered. Left alone, that moment shows where the member's content
+     * ends: a shorter member has its last trailing padding in early, and a longer member's media can end short of the
+     * plan's last segment. So the end waits until the playhead clock gets to the end of the plan (where this stream's
+     * media and mock buffer end), or stops for want of another media type's media: every member's clock is there at the
+     * same moment. Only the last period's end waits.
      *
-     * Stream decides only at a BUFFERING_COMPLETED, so while the end waits a
-     * timer looks at the clock again and fires the completion once it is there.
-     * If the clock gets to the end between two looks (a change of the playback
-     * rate), the answer stays yes until the timer's look: answered no before,
-     * StreamController's own look, every 200 ms, could end playback before
-     * the element is put at the end of the plan (playToTheEnd).
+     * Stream decides only at a BUFFERING_COMPLETED, so while the end waits a timer looks at the clock again and fires
+     * the completion once it is there. If the clock gets to the end between two looks (a change of the playback rate),
+     * the answer stays yes until the timer's look, so that playToTheEnd puts the element at the end of the plan before
+     * playback ends.
      *
-     * Asked by DodgeStreamProcessorOverride.isBufferingCompleted and
-     * DodgeHandler.holdsPlaybackEnd.
+     * Asked by DodgeStreamProcessorOverride.isBufferingCompleted and DodgeHandler.holdsPlaybackEnd.
      *
      * @returns {boolean}
      */
@@ -124,11 +118,10 @@ export function createStreamEnd(deps) {
         return true;
     }
 
-    // Wall-clock seconds until the playhead clock gets to the end of the plan, for a defended stream in the last
-    // period whose buffering has completed; Infinity while that is not known yet, before playback starts or while an
-    // earlier period plays (the stream tells the clock where its media ends only once its period plays); NaN for any
-    // other stream. Ended before the end of the plan is known, the media source would end before the element is put
-    // at the end of the plan.
+    // Wall-clock seconds until the playhead clock gets to the end of the plan, for a defended stream in the last period
+    // whose buffering has completed; Infinity while that is not known yet, before playback starts or while an earlier
+    // period plays (the stream tells the clock where its media ends only once its period plays); NaN for any other
+    // stream.
     function _getSecondsToPlanEnd() {
         const playheadClock = getPlayheadClock();
         if (!playheadClock || !isBufferingCompleted() || (streamInfo && streamInfo.isLast === false)) {
@@ -148,8 +141,8 @@ export function createStreamEnd(deps) {
         planEndTimer = setTimeout(_onPlanEndTimer, Math.min(secondsToEnd, PLAN_END_CHECK_IN_SECONDS) * 1000);
     }
 
-    // The completion is fired again where the clock has got to the end of the plan, and nothing is fired where it
-    // has gone (a seek to where nothing is buffered): the stream's end waits again once buffering completes again.
+    // The completion is fired again where the clock has got to the end of the plan, and nothing is fired where it has
+    // gone (a seek to where nothing is buffered): the stream's end waits again once buffering completes again.
     function _onPlanEndTimer() {
         planEndTimer = null;
         const secondsToEnd = _getSecondsToPlanEnd();
@@ -162,28 +155,20 @@ export function createStreamEnd(deps) {
     }
 
     /**
-     * Put the element at the end of its media once the playhead clock has gotten
-     * to the end of the plan.
+     * Put the element at the end of its media once the playhead clock has gotten to the end of the plan.
      *
-     * Left alone, the element ends where its real playhead gets to the end of the
-     * media, which runs behind the clock by what the member's own seeks across
-     * holes and stalls cost it: each member would end after the end of the plan by
-     * its own amount. The internal seek, which dash.js does not take for a seek of
-     * the viewer's, has the element fire `ended`, and dash.js's PLAYBACK_ENDED
-     * follows, at the same moment in every member.
+     * The internal seek, which dash.js does not take for a seek of the viewer's, has the element fire `ended`, and
+     * dash.js's PLAYBACK_ENDED follows, at the same moment in every member.
      *
-     * DodgeHandler calls this at STREAM_BUFFERING_COMPLETED for each media type's
-     * stream, before StreamController ends the media source in the same task; the
-     * first call moves the element, and DodgeHandler is told first, so dash.js's
+     * DodgeHandler calls this at STREAM_BUFFERING_COMPLETED for each media type's stream, before StreamController ends
+     * the media source in the same task; the first call moves the element, and DodgeHandler is told first, so dash.js's
      * own end of playback and the gap controller leave the element alone.
-     * - The seek comes before the end of the media source: WebKitGTK takes a seek
-     *   after it for a new start, and fired no `ended` or played the media again.
-     * - The target is a millisecond past the largest end of what the SourceBuffers
-     *   hold, so past every media type's media. The duration is held past the media
-     *   until then (keepDurationPastMedia), and the end of the media source brings
-     *   it back.
-     * - A media source that has ended already (a seek of the viewer's back within
-     *   what is buffered leaves it so) has the element put at its duration.
+     * - The seek comes before the end of the media source: WebKitGTK takes a seek after it for a new start.
+     * - The target is a millisecond past the largest end of what the SourceBuffers hold, so past every media type's
+     *   media. The duration is held past the media until then (keepDurationPastMedia), and the end of the media source
+     *   brings it back.
+     * - A media source that has ended already (a seek of the viewer's back within what is buffered leaves it so) has
+     *   the element put at its duration.
      */
     function playToTheEnd() {
         const mediaSource = parent.getMediaSource();
@@ -238,9 +223,9 @@ export function createStreamEnd(deps) {
     // Whether a SourceBuffer of an open media source holds nothing, none updating: after a seek of the viewer's past
     // the end of the member's own content, the plan resumes in its trailing padding, which appends nothing.
     // StreamController ends no such media source, so playToTheEnd ends it itself, at the end of the plan. The element
-    // is moved first, by an internal seek: ending the media source moves the element, which dash.js takes for a seek
-    // of the viewer's unless an internal seek is under way. The seek goes a millisecond short of its target where
-    // the element stands there already, since dash.js seeks nowhere for the element's own position.
+    // is moved first, by an internal seek: ending the media source moves the element, which dash.js takes for a seek of
+    // the viewer's unless an internal seek is under way. The seek goes a millisecond short of its target where the
+    // element stands there already, since dash.js seeks nowhere for the element's own position.
     function _holdsNoMediaToEnd(mediaSource) {
         if (mediaSource.readyState !== 'open') {
             return false;
@@ -257,25 +242,20 @@ export function createStreamEnd(deps) {
     }
 
     /**
-     * Hold the duration of a defended source's open media source
-     * DURATION_PAST_MEDIA_IN_SECONDS past the later of the declared duration and
-     * the largest end of its media, until the end of the plan.
+     * Hold the duration of a defended source's open media source DURATION_PAST_MEDIA_IN_SECONDS past the later of the
+     * declared duration and the largest end of its media, until the end of the plan.
      *
-     * WebKit's element ends where its playhead gets to the media source's
-     * duration, the media source open or not; Chrome's and Firefox's wait for the
-     * end of the stream. dash.js sets the duration the MPD gives, where a member's
-     * own media ends, which for a shorter member is before its trailing padding
-     * has gone out. With the duration held, the element waits at the end of its
-     * media in every browser, and MediaSource.endOfStream() brings the duration
+     * WebKit's element ends where its playhead gets to the media source's duration, the media source open or not;
+     * Chrome's and Firefox's wait for the end of the stream. dash.js sets the duration the MPD gives, where a member's
+     * own media ends, which for a shorter member is before its trailing padding has gone out. With the duration held,
+     * the element waits at the end of its media in every browser, and MediaSource.endOfStream() brings the duration
      * back to the end of the media.
      *
-     * Called on every level update, so from the stream's first one on, and after
-     * an operation that MediaSource refuses a duration during (a SourceBuffer
-     * updating) has ended. Media that ends past the declared duration moves the
-     * duration only where less than END_SEEK_PAST_MEDIA_IN_SECONDS of it would be
-     * left past the media: a member's last audio frame often ends a few
-     * milliseconds past the declared duration, and following it would fire
-     * `durationchange` at the append that brings that member's media to its end.
+     * Called on every level update, so from the stream's first one on, and after an operation that MediaSource refuses
+     * a duration during (a SourceBuffer updating) has ended. Media that ends past the declared duration moves the
+     * duration only where less than END_SEEK_PAST_MEDIA_IN_SECONDS of it would be left past the media: a member's last
+     * audio frame often ends a few milliseconds past the declared duration, and no `durationchange` fires at the append
+     * that ends that member's media.
      */
     function keepDurationPastMedia() {
         if (!isDefended()) {

@@ -35,27 +35,25 @@ import { areBufferRangesReadable } from '../buffer/BufferRanges.js';
 import Constants from '../../streaming/constants/Constants.js';
 import FragmentModel from '../../streaming/models/FragmentModel.js';
 
-// How much later than the wait after the period before's last response a later period's first tick comes: the period
-// is loaded once the one before has finished buffering, where its last segment's append ends, which a segment of
-// several megabytes can take longer than the wait to reach. Loaded ahead, the period has time to spare.
+// How much later than the wait after the period before's last response a later period's first tick comes: the period is
+// loaded once the one before has finished buffering, where its last segment's append ends, which a segment of several
+// megabytes can take longer than the wait to reach. Loaded ahead, the period has time to spare.
 const PERIOD_FIRST_TICK_MARGIN_IN_MS = 500;
 
 /**
  * Dodge override for ScheduleController:
  *
- * 1. Stops a stream whose download failed for good; otherwise follows
- *    dash.js's verdict on stopping, in the trailing phase too.
- * 2. Waits a drawn delay (dodge.scheduleWaitBase and scheduleWaitRandom) at
- *    every schedule timer start of a defended stream. After a response, every
- *    restart aims at one moment, the response's time plus the delay, so the
- *    tick does not depend on when anything after the response happens.
- * 3. Refreshes the reported buffer level on every schedule tick of a defended
- *    stream, so a tick decides on the level at that moment in every phase, and
- *    at an audio tick the video level the audio target is read from.
- * 4. Has a defended stream's requests go out whatever a ManagedMediaSource's
- *    streaming signal says, which follows the real buffered ranges.
- * 5. Sends a defended stream's requests one at a time: a tick while one is
- *    loading sends nothing, and its response restarts the timer.
+ * 1. Stops a stream whose download failed for good; otherwise follows dash.js's verdict on stopping, in the trailing
+ *    phase too.
+ * 2. Waits a drawn delay (dodge.scheduleWaitBase and scheduleWaitRandom) at every schedule timer start of a defended
+ *    stream. After a response, every restart aims at one moment, the response's time plus the delay, so the tick does
+ *    not depend on when anything after the response happens.
+ * 3. Refreshes the reported buffer level on every schedule tick of a defended stream, so a tick decides on the level at
+ *    that moment in every phase, and at an audio tick the video level the audio target is read from.
+ * 4. Has a defended stream's requests go out whatever a ManagedMediaSource's streaming signal says, which follows the
+ *    real buffered ranges.
+ * 5. Sends a defended stream's requests one at a time: a tick while one is loading sends nothing, and its response
+ *    restarts the timer.
  *
  * Registered via mediaPlayer.extend('ScheduleController', DodgeScheduleControllerOverride, true).
  */
@@ -76,12 +74,12 @@ function DodgeScheduleControllerOverride(config) {
     const logger = getDodgeDebug(context).getLogger({ __dashjs_factory_name: 'DodgeScheduleControllerOverride' });
     let warnedScheduleRandom = false;
     let warnedScheduleBase = false;
-    // When the tick after the last response is due (its arrival plus one draw of the wait), and which response
-    // that is; NaN until a restart after a response draws it, and again once a tick has run.
+    // When the tick after the last response is due (its arrival plus one draw of the wait), and which response that is;
+    // NaN until a restart after a response draws it, and again once a tick has run.
     let dueTimeInMs = NaN;
     let dueForResponseTimeInMs = NaN;
-    // A stream of a defended period after the first: when its first tick is due, the wait after the latest response
-    // the period before had, taken when the stream starts; NaN once a tick has run, and for other streams.
+    // A stream of a defended period after the first: when its first tick is due, the wait after the latest response the
+    // period before had, taken when the stream starts; NaN once a tick has run, and for other streams.
     let firstTickDueInMs = NaN;
     let hasStarted = false;
 
@@ -103,27 +101,26 @@ function DodgeScheduleControllerOverride(config) {
     /**
      * True when a download failure has permanently stalled this stream.
      *
-     * The DodgeHandler is the one the player registered on the context, read at each call as
-     * DodgeGapControllerOverride reads it: MediaPlayer.reset takes it away.
+     * The DodgeHandler is the one the player registered on the context, read at each call as DodgeGapControllerOverride
+     * reads it: MediaPlayer.reset takes it away.
      */
     function _isStalled() {
         const dodgeHandler = context._dodgeHandler;
         return !!(dodgeHandler && streamInfo && dodgeHandler.isStalled(streamInfo.id, type));
     }
 
-    // When the response that the wait before the next request runs from
-    // arrived (DodgeHandler.getResponseTimeInMs), NaN when none is pending.
+    // When the response that the wait before the next request runs from arrived (DodgeHandler.getResponseTimeInMs), NaN
+    // when none is pending.
     function _getResponseTimeInMs() {
         const dodgeHandler = context._dodgeHandler;
         return dodgeHandler && streamInfo ? dodgeHandler.getResponseTimeInMs(streamInfo.id, type) : NaN;
     }
 
     /**
-     * The audio scheduler's target is the video level plus a second
-     * (ScheduleController._getBufferTargetForAudio), read from the level the
-     * video stream last reported, at moments of its own: its appends, the element's
-     * timeupdate. An audio tick refreshes it first, so it is the level against the
-     * playhead clock now, as the video scheduler would read it.
+     * The audio scheduler's target is the video level plus a second (ScheduleController._getBufferTargetForAudio), read
+     * from the level the video stream last reported, at moments of its own: its appends, the element's timeupdate. An
+     * audio tick refreshes it first, so it is the level against the playhead clock now, as the video scheduler would
+     * read it.
      */
     function _refreshVideoLevelForAudio() {
         if (type !== Constants.AUDIO) {
@@ -166,10 +163,9 @@ function DodgeScheduleControllerOverride(config) {
             _refreshVideoLevelForAudio();
         }
 
-        // A defended stream sends one request at a time, and each response re-arms the timer (DodgeHandler).
-        // dash.js restarts the timer at play under scheduleWhilePaused: false whatever is under way, and its scheduler
-        // never asks: a burst's next requests would go out while a slow one is still loading, and the buffer directive
-        // would find a member's own piece in or not by where it lay in the burst.
+        // A defended stream sends one request at a time, and each response re-arms the timer (DodgeHandler). dash.js
+        // restarts the timer at play under scheduleWhilePaused: false whatever is under way, and its scheduler never
+        // asks.
         if (_isRequestUnderWay()) {
             return true;
         }
@@ -179,8 +175,8 @@ function DodgeScheduleControllerOverride(config) {
         return _parentShouldClearScheduleTimer.call(parent);
     }
 
-    // Whether a request of this defended stream is still loading. A completed request has left FragmentModel's
-    // list before its response re-arms the timer, so no tick that response brings finds it.
+    // Whether a request of this defended stream is still loading. A completed request has left FragmentModel's list
+    // before its response re-arms the timer, so no tick that response brings finds it.
     function _isRequestUnderWay() {
         const fragmentModel = config.fragmentModel;
         return !!fragmentModel && _isDefended() &&
@@ -206,8 +202,8 @@ function DodgeScheduleControllerOverride(config) {
     /**
      * A period that loads while the one before it plays starts once that one has finished buffering, where its last
      * segment's append ends, which takes each member of a set its own time: the first tick of a defended period's
-     * stream after the first runs from the latest response the period before had; the wait after it, as a tick after
-     * a response does; and PERIOD_FIRST_TICK_MARGIN_IN_MS more, so that a member whose last append outlasted the wait
+     * stream after the first runs from the latest response the period before had; the wait after it, as a tick after a
+     * response does; and PERIOD_FIRST_TICK_MARGIN_IN_MS more, so that a member whose last append outlasted the wait
      * does not tick at once where its set-mates wait.
      * @returns {number} When the first tick is due, or NaN.
      */
@@ -231,11 +227,9 @@ function DodgeScheduleControllerOverride(config) {
             return;
         }
         if (_isDefended()) {
-            // While no tick has run since the last response, every restart aims at
-            // the same moment, drawn once: the response's arrival plus the wait.
-            // What happens after the response, such as its segments' appends,
-            // takes each member of a set its own time, so it must not move
-            // the tick.
+            // While no tick has run since the last response, every restart aims at the same moment, drawn once: the
+            // response's arrival plus the wait. What happens after the response, such as its segments' appends, takes
+            // each member of a set its own time, so it must not move the tick.
             const responseTimeInMs = _getResponseTimeInMs();
             let minDelayInMs;
             if (isNaN(responseTimeInMs)) {
@@ -289,12 +283,11 @@ function DodgeScheduleControllerOverride(config) {
     }
 
     /**
-     * A ManagedMediaSource, which dash.js creates wherever the browser has one, asks for no more data and for more
-     * from the real buffered ranges (WebKit: no more once the next 30 s from the playhead are buffered, more once the
-     * next 10 s are not), which differ between the members of an anonymity set by their holes and the lengths of
-     * their segments. A defended stream's requests follow its plan and its level against the playhead clock, and
-     * do not wait for that signal, before their first request too: a later period's streams, loaded while the
-     * buffer is fullest, would otherwise wait for a signal one member had and its set-mates did not.
+     * A ManagedMediaSource, which dash.js creates wherever the browser has one, asks for no more data and for more from
+     * the real buffered ranges (WebKit: no more once the next 30 s from the playhead are buffered, more once the next
+     * 10 s are not), which differ between the members of an anonymity set by their holes and the lengths of their
+     * segments. A defended stream's requests follow its plan and its level against the playhead clock, and do not wait
+     * for that signal, before their first request too.
      * @return {boolean}
      */
     function _shouldWaitForStreaming() {

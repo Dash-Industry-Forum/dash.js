@@ -35,21 +35,21 @@ import Constants from '../../streaming/constants/Constants.js';
 // element's own `ended` to come; past it, dash.js's end may act, as for an element that never ends.
 const PLAN_END_ENDED_WAIT_IN_MS = 1000;
 
-// How often the playhead clock is looked at while a period's end waits for it, at most; the last look is set
-// for when the clock is due at the end.
+// How often the playhead clock is looked at while a period's end waits for it, at most; the last look is set for when
+// the clock is due at the end.
 const PERIOD_END_CHECK_IN_MS = 250;
 
 // How close to a period's edge a gap controller's jump counts as going to it.
 const PERIOD_EDGE_TOLERANCE_IN_SECONDS = 0.001;
 
 /**
- * When a defended source's playback, and each of its periods, may end. dash.js would end them where each member's
- * real playhead gets to the end of its own media, a moment that member's holes, stalls and content length set; here
- * they end where the playhead clock gets to the end of the plan, or of the period, at the same moment in every member
- * of a set. Also what the gap controller's jumps wait for there, and where the element stands before a hole.
+ * When a defended source's playback, and each of its periods, may end. dash.js would end them where each member's real
+ * playhead gets to the end of its own media, a moment that member's holes, stalls, and content length set; here, they
+ * end where the playhead clock gets to the end of the plan, or of the period, at the same moment in every member of a
+ * set. Also what the gap controller's jumps wait for there, and where the element stands before a hole.
  *
- * Where every active stream processor is reached, a buffer controller's Dodge methods are checked: the sidecar text
- * one (NotFragmentedTextBufferController) has none. Everything else the player always gives is called directly.
+ * Where every active stream processor is reached, a buffer controller's Dodge methods are checked: the sidecar text one
+ * (NotFragmentedTextBufferController) has none. Everything else the player always gives is called directly.
  *
  * @param {Object} deps
  * @param {Object} deps.streamController
@@ -77,17 +77,13 @@ function createPlaybackEnd({ streamController, mediaPlayer, settings, eventBus, 
     let endedPeriodId = null;
 
     /**
-     * True when Dodge playback is in the trailing padding phase: at least one
-     * active stream processor's handler is trailing, or its buffer controller
-     * still holds the phase open, from the first trailing cycle until the
-     * stream has left the phase (see DodgeBufferControllerOverride
-     * .isTrailingPhaseOpen). The gap controller reads this to suppress the
-     * jump to the declared end, so it has to cover the whole phase: the last
-     * response's flight, and the hand-off from the released completion to the
-     * media source's end-of-stream. dash.js leaves the stream's finished
-     * buffering standing through a seek back once it has finished, while the
-     * seek has every buffer controller buffer again, so the phase is over only
-     * where each stream processor's own buffering has completed as well
+     * True when Dodge playback is in the trailing padding phase: at least one active stream processor's handler is
+     * trailing, or its buffer controller still holds the phase open, from the first trailing cycle until the stream has
+     * left the phase (see DodgeBufferControllerOverride .isTrailingPhaseOpen). The gap controller reads this to
+     * suppress the jump to the declared end, so it has to cover the whole phase: the last response's flight, and the
+     * hand-off from the released completion to the media source's end-of-stream. dash.js leaves the stream's finished
+     * buffering standing through a seek back once it has finished, while the seek has every buffer controller buffer
+     * again, so the phase is over only where each stream processor's own buffering has completed as well
      * (_isEveryTypeCompleted).
      * @returns {boolean}
      */
@@ -105,24 +101,19 @@ function createPlaybackEnd({ streamController, mediaPlayer, settings, eventBus, 
     }
 
     /**
-     * True while playback must not end yet: a defended stream is in its
-     * trailing phase (isDodgeTrailing), or a stream's end waits for the playhead
-     * clock to get to the end of the plan (DodgeBufferControllerOverride
-     * .holdsStreamEnd), with or without trailing padding. StreamController
-     * does not end playback itself while it is, and the gap controller does not
-     * jump to the stream's end. The buffer controllers answer for
-     * the end, and the active stream's finished buffering does not: dash.js leaves
-     * that set through a seek back once playback has ended, and the end waits again.
-     * Once the element has been put at the end of the plan, it stays true until the
-     * element's `ended`, for a second at most: between the two, dash.js's own end of
-     * playback would seek an element at or past the period's end to the period's end
-     * as a seek of the viewer's.
+     * True while playback must not end yet: a defended stream is in its trailing phase (isDodgeTrailing), or a stream's
+     * end waits for the playhead clock to get to the end of the plan (DodgeBufferControllerOverride .holdsStreamEnd),
+     * with or without trailing padding. StreamController does not end playback itself while it is, and the gap
+     * controller does not jump to the stream's end. The buffer controllers answer for the end, and the active stream's
+     * finished buffering does not: dash.js leaves that set through a seek back once playback has ended, and the end
+     * waits again. Once the element has been put at the end of the plan, it stays true until the element's `ended`, for
+     * a second at most: between the two, dash.js's own end of playback would seek an element at or past the period's
+     * end to the period's end as a seek of the viewer's.
      *
-     * In a defended period other than the last, once it has finished buffering and
-     * playback has started, it is true: the period ends where the playhead clock gets
-     * to its end. Asked with the clock there, it ends the period once the
-     * task that asked is over, and asked before, it has the clock looked at again
-     * until it gets there. A period ends so once, until a seek of the viewer's.
+     * In a defended period other than the last, once it has finished buffering and playback has started, it is true:
+     * the period ends where the playhead clock gets to its end. Asked with the clock there, it ends the period once the
+     * task that asked is over, and asked before, it has the clock looked at again until it gets there. A period ends so
+     * once, until a seek of the viewer's.
      * @returns {boolean}
      */
     function holdsPlaybackEnd() {
@@ -146,15 +137,13 @@ function createPlaybackEnd({ streamController, mediaPlayer, settings, eventBus, 
     }
 
     /**
-     * The active period's stream info where it is a defended period other than the
-     * last whose buffering has finished, whose end waits for the playhead clock;
-     * null otherwise. dash.js leaves the stream's finished buffering standing
-     * through a seek of the viewer's within the period (only a deactivation and a
-     * track change reset it), while the seek has every buffer controller buffer
-     * again (BufferController.prepareForPlaybackSeek): until they have, the clock
-     * stands at the end of what is buffered wherever the rate falls short, which
-     * is not the end of the period's media, so each stream processor's own
-     * completion counts too, the audio's and the video's as the stream counts them.
+     * The active period's stream info where it is a defended period other than the last whose buffering has finished,
+     * whose end waits for the playhead clock; null otherwise. dash.js leaves the stream's finished buffering standing
+     * through a seek of the viewer's within the period (only a deactivation and a track change reset it), while the
+     * seek has every buffer controller buffer again (BufferController.prepareForPlaybackSeek): until they have, the
+     * clock stands at the end of what is buffered wherever the rate falls short, which is not the end of the period's
+     * media, so each stream processor's own completion counts too, the audio's and the video's as the stream counts
+     * them.
      * @returns {Object|null}
      * @private
      */
@@ -177,21 +166,15 @@ function createPlaybackEnd({ streamController, mediaPlayer, settings, eventBus, 
     }
 
     /**
-     * Wall-clock seconds until the playhead clock gets to the end of the period
-     * `streamInfo` describes, once playback has started; NaN before. 0 once the
-     * clock is at the period's end, or stands short of it at the end of the
+     * Wall-clock seconds until the playhead clock gets to the end of the period `streamInfo` describes, once playback
+     * has started; NaN before. 0 once the clock is at the period's end, or stands short of it at the end of the
      * period's media.
      *
-     * dash.js ends a period where its 200 ms check finds the real playhead past the
-     * period's end (StreamController._isPlaybackEndReached). A member's real
-     * playhead runs behind the clock by what its seeks across holes and its stalls
-     * cost it, so left to dash.js each member's period would end at a moment its own
-     * media sets: a check can find one member's playhead there and the next member's
-     * only 200 ms later, and the switch's work on the main thread, and the next
-     * period's first requests where its buffers are not kept, come then. The
-     * period's finished buffering comes at a moment the plan sets, and with it the
-     * clock stands at the end of the period's media, where every member's clock is
-     * at the same moment: past it only where the next period's media is in already.
+     * dash.js ends a period where its 200 ms check finds the real playhead past the period's end
+     * (StreamController._isPlaybackEndReached). A member's real playhead runs behind the clock by what its seeks across
+     * holes and its stalls cost it. The period's finished buffering comes at a moment the plan sets, and with it the
+     * clock stands at the end of the period's media, where every member's clock is at the same moment: past it only
+     * where the next period's media is in already.
      * @param {Object} streamInfo
      * @returns {number}
      * @private
@@ -205,17 +188,13 @@ function createPlaybackEnd({ streamController, mediaPlayer, settings, eventBus, 
     }
 
     /**
-     * Whether a jump of the gap controller waits for Dodge: a jump to the
-     * end of a defended period or past it while that end waits for the playhead
-     * clock, which would show the next period's media before the period ends;
-     * and a jump from before the start of the active period, a defended one after
-     * the first, into it, which the buffer controller makes once the element gets
-     * there (DodgeBufferControllerOverride.playFromPeriodStart). The element of a
-     * member whose earlier period is shorter than its set's, declared at the set's
-     * length, stands at the end of its media while the clock plays through its
-     * trailing padding: the gap controller would jump the hole up to the next
-     * period's media once that is in, at a moment of the member's own, and,
-     * from a real playhead behind the clock, wait the whole hole again first.
+     * Whether a jump of the gap controller waits for Dodge: a jump to the end of a defended period or past it while
+     * that end waits for the playhead clock, which would show the next period's media before the period ends; and a
+     * jump from before the start of the active period, a defended one after the first, into it, which the buffer
+     * controller makes once the element gets there (DodgeBufferControllerOverride.playFromPeriodStart). The element of
+     * a member whose earlier period is shorter than its set's, declared at the set's length, stands at the end of its
+     * media while the clock plays through its trailing padding, and its jump to the next period's media waits for the
+     * clock.
      * @param {Object} jump - `{ isToNextRange, toInSeconds, fromInSeconds }`, as the gap controller asks.
      * @returns {boolean}
      */
@@ -236,8 +215,8 @@ function createPlaybackEnd({ streamController, mediaPlayer, settings, eventBus, 
     }
 
     /**
-     * The element's buffered ranges: where every media type has media, so where
-     * the element can play (DodgeBufferControllerOverride.playFromPeriodStart).
+     * The element's buffered ranges: where every media type has media, so where the element can play
+     * (DodgeBufferControllerOverride.playFromPeriodStart).
      * @returns {TimeRanges|null}
      */
     function getElementBufferedRanges() {
@@ -268,10 +247,10 @@ function createPlaybackEnd({ streamController, mediaPlayer, settings, eventBus, 
     // A period has begun to play. Its streams tell the playhead clock where their media ends at once: until then the
     // clock knows the ends the period before reported, which reach into this period's media only where the two are
     // contiguous, and would wait there. Where the element still stands short of the period, a defended stream's buffer
-    // controller puts it at the period's start, at once from a hole, or once the media before it has played.
-    // A period that was not loaded ahead (a seek of the viewer's cancels the loading) begins to play before its
-    // streams' first requests, when their handlers learn that they are defended, so the representation each stream
-    // processor selected is looked up, as the buffer controller looks it up for its level.
+    // controller puts it at the period's start, at once from a hole, or once the media before it has played. A period
+    // that was not loaded ahead (a seek of the viewer's cancels the loading) begins to play before its streams' first
+    // requests, when their handlers learn that they are defended, so the representation each stream processor selected
+    // is looked up, as the buffer controller looks it up for its level.
     function onPeriodSwitchCompleted() {
         const bufferControllers = streamController.getActiveStreamProcessors()
             .filter(_isDefendedStreamProcessor)
@@ -324,10 +303,9 @@ function createPlaybackEnd({ streamController, mediaPlayer, settings, eventBus, 
     }
 
     /**
-     * The last period has finished buffering, and StreamController ends the media
-     * source once this returns, in the same task. Where the playhead clock has got to
-     * the end of the plan, the buffer controllers put the element at the end of its
-     * media first (DodgeBufferControllerOverride.playToTheEnd).
+     * The last period has finished buffering, and StreamController ends the media source once this returns, in the same
+     * task. Where the playhead clock has got to the end of the plan, the buffer controllers put the element at the end
+     * of its media first (DodgeBufferControllerOverride.playToTheEnd).
      * @param {object} e
      */
     function onStreamBufferingCompleted(e) {
@@ -343,9 +321,8 @@ function createPlaybackEnd({ streamController, mediaPlayer, settings, eventBus, 
     }
 
     /**
-     * Notes that the element has been put at the end of its media where the
-     * playhead clock got to the end of the plan (DodgeBufferControllerOverride),
-     * until a seek of the viewer's: nothing is left to play then.
+     * Notes that the element has been put at the end of its media where the playhead clock got to the end of the plan
+     * (DodgeBufferControllerOverride), until a seek of the viewer's: nothing is left to play then.
      */
     function markPlaybackAtPlanEnd() {
         if (!isPlaybackAtPlanEnd()) {
@@ -355,8 +332,8 @@ function createPlaybackEnd({ streamController, mediaPlayer, settings, eventBus, 
     }
 
     /**
-     * Whether the element has been put at the end of the plan, and no seek of the
-     * viewer's has come since. The gap controller jumps no gap then.
+     * Whether the element has been put at the end of the plan, and no seek of the viewer's has come since. The gap
+     * controller jumps no gap then.
      * @returns {boolean}
      */
     function isPlaybackAtPlanEnd() {
@@ -369,8 +346,8 @@ function createPlaybackEnd({ streamController, mediaPlayer, settings, eventBus, 
         isEndedSincePlanEnd = true;
     }
 
-    // A seek of the viewer's: the element is no longer at the end of the plan, and a period ended on the clock can
-    // end again.
+    // A seek of the viewer's: the element is no longer at the end of the plan, and a period ended on the clock can end
+    // again.
     function onPlaybackSeeking() {
         planEndAtInMs = NaN;
         isEndedSincePlanEnd = false;

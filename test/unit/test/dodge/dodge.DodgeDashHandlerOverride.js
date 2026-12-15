@@ -18,6 +18,9 @@ import Constants from '../../../../src/streaming/constants/Constants.js';
 import ObjectsHelper from '../../helpers/ObjectsHelper.js';
 import VoHelper from '../../helpers/VOHelper.js';
 import { createDodgeContext, releaseDodgeContexts } from '../../helpers/DodgeContexts.js';
+import { setDodgeSettings } from '../../../../src/dodge/utils/PlayerServices.js';
+import ThumbnailTracks from '../../../../src/streaming/thumbnail/ThumbnailTracks.js';
+import AdapterMock from '../../mocks/AdapterMock.js';
 import { mediaPlayerMock, streamControllerMock } from '../../helpers/DodgePlayerMocks.js';
 
 import sinon from 'sinon';
@@ -379,6 +382,101 @@ describe('DodgeDashHandlerOverride', function () {
             it('repeatSegmentRequest() requests that segment again', function () {
                 expect(handler.repeatSegmentRequest({}, rep).index).to.equal(1);
             });
+        });
+    });
+
+    // dash.js gives the DashHandler it creates for thumbnails (ThumbnailTracks) no settings: the override reads the
+    // player's Settings there, the instance DodgeHandler registers for the context. Where strict mode decides, the
+    // context's own Settings say the opposite, so reading that instance would fail the test.
+    describe('a DashHandler dash.js creates without settings, for thumbnails', function () {
+        const thumbnailRepresentation = {
+            id: 'thumbs',
+            segmentInfoType: 'SegmentTemplate',
+            bandwidth: 2000,
+            width: 3200,
+            height: 180,
+            startNumber: 1,
+            adaptation: {
+                index: 0,
+                period: {
+                    index: 0, start: 0, duration: 300, mpd: { manifest: { Period: [{ AdaptationSet: [{
+                        Representation: [{ SegmentTemplate: { media: 'http://media/$RepresentationID$/$Number$.jpg' } }]
+                    }] }] } }
+                }
+            },
+            index: 0,
+            segmentDuration: 100,
+            timescale: 1,
+            media: 'http://media/$RepresentationID$/$Number$.jpg',
+            essentialProperties: [{ schemeIdUri: 'http://dashif.org/guidelines/thumbnail_tile', value: '10x1' }],
+            mediaInfo: { type: 'image' }
+        };
+        let mergedContext, playerSettings, contextSettings, thumbnailTracks, dashjsRequest;
+
+        function createThumbnailTracks(trackContext) {
+            const thumbnailAdapter = new AdapterMock();
+            thumbnailAdapter.setRepresentation(thumbnailRepresentation);
+            const tracks = ThumbnailTracks(trackContext).create({
+                streamInfo: { id: 'stream-1' },
+                adapter: thumbnailAdapter,
+                baseURLController: objectsHelper.getDummyBaseURLController(),
+                timelineConverter: Object.assign(objectsHelper.getDummyTimelineConverter(), {
+                    calcPeriodRelativeTimeFromMpdRelativeTime: (representation, time) => time,
+                    calcMediaTimeFromPresentationTime: (time) => time
+                }),
+                debug: Debug(trackContext).getInstance(),
+                eventBus: EventBus(trackContext).getInstance(),
+                events: Events,
+                dashConstants: DashConstants
+            });
+            tracks.addTracks();
+            tracks.setTrackByIndex(0);
+            return tracks;
+        }
+
+        beforeEach(function () {
+            const dashjsTracks = createThumbnailTracks(createDodgeContext());
+            dashjsRequest = dashjsTracks.getThumbnailRequestForTime(150);
+            dashjsTracks.reset();
+
+            mergedContext = createDodgeContext();
+            FactoryMaker.extend('DashHandler', DodgeDashHandlerOverride, true, mergedContext);
+            playerSettings = Settings(createDodgeContext()).getInstance();
+            contextSettings = Settings(mergedContext).getInstance();
+            setDodgeSettings(mergedContext, playerSettings);
+            thumbnailTracks = createThumbnailTracks(mergedContext);
+        });
+
+        afterEach(function () {
+            thumbnailTracks.reset();
+            playerSettings.reset();
+            contextSettings.reset();
+        });
+
+        it('a source with no extended manifest gets dash.js\'s thumbnail request', function () {
+            const request = thumbnailTracks.getThumbnailRequestForTime(150);
+
+            expect(dashjsRequest.url).to.equal('http://media/thumbs/2.jpg');
+            expect(request.url).to.equal(dashjsRequest.url);
+            expect(request.index).to.equal(dashjsRequest.index);
+        });
+
+        it('while an extended manifest is in force, strict mode off in the player\'s Settings lets the request through', function () {
+            playerSettings.update({ dodge: { strictMode: false } });
+            DefenseRegistry(mergedContext).getInstance().addExtendedManifest(makeManifest());
+
+            const request = thumbnailTracks.getThumbnailRequestForTime(150);
+
+            expect(request.url).to.equal(dashjsRequest.url);
+            expect(request.index).to.equal(dashjsRequest.index);
+        });
+
+        it('while an extended manifest is in force, representation in the player\'s Settings refuses the request', function () {
+            playerSettings.update({ dodge: { strictMode: 'representation' } });
+            contextSettings.update({ dodge: { strictMode: false } });
+            DefenseRegistry(mergedContext).getInstance().addExtendedManifest(makeManifest());
+
+            expect(thumbnailTracks.getThumbnailRequestForTime(150)).to.be.null; // jshint ignore:line
         });
     });
 

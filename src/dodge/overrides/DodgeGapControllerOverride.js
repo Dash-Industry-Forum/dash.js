@@ -32,26 +32,21 @@
 /**
  * Dodge override for GapController.
  *
- * A defended stream crosses a hole in the time the skipped media takes to play
- * and then seeks across it. Some browsers (e.g., Chrome) play the sound on through
- * a hole in the video alone, so the playhead is usually across by then, but its
- * video decoder waits at the hole until something seeks: without the seek, the
- * picture stands still for the rest of the session. The seek holds the real
- * playhead for about 0.15 s while the decoder restarts, which the level a
- * defended stream reports does not see.
+ * A defended stream crosses a hole in the time the skipped media takes to play and then seeks across it. Some browsers
+ * (e.g., Chrome) play the sound on through a hole in the video alone, so the playhead is usually across by then, but
+ * its video decoder waits at the hole until something seeks. The seek holds the real playhead for about 0.15 s while
+ * the decoder restarts, which the level a defended stream reports does not see.
  *
  * In defended playback, which jumps are made is decided by _shouldJumpGap:
- * - A hole inside the content still to play is jumped as at any other time,
- *   also while a shorter member of a set trails with real content remaining.
- * - The jump to the stream's end and the stall fix (`streaming.gaps.enableStallFix`,
- *   off by default: a seek `stallSeek` forward where playback stands inside buffered
- *   media) are never made: each is a seek at a moment the member's own decoder sets.
- * - Once the element has been put at the end of its media at the end of the
- *   plan, no gap is jumped: a jump that waited from before would seek the
- *   element again and have it end a second time.
- * - In a source of several periods, a jump to the end of a defended period
- *   while that end waits for the playhead clock, or from before the active
- *   period's start into it, is left to Dodge (DodgeHandler.holdsGapJump).
+ * - A hole inside the content still to play is jumped as at any other time, also while a shorter member of a set trails
+ *   with real content remaining.
+ * - The jump to the stream's end and the stall fix (`streaming.gaps.enableStallFix`, off by default: a seek `stallSeek`
+ *   forward where playback stands inside buffered media) are never made: each is a seek at a moment the member's own
+ *   decoder sets.
+ * - Once the element has been put at the end of its media at the end of the plan, no gap is jumped, so that the element
+ *   ends once.
+ * - In a source of several periods, a jump to the end of a defended period while that end waits for the playhead clock,
+ *   or from before the active period's start into it, is left to Dodge (DodgeHandler.holdsGapJump).
  *
  * Registered via mediaPlayer.extend('GapController', DodgeGapControllerOverride, true).
  */
@@ -70,8 +65,8 @@ function DodgeGapControllerOverride() {
         if (dodgeHandler.isPlaybackAtPlanEnd() || dodgeHandler.holdsGapJump(jump)) {
             return false;
         }
-        // A defended stream's end is the plan's: the jump to the stream's end, which PlaybackController
-        // announces as a seek of the viewer's, and the stall fix are never made in defended playback.
+        // A defended stream's end is the plan's: the jump to the stream's end, which PlaybackController announces as a
+        // seek of the viewer's, and the stall fix are never made in defended playback.
         if (dodgeHandler.isDodgeActive() || dodgeHandler.holdsPlaybackEnd()) {
             return !!(jump && jump.isToNextRange);
         }
@@ -79,24 +74,21 @@ function DodgeGapControllerOverride() {
     }
 
     /**
-     * A defended stream plays into a hole before seeking across it, so a playhead
-     * that starts again inside a short hole, where the video ran out, can be across it
-     * before the next check: seek then, as soon as a check finds it behind.
+     * A defended stream plays into a hole before seeking across it, so a playhead that starts again inside a short
+     * hole, where the video ran out, can be across it before the next check: seek then, as soon as a check finds it
+     * behind.
      */
     function _shouldSeekCrossedGap() {
         return _isDodgeActive();
     }
 
     /**
-     * A defended stream crosses a gap in the time the skipped media takes to
-     * play, so playback goes on through the hole rather than skipping what is
-     * left of the range before it. dash.js jumps a static stream's gap at once,
-     * up to `gaps.threshold` before it, and the playhead gains the gap and the
-     * rest of the range.
+     * A defended stream crosses a gap in the time the skipped media takes to play, so playback goes on through the hole
+     * rather than skipping what is left of the range before it. dash.js jumps a static stream's gap at once, up to
+     * `gaps.threshold` before it, and the playhead gains the gap and the rest of the range.
      *
-     * For defended playback: wait the media time to the gap end (at the current
-     * playback rate) before seeking, instead of dash.js's immediate jump, so no
-     * content before the hole is skipped. Otherwise, dash.js's own wait.
+     * For defended playback: wait the media time to the gap end (at the current playback rate) before seeking, instead
+     * of dash.js's immediate jump, so no content before the hole is skipped. Otherwise, dash.js's own wait.
      */
     function _gapJumpWaitMs(gap) {
         if (_isDodgeActive()) {
@@ -108,9 +100,9 @@ function DodgeGapControllerOverride() {
     /**
      * dash.js looks for a gap while the element seeks only right before the end of a period: an element sought to just
      * before a gap may never leave the seeking state. In an anonymity set, a seek lands at the same point in every
-     * member, and each member's own encoding puts its holes there or not. In defended playback, a seek right
-     * before a hole is looked at as well (DodgeHandler.isSeekingBeforeHole), and the gap controller jumps
-     * the hole as when playback waits there.
+     * member, and each member's own encoding puts its holes there or not. In defended playback, a seek right before a
+     * hole is looked at as well (DodgeHandler.isSeekingBeforeHole), and the gap controller jumps the hole as when
+     * playback waits there.
      * @return {boolean}
      */
     function _shouldIgnoreSeekingState() {

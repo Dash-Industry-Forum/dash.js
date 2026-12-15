@@ -33,12 +33,11 @@ import { getDodgeDebug, getDodgeSettings } from '../utils/PlayerServices.js';
 import { padSelectedRequest } from '../utils/RequestPadding.js';
 
 /**
- * Overrides FetchLoader.load() to apply request-level padding for Dodge
- * requests before delegating to the parent implementation.
+ * Overrides FetchLoader.load() to apply request-level padding for Dodge requests before delegating to the parent
+ * implementation.
  *
- * When `dodge.paddingLengthBase` is set, the requests the DodgeHandler
- * selects (every request of a defended source) are padded so that the
- * approximate HTTP/1.1 wire size (URL + request headers) falls in
+ * When `dodge.paddingLengthBase` is set, the requests the DodgeHandler selects (every request of a defended source) are
+ * padded so that the approximate HTTP/1.1 wire size (URL + request headers) falls in
  * `[paddingLengthBase, paddingLengthBase + paddingLengthRandom]`.
  */
 function DodgeFetchLoaderOverride() {
@@ -51,8 +50,7 @@ function DodgeFetchLoaderOverride() {
     const logger = getDodgeDebug(context).getLogger(this);
 
     /**
-     * Pad the request if the DodgeHandler selects it, and delegate to
-     * the parent FetchLoader.
+     * Pad the request if the DodgeHandler selects it, and delegate to the parent FetchLoader.
      * @param {CommonMediaRequest} commonMediaRequest
      * @param {CommonMediaResponse} commonMediaResponse
      */

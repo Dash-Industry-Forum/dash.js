@@ -33,12 +33,11 @@ import { getDodgeDebug, getDodgeSettings } from '../utils/PlayerServices.js';
 import { padSelectedRequest } from '../utils/RequestPadding.js';
 
 /**
- * Overrides XHRLoader.load() to apply request-level padding for Dodge
- * requests before delegating to the parent implementation.
+ * Overrides XHRLoader.load() to apply request-level padding for Dodge requests before delegating to the parent
+ * implementation.
  *
- * When `dodge.paddingLengthBase` is set, the requests the DodgeHandler
- * selects (every request of a defended source) are padded so that the
- * approximate HTTP/1.1 wire size (URL + all request headers) falls in
+ * When `dodge.paddingLengthBase` is set, the requests the DodgeHandler selects (every request of a defended source) are
+ * padded so that the approximate HTTP/1.1 wire size (URL + all request headers) falls in
  * `[paddingLengthBase, paddingLengthBase + paddingLengthRandom]`.
  */
 function DodgeXHRLoaderOverride() {
@@ -51,8 +50,7 @@ function DodgeXHRLoaderOverride() {
     const logger = getDodgeDebug(context).getLogger(this);
 
     /**
-     * Pad the request if the DodgeHandler selects it, and delegate to
-     * the parent XHRLoader.
+     * Pad the request if the DodgeHandler selects it, and delegate to the parent XHRLoader.
      * @param {CommonMediaRequest} commonMediaRequest
      * @param {CommonMediaResponse} commonMediaResponse
      */
@@ -69,20 +67,17 @@ function DodgeXHRLoaderOverride() {
     }
 
     /**
-     * Turn the timeout of a cycle request from a limit on the whole transfer
-     * into a limit on how long the transfer may go without receiving data.
+     * Turn the timeout of a cycle request from a limit on the whole transfer into a limit on how long the transfer may
+     * go without receiving data.
      *
-     * dash.js applies fragmentRequestTimeout to the whole transfer. That suits
-     * a single segment of the representation ABR chose, which is sized to the
-     * measured throughput. A cycle's size is fixed by the extended manifest,
-     * so on a slow network, a large cycle may not finish within the timeout.
+     * dash.js applies fragmentRequestTimeout to the whole transfer. That suits a single segment of the representation
+     * ABR chose, which is sized to the measured throughput. A cycle's size is fixed by the extended manifest, so on a
+     * slow network, a large cycle may not finish within the timeout.
      *
-     * XMLHttpRequest always measures its timeout from the start of the request,
-     * but the value may be changed while the request is running. Each progress
-     * event therefore sets it to the time elapsed so far plus the original
-     * timeout, so the request times out only once that long has passed with
-     * no progress. A connection that dies silently still times out, and the
-     * request then fails and is retried like any other timed-out request.
+     * XMLHttpRequest always measures its timeout from the start of the request, but the value may be changed while the
+     * request is running. Each progress event therefore sets it to the time elapsed so far plus the original timeout,
+     * so the request times out only once that long has passed with no progress. A connection that dies silently still
+     * times out, and the request then fails and is retried like any other timed-out request.
      * @param {CommonMediaRequest} commonMediaRequest
      */
     function _timeOutWhenIdle(commonMediaRequest) {

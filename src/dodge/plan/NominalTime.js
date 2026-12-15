@@ -35,10 +35,10 @@
  */
 
 /**
- * How far past a segment's nominal start, the start included, a seek's target can lie and the plan still resume for
- * the segment before. The media source's duration is held a quarter of a second past the media, so a seek lands up to
- * that far past a member's own content, and a media type's media can end a little past its nominal end (an audio
- * frame where the frames fall).
+ * How far past a segment's nominal start, the start included, a seek's target can lie and the plan still resume for the
+ * segment before. The media source's duration is held a quarter of a second past the media, so a seek lands up to that
+ * far past a member's own content, and a media type's media can end a little past its nominal end (an audio frame where
+ * the frames fall).
  */
 const SEEK_BACK_WINDOW_IN_SECONDS = 0.5;
 
@@ -67,12 +67,12 @@ export function getNominalIndex(timeInSeconds, periodStartInSeconds, durationInS
 }
 
 /**
- * The nominal index of the segment, or of the trailing index past a member's content, that a seek of the viewer's
- * that cleared the buffer resumes a defended stream's plan for: the target's, or, where the target lies at a
- * segment's nominal start or within SEEK_BACK_WINDOW_IN_SECONDS after it, the one before.
+ * The nominal index of the segment, or of the trailing index past a member's content, that a seek of the viewer's that
+ * cleared the buffer resumes a defended stream's plan for: the target's, or, where the target lies at a segment's
+ * nominal start or within SEEK_BACK_WINDOW_IN_SECONDS after it, the one before.
  *
- * The DashHandler resumes the plan there, and the buffer controller counts the level and the end the playhead clock
- * is told from that segment's nominal start, so both read it here.
+ * The DashHandler resumes the plan there, and the buffer controller counts the level and the end the playhead clock is
+ * told from that segment's nominal start, so both read it here.
  * @param {number} timeInSeconds - The seek's target.
  * @param {number} periodStartInSeconds
  * @param {number} durationInSeconds - The segment duration the MPD declares, above 0.

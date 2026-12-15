@@ -30,9 +30,8 @@
  */
 
 /**
- * Dodge-specific internal events. MediaPlayer adds them to its Events
- * (Events.extend) when it finds the Dodge module (DodgeHandler.events); only a
- * defended stream fires them.
+ * Dodge-specific internal events. MediaPlayer adds them to its Events (Events.extend) when it finds the Dodge module
+ * (DodgeHandler.events); only a defended stream fires them.
  */
 const DodgeEvents = {
     PADDING_LOADED: 'paddingLoaded',

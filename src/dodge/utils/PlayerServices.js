@@ -35,20 +35,15 @@ import Settings from '../../core/Settings.js';
 /**
  * The player's Debug and Settings instances, for the Dodge modules.
  *
- * Dodge ships as its own bundle, `dash.dodge`, built from a separate webpack
- * entry with no externals, so it carries private copies of the dash.js core
- * modules. One of them is `FactoryMaker`, which means a `Debug(context)` or
- * `Settings(context)` call made from inside this bundle looks up a singleton
- * registry that the player never wrote to. It finds nothing and builds a fresh
- * instance: a `Debug` with no `settings`, whose every `doLog` writes nothing to
- * the console and dispatches no LOG event, and a `Settings` holding the defaults
- * alone.
+ * Dodge ships as its own bundle, `dash.dodge`, built from a separate webpack entry with no externals, so it carries
+ * private copies of the dash.js core modules. One of them is `FactoryMaker`, which means a `Debug(context)` or
+ * `Settings(context)` call made from inside this bundle looks up a singleton registry that the player never wrote to.
+ * It finds nothing and builds a fresh instance: a `Debug` with no `settings`, whose every `doLog` writes nothing to the
+ * console and dispatches no LOG event, and a `Settings` holding the defaults alone.
  *
- * `DodgeHandler` therefore records the player's own instances here, keyed by the
- * context they belong to so that two players on a page keep their own, and
- * everything else in the bundle reads them back. Where nothing was recorded, the
- * bundle's own instance is returned, which is correct only where there is one
- * module graph, as in the unit tests.
+ * `DodgeHandler` therefore records the player's own instances here, keyed by the context they belong to so that two
+ * players on a page keep their own, and everything else in the bundle reads them back. Where nothing was recorded, the
+ * bundle's own instance is returned, which is correct only where there is one module graph, as in the unit tests.
  */
 const debugs = new WeakMap();
 const settingsInstances = new WeakMap();

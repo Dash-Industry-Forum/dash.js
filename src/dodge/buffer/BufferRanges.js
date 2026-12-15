@@ -30,9 +30,8 @@
  */
 
 /**
- * Whether a buffer controller's level can be computed without reading a torn-down buffer.
- * `SourceBuffer.buffered` throws once the buffer is removed from its MediaSource. An ended MediaSource keeps its
- * buffers attached.
+ * Whether a buffer controller's level can be computed without reading a torn-down buffer. `SourceBuffer.buffered`
+ * throws once the buffer is removed from its MediaSource. An ended MediaSource keeps its buffers attached.
  * @param {Object} controller - A BufferController.
  * @returns {boolean}
  */

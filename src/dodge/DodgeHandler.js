@@ -61,38 +61,31 @@ import EventBus from '../core/EventBus.js';
 import { HTTPRequest } from '../streaming/vo/metrics/HTTPRequest.js';
 
 /**
- * The main orchestrator for the Dodge module. Dodge is a framework that
- * provides the building blocks for client-side, application-layer video
- * fingerprinting defenses. It does not require any changes to servers or
- * network infrastructures, nor does it need to coordinate with servers.
- * All defense logic is handled within dash.js.
- * 
- * Dodge was first described in the PoPETS 2026 paper "Dodge: A Client-Side
- * Framework for Application-Layer Video Fingerprinting Defenses". See the
- * paper for more details about the original design.
+ * The main orchestrator for the Dodge module. Dodge is a framework that provides the building blocks for client-side,
+ * application-layer video fingerprinting defenses. It does not require any changes to servers or network
+ * infrastructures, nor does it need to coordinate with servers. All defense logic is handled within dash.js.
+ *
+ * Dodge was first described in the PoPETS 2026 paper "Dodge: A Client-Side Framework for Application-Layer Video
+ * Fingerprinting Defenses". See the paper for more details about the original design.
  *
  * DodgeHandler connects the module to the player:
  *  1. It registers the controller and loader overrides and its event listeners.
- *  2. It takes an extended manifest from ManifestLoader, records its defense in
- *     DefenseRegistry, hands back the MPD it embeds, and holds the player settings
- *     a defended source needs (utils/SourceSettingsHold.js). The parsed MPD then
+ *  2. It takes an extended manifest from ManifestLoader, records its defense in DefenseRegistry, hands back the MPD it
+ *     embeds, and holds the player settings a defended source needs (utils/SourceSettingsHold.js). The parsed MPD then
  *     goes through the strict-mode gates (manifest/ManifestGates.js).
- *  3. It handles every response to one of the plan's cycles, ahead of
- *     FragmentController: pieces are assembled into segments, which wait for the
- *     buffer directive that releases them and go to the buffer controller in
- *     segment order, and padding is dropped.
- *  4. It re-arms a stream's schedule timer from each response, routes padding to
- *     the buffer controller's mock buffer, and tells ABR's rules of each buffer
- *     directive.
- *  5. It keeps the playhead clock, and holds the end of playback, and of each
- *     period, until the clock gets there.
+ *  3. It handles every response to one of the plan's cycles, ahead of FragmentController: pieces are assembled into
+ *     segments, which wait for the buffer directive that releases them and go to the buffer controller in segment
+ *     order, and padding is dropped.
+ *  4. It re-arms a stream's schedule timer from each response, routes padding to the buffer controller's mock buffer,
+ *     and tells ABR's rules of each buffer directive.
+ *  5. It keeps the playhead clock, and holds the end of playback, and of each period, until the clock gets there.
  *  6. It guards ABR's switches of a defended stream (applySwitchGuard).
  *
  * What MediaPlayer always gives it, the stream controller and the player, and the methods of dash.js's classes and of
  * the Dodge overrides, whose core stubs FactoryMaker needs, are called directly. What can be missing is checked: a
- * stream processor, or one of its controllers, once its stream is torn down; a buffer controller's Dodge methods,
- * which the sidecar text one (NotFragmentedTextBufferController) lacks; and the protection module's events, since
- * that module is optional.
+ * stream processor, or one of its controllers, once its stream is torn down; a buffer controller's Dodge methods, which
+ * the sidecar text one (NotFragmentedTextBufferController) lacks; and the protection module's events, since that module
+ * is optional.
  */
 function DodgeHandler(config) {
 
@@ -103,10 +96,7 @@ function DodgeHandler(config) {
     const streamController = config.streamController;
     const mediaPlayer = config.mediaPlayer;
 
-    // Record the player's own Debug for everything else in this bundle before
-    // anything here logs or builds a singleton. Resolving Debug from inside the
-    // bundle instead finds this bundle's private FactoryMaker, and the fresh
-    // Debug it builds has no settings, so it discards every message.
+    // Record the player's own Debug for everything else in this bundle before anything here logs or builds a singleton.
     // See utils/PlayerServices.js.
     setDodgeDebug(context, mediaPlayer.getDebug());
 
@@ -145,9 +135,9 @@ function DodgeHandler(config) {
             eventBus, events, triggerStrictModeError: _triggerStrictModeError });
         sourceSettingsHold = createSourceSettingsHold({ settings, logger });
         streamState = new Map();
-        // One clock per player instance, shared by the buffer controllers. dash.js stops reporting the text level
-        // once text is switched off, and the player plays on without it, so the clock waits for text only while
-        // text is enabled.
+        // One clock per player instance, shared by the buffer controllers. dash.js stops reporting the text level once
+        // text is switched off, and the player plays on without it, so the clock waits for text only while text is
+        // enabled.
         playheadClock = createPlayheadClock({
             isWaitedFor: (type) => type !== Constants.TEXT || mediaPlayer.isTextEnabled()
         });
@@ -161,14 +151,12 @@ function DodgeHandler(config) {
     // ************************************************************************
 
     /**
-     * Register controller overrides. Must be called before attachSource() so
-     * that stream processors are initialized with the Dodge controllers.
-     * Called from MediaPlayer._detectDodge() during attachView().
+     * Register controller overrides. Must be called before attachSource() so that stream processors are initialized
+     * with the Dodge controllers. Called from MediaPlayer._detectDodge() during attachView().
      */
     function registerExtensions() {
-        // Set override to true: we only want to replace specific functions
-        // (the ones defined in the Dodge controllers). Others should remain
-        // unchanged, as in default dash.js
+        // Set override to true: we only want to replace specific functions (the ones defined in the Dodge controllers).
+        // Others should remain unchanged, as in default dash.js
         const overrides = {
             DashHandler: DodgeDashHandlerOverride,
             BufferController: DodgeBufferControllerOverride,
@@ -181,8 +169,8 @@ function DodgeHandler(config) {
             XHRLoader: DodgeXHRLoaderOverride
         };
         Object.keys(overrides).forEach(name => mediaPlayer.extend(name, overrides[name], true));
-        // FactoryMaker keeps the first extension of a name: one an application
-        // registered before the module leaves that part of the defense out.
+        // FactoryMaker keeps the first extension of a name: one an application registered before the module leaves that
+        // part of the defense out.
         displacedOverrides = Object.keys(overrides)
             .filter(name => !context[name] || context[name].instance !== overrides[name]);
         if (displacedOverrides.length > 0) {
@@ -194,8 +182,8 @@ function DodgeHandler(config) {
     /**
      * Register the event listeners: the responses to the plan's cycles (FRAGMENT_LOADING_COMPLETED, ahead of
      * FragmentController), Dodge's own events, switches and stream teardowns, the playback events the playhead clock
-     * follows, a period's switch and the end of buffering, updates of the ABR rules, and DRM's events.
-     * Called from MediaPlayer._detectDodge() during attachView().
+     * follows, a period's switch and the end of buffering, updates of the ABR rules, and DRM's events. Called from
+     * MediaPlayer._detectDodge() during attachView().
      */
     function registerEvents() {
         // Set high priority to intercept before FragmentController
@@ -234,19 +222,17 @@ function DodgeHandler(config) {
     }
 
     /**
-     * Called by ManifestLoader before parsing. If `bytes` is a valid extended
-     * manifest JSON, register it with DefenseRegistry and return the embedded
-     * MPD string and base URI. If not a valid extended manifest, returns null
-     * (graceful degradation). If strict mode 'manifest' or 'max' is enabled
-     * and no defense can be applied, generates an error and returns false
-     * to signal an abort to ManifestLoader.
+     * Called by ManifestLoader before parsing. If `bytes` is a valid extended manifest JSON, register it with
+     * DefenseRegistry and return the embedded MPD string and base URI. If not a valid extended manifest, returns null
+     * (graceful degradation). If strict mode 'manifest' or 'max' is enabled and no defense can be applied, generates an
+     * error and returns false to signal an abort to ManifestLoader.
      * @param {string} bytes - Raw response body.
      * @param {string} [url] - Original request URL, included in error messages.
      * @returns {{ mpd: string, baseUri: string }|null|false}
      */
     function tryProcessExtendedManifest(bytes, url) {
-        // 'max' inherits 'manifest' behavior: abort (rather than degrade to
-        // vanilla DASH) when the source is not a valid extended manifest.
+        // 'max' inherits 'manifest' behavior: abort (rather than degrade to vanilla DASH) when the source is not a
+        // valid extended manifest.
         const strictMode = getStrictMode();
         const strict = strictMode === DodgeConstants.STRICT_MODE.MANIFEST ||
             strictMode === DodgeConstants.STRICT_MODE.MAX;
@@ -262,8 +248,7 @@ function DodgeHandler(config) {
             return null; // not valid JSON
         }
 
-        // An extended manifest arriving is the start of a new source, so drop what
-        // the previous one left behind.
+        // An extended manifest arriving is the start of a new source, so drop what the previous one left behind.
         _forgetSource();
         playheadClock.forget();
 
@@ -276,10 +261,9 @@ function DodgeHandler(config) {
             return null;
         }
 
-        // Everything that depends on the MPD's own structure - thumbnail tracks,
-        // sidecar text, XLink, DRM, content steering, DVB reporting - is checked
-        // after DashParser has run, by rejectIfUnshapedTracks(), rejectIfManifestMismatch(),
-        // rejectIfTitleShapesTraffic(), and rejectIfSideChannels(). The checks below need
+        // Everything that depends on the MPD's own structure - thumbnail tracks, sidecar text, XLink, DRM, content
+        // steering, DVB reporting - is checked after DashParser has run, by rejectIfUnshapedTracks(),
+        // rejectIfManifestMismatch(), rejectIfTitleShapesTraffic(), and rejectIfSideChannels(). The checks below need
         // only the settings.
         if (displacedOverrides.length > 0) {
             if (strictMode !== DodgeConstants.STRICT_MODE.NONE) {
@@ -295,11 +279,8 @@ function DodgeHandler(config) {
             logger.warn('Dodge strictMode is disabled, undefended representations will fall back to vanilla dash.js without any defense!');
         }
 
-        // Read through the resolver rather than comparing the raw setting: an
-        // unusable value disables padding exactly as 0 does, but every
-        // comparison against NaN or a string is false, so a raw `<= 0` 
-        // gate would wave the misconfiguration through.
-        // With padding off, every request's own length is on the wire.
+        // Read through the resolver rather than comparing the raw setting: an unusable value disables padding exactly
+        // as 0 does. With padding off, every request's own length is on the wire.
         if (strictMode !== DodgeConstants.STRICT_MODE.NONE &&
                 resolveNumericSetting(settings, 'paddingLengthBase').value <= 0) {
             logger.error('dodge.paddingLengthBase is not set to a positive number, request wire sizes are not ' +
@@ -324,10 +305,9 @@ function DodgeHandler(config) {
         // page that also plays MPDs of its own plays them with its own settings.
         sourceSettingsHold.hold();
 
-        // In 'max' mode, warn about settings that the defense designer
-        // may want to change manually for strict threat models. These are
-        // not changed automatically because they are standard dash.js
-        // settings that can be set via updateSettings.
+        // In 'max' mode, warn about settings that the defense designer may want to change manually for strict threat
+        // models. These are not changed automatically because they are standard dash.js settings that can be set via
+        // updateSettings.
         if (strictMode === DodgeConstants.STRICT_MODE.MAX) {
             if (settings.get().streaming.retryAttempts[HTTPRequest.MEDIA_SEGMENT_TYPE] > 0 ||
                 settings.get().streaming.retryAttempts[HTTPRequest.INIT_SEGMENT_TYPE] > 0) {
@@ -351,12 +331,10 @@ function DodgeHandler(config) {
     }
 
     /**
-     * Whether the player's CMCD settings turn CMCD on, by the rule dash.js's
-     * `CmcdModel.isCmcdEnabled()` applies to them: on, with at least one
-     * request type it supports and one key it implements. CmcdModel is not
-     * asked itself, since the Dodge bundle's own copy of FactoryMaker would
-     * hand back an instance of its own, not the player's. The MPD's own CMCD
-     * parameters are refused while they can act.
+     * Whether the player's CMCD settings turn CMCD on, by the rule dash.js's `CmcdModel.isCmcdEnabled()` applies to
+     * them: on, with at least one request type it supports and one key it implements. CmcdModel is not asked itself, so
+     * that the rule is applied to the player's own settings. The MPD's own CMCD parameters are refused while they can
+     * act.
      *
      * @returns {boolean}
      */
@@ -379,8 +357,8 @@ function DodgeHandler(config) {
     // ************************************************************************
 
     /**
-     * Every gate that runs on the parsed manifest, in one call: ManifestLoader calls it right after DashParser has
-     * run and stops loading when it returns true.
+     * Every gate that runs on the parsed manifest, in one call: ManifestLoader calls it right after DashParser has run
+     * and stops loading when it returns true.
      * @param {Object} manifest - Manifest as parsed by DashParser.
      * @param {string} [url] - Original request URL, for the error message.
      * @returns {boolean} True when a gate refused the manifest.
@@ -391,8 +369,7 @@ function DodgeHandler(config) {
 
     /**
      * Refuse a defended source once the device's capability check has removed a representation its plan defends or
-     * fetches from. StreamController calls it once CapabilitiesFilter has run, and composes no streams when it
-     * refuses.
+     * fetches from. StreamController calls it once CapabilitiesFilter has run, and composes no streams when it refuses.
      * @param {Object} manifest - The manifest as CapabilitiesFilter left it.
      * @returns {boolean} True when refused.
      */
@@ -443,12 +420,10 @@ function DodgeHandler(config) {
     // ************************************************************************
 
     /**
-     * In every strict mode, a request the padding cannot bring
-     * to a length every draw reaches is not sent: its own URL and Range
-     * header would be on the wire. A media or init request stalls its stream,
-     * and the first one a stream refuses is reported to the application, which
-     * would otherwise see the player loading for good; a request of no stream,
-     * the manifest's, refuses the source.
+     * In every strict mode, a request the padding cannot bring to a length every draw reaches is not sent: its own URL
+     * and Range header would be on the wire. A media or init request stalls its stream, and the first one a stream
+     * refuses is reported to the application, which would otherwise see the player loading for good; a request of no
+     * stream, the manifest's, refuses the source.
      *
      * @param {Object} [request] - The FragmentRequest, absent for a manifest request.
      * @param {string} url - The request URL, for the error message.
@@ -482,14 +457,12 @@ function DodgeHandler(config) {
     }
 
     /**
-     * An application's retrieveManifest() or refreshManifest() while a defended
-     * source is in force. dash.js hands a retrieved manifest to the playing
-     * source's ManifestUpdater as an update of that source, and an extended
-     * manifest, retrieved or refreshed, is a new source here, which drops the
-     * plan, the partial segments, and the playhead clock of the one playing.
-     * Refused under every strict mode before anything is requested; under
-     * `strictMode: false`, warned and loaded. Playback goes on either way, so
-     * no ERROR event is raised: the refusal goes to the application's callback.
+     * An application's retrieveManifest() or refreshManifest() while a defended source is in force. dash.js hands a
+     * retrieved manifest to the playing source's ManifestUpdater as an update of that source, and an extended manifest,
+     * retrieved or refreshed, is a new source here, which drops the plan, the partial segments, and the playhead clock
+     * of the one playing. Refused under every strict mode before anything is requested; under `strictMode: false`,
+     * warned and loaded. Playback goes on either way, so no ERROR event is raised: the refusal goes to the
+     * application's callback.
      *
      * @param {string} [url] - The manifest asked for, for the message.
      * @returns {DashJSError|null} The refusal, or null to go ahead.
@@ -529,9 +502,8 @@ function DodgeHandler(config) {
     }
 
     /**
-     * Diagnostic warning when a NEED_KEY event fires during defended
-     * playback. DRM is allowed in all modes but the defense designer
-     * should be aware.
+     * Diagnostic warning when a NEED_KEY event fires during defended playback. DRM is allowed in all modes but the
+     * defense designer should be aware.
      */
     function _onNeedKey() {
         if (!defenseRegistry.hasContent()) {
@@ -544,9 +516,8 @@ function DodgeHandler(config) {
     }
 
     /**
-     * Diagnostic warning when a DRM key session is created during
-     * defended playback. DRM is allowed in all modes but the defense
-     * designer should be aware.
+     * Diagnostic warning when a DRM key session is created during defended playback. DRM is allowed in all modes but
+     * the defense designer should be aware.
      */
     function _onKeySessionCreated(e) {
         if (e.error || !defenseRegistry.hasContent()) {
@@ -559,12 +530,11 @@ function DodgeHandler(config) {
     }
 
     // ************************************************************************
-    // STREAM STATE, THE SWITCH GUARD AND PADDING
+    // STREAM STATE, THE SWITCH GUARD, AND PADDING
     // ************************************************************************
 
     /**
-     * Get the number of partial responses, pending init events, and pending
-     * media events for a stream.
+     * Get the number of partial responses, pending init events, and pending media events for a stream.
      */
     function getStreamStats(streamId) {
         const state = _getOrCreateStreamState(streamId);
@@ -578,8 +548,8 @@ function DodgeHandler(config) {
     }
 
     /**
-     * Cycle position of the last data request whose response has arrived, for
-     * one media type and home representation of a stream, or -1.
+     * Cycle position of the last data request whose response has arrived, for one media type and home representation of
+     * a stream, or -1.
      *
      * @param {string} streamId
      * @param {string} mediaType
@@ -648,18 +618,17 @@ function DodgeHandler(config) {
         if (!fromStream || !toStream) {
             return false;
         }
-        // Cursor: the next position to complete. If no buffer directive releases anything
-        // from there on, a segment or a trailing index (every member of a set reaches that
-        // point at the same request), hold every switch: the plan has nothing left to refetch.
+        // Cursor: the next position to complete. If no buffer directive releases anything from there on, a segment or a
+        // trailing index (every member of a set reaches that point at the same request), hold every switch: the plan
+        // has nothing left to refetch.
         const position = getLastCompletedCycle(streamId, mediaType, from.id) + 1;
         if (getReleaseCycleIndex(fromStream, getReleasedFloor(fromStream, position)) < 0) {
             logger.debug('Holding the ' + mediaType + ' switch from ' + from.id + ' to ' + to.id +
                 ': the last buffer directive has gone out');
             return true;
         }
-        // Never hold: a switch down, a target stream without prefetchBursts, or a switch before
-        // playback when a start level (initialBufferLevel) makes the player wait for the refetch
-        // anyway (it only lengthens startup).
+        // Never hold: a switch down, a target stream without prefetchBursts, or a switch before playback when a start
+        // level (initialBufferLevel) makes the player wait for the refetch anyway (it only lengthens startup).
         const isBeforePlayback = isNaN(playheadClock.getTime(Date.now() / 1000));
         if (!(to.bandwidth > from.bandwidth) || !(toStream['prefetchBursts'] > 0) ||
                 (isBeforePlayback && settings.get().streaming.buffer.initialBufferLevel > 0)) {
@@ -668,9 +637,9 @@ function DodgeHandler(config) {
         // Mean wait the scheduler adds before each request: base + half the random part.
         const waitInMs = resolveNumericSetting(settings, 'scheduleWaitBase').value +
             resolveNumericSetting(settings, 'scheduleWaitRandom').value / 2;
-        // Price the switch from what it would resume for. In a resume's refetch, the cursor stands
-        // behind the floor that resume was made for, and a switch there resumes for that floor
-        // (DashHandler.getSwitchFloor), whose refetch can be longer than the cursor's.
+        // Price the switch from what it would resume for. In a resume's refetch, the cursor stands behind the floor
+        // that resume was made for, and a switch there resumes for that floor (DashHandler.getSwitchFloor), whose
+        // refetch can be longer than the cursor's.
         const sp = _getStreamProcessor(mediaType, streamId);
         const dashHandler = sp ? sp.getDashHandler() : null;
         const switchFloor = dashHandler ? dashHandler.getSwitchFloor() : -Infinity;
@@ -680,8 +649,7 @@ function DodgeHandler(config) {
         const pricedPosition = floorReleasePosition >= 0 ? floorReleasePosition : position;
         const dryTimeInSeconds = getSwitchDryTimeInSeconds(fromStream, toStream, pricedPosition,
             { throughputInKbit: abrInputs.throughputInKbit, latencyInMs: abrInputs.latencyInMs, waitInMs });
-        // Allow when the cost is unknown, or the buffer covers the refetch (dry time) plus one
-        // more segment.
+        // Allow when the cost is unknown, or the buffer covers the refetch (dry time) plus one more segment.
         if (dryTimeInSeconds === null || abrInputs.bufferLevel >= dryTimeInSeconds + (to.segmentDuration || 0)) {
             return false;
         }
@@ -692,13 +660,11 @@ function DodgeHandler(config) {
     }
 
     /**
-     * True when this stream and media type cannot go on with its cycles (a
-     * cycle names a segment that cannot be fetched, or a response is not the
-     * length its range asks for), so nothing further should be scheduled for it.
+     * True when this stream and media type cannot go on with its cycles (a cycle names a segment that cannot be
+     * fetched, or a response is not the length its range asks for), so nothing further should be scheduled for it.
      *
-     * Read by DodgeScheduleControllerOverride, which is where the stall has to
-     * be enforced: the paths that restart the schedule timer do not all consult
-     * the fields `_onFragmentLoadingCompleted` clears.
+     * Read by DodgeScheduleControllerOverride, which is where the stall has to be enforced: the paths that restart the
+     * schedule timer do not all consult the fields `_onFragmentLoadingCompleted` clears.
      *
      * @param {string} streamId - Stream the request belonged to.
      * @param {string} mediaType - Media type the request belonged to.
@@ -710,11 +676,10 @@ function DodgeHandler(config) {
     }
 
     /**
-     * When the last response of a defended stream's media type arrived, in
-     * wall-clock milliseconds, until a schedule tick has run after it; NaN
-     * otherwise. The schedule override measures the wait before the next
-     * request from it, so that what a member's appends take after the
-     * response, which depends on its own segments, does not move the request.
+     * When the last response of a defended stream's media type arrived, in wall-clock milliseconds, until a schedule
+     * tick has run after it; NaN otherwise. The schedule override measures the wait before the next request from it, so
+     * that what a member's appends take after the response, which depends on its own segments, does not move the
+     * request.
      * @param {string} streamId
      * @param {string} mediaType
      * @returns {number}
@@ -750,16 +715,13 @@ function DodgeHandler(config) {
     /**
      * Record that this stream and media type can no longer run its cycles.
      *
-     * `_onFragmentLoadingCompleted` records the two response-side conditions
-     * itself. This is the entry point for the request side, where
-     * DodgeDashHandlerOverride finds that a cycle names a segment the
-     * presentation does not contain and so can never be fetched. Same
-     * consequence either way: the defense runs correctly or not at all, and a
-     * stream that cannot run its cycles must stop rather than fall back to
-     * whatever vanilla dash.js would have requested.
+     * `_onFragmentLoadingCompleted` records the two response-side conditions itself. This is the entry point for the
+     * request side, where DodgeDashHandlerOverride finds that a cycle names a segment the presentation does not contain
+     * and so can never be fetched. Same consequence either way: the defense runs correctly or not at all, and a stream
+     * that cannot run its cycles must stop rather than fall back to whatever vanilla dash.js would have requested.
      *
-     * The flag lives with the rest of the per-stream state, so a teardown, a
-     * reset, or a new extended manifest clears it along with everything else.
+     * The flag lives with the rest of the per-stream state, so a teardown, a reset, or a new extended manifest clears
+     * it along with everything else.
      *
      * @param {string} streamId - Stream that cannot continue.
      * @param {string} mediaType - Media type that cannot continue.
@@ -776,9 +738,8 @@ function DodgeHandler(config) {
     }
 
     /**
-     * True when at least one active stream processor is running a Dodge
-     * defense. False when the module is loaded but no extended manifest is
-     * active, or when all stream processors fell back to vanilla DASH.
+     * True when at least one active stream processor is running a Dodge defense. False when the module is loaded but no
+     * extended manifest is active, or when all stream processors fell back to vanilla DASH.
      * @returns {boolean}
      */
     function isDodgeActive() {
@@ -789,9 +750,8 @@ function DodgeHandler(config) {
     }
 
     /**
-     * Whether a request was built from one of the plan's cycles (the
-     * DashHandler override sets `full` or `padding` on every one), rather than
-     * by dash.js.
+     * Whether a request was built from one of the plan's cycles (the DashHandler override sets `full` or `padding` on
+     * every one), rather than by dash.js.
      * @param {object} [request] - A FragmentRequest.
      * @returns {boolean}
      */
@@ -800,11 +760,9 @@ function DodgeHandler(config) {
     }
 
     /**
-     * Whether the loader overrides pad a request: every request while
-     * the source is an extended manifest, from the moment
-     * tryProcessExtendedManifest() accepts it until the source is torn down,
-     * and a manifest request when strictMode is 'manifest' or 'max', which
-     * play nothing but extended manifests.
+     * Whether the loader overrides pad a request: every request while the source is an extended manifest, from the
+     * moment tryProcessExtendedManifest() accepts it until the source is torn down, and a manifest request when
+     * strictMode is 'manifest' or 'max', which play nothing but extended manifests.
      * @param {object} [request] - The request HTTPLoader hands the loader
      * (`commonMediaRequest.customData.request`).
      * @returns {boolean}
@@ -831,9 +789,9 @@ function DodgeHandler(config) {
     }
 
     /**
-     * Whether playback must not end yet: StreamController does not end it, and the gap controller does not jump to
-     * the stream's end, while it is true. Asked where a period other than the last waits for the playhead clock, it
-     * has the clock looked at again until it gets there.
+     * Whether playback must not end yet: StreamController does not end it, and the gap controller does not jump to the
+     * stream's end, while it is true. Asked where a period other than the last waits for the playhead clock, it has the
+     * clock looked at again until it gets there.
      * @returns {boolean}
      */
     function holdsPlaybackEnd() {
@@ -888,9 +846,8 @@ function DodgeHandler(config) {
     // ************************************************************************
 
     /**
-     * Append data cycles to a progressive stream at runtime.
-     * Delegates to DefenseRegistry.appendDataCycles. The append is atomic and
-     * self-contained: a rejected batch changes nothing.
+     * Append data cycles to a progressive stream at runtime. Delegates to DefenseRegistry.appendDataCycles. The append
+     * is atomic and self-contained: a rejected batch changes nothing.
      * @param {string} label - Stream label (representation ID).
      * @param {number|null} periodIndex - Optional period index for multi-period MPDs.
      * @param {Array} cycles - Data cycles to append.
@@ -901,9 +858,8 @@ function DodgeHandler(config) {
     }
 
     /**
-     * Finalize a progressive stream: append optional trailing
-     * padding cycles and clear the progressive flag so the override finishes
-     * (rather than stalls) when it runs off the end of the data. Delegates to
+     * Finalize a progressive stream: append optional trailing padding cycles and clear the progressive flag so the
+     * override finishes (rather than stalls) when it runs off the end of the data. Delegates to
      * DefenseRegistry.finalizeStream.
      * @param {string} label - Stream label (representation ID).
      * @param {number|null} periodIndex - Optional period index for multi-period MPDs.
@@ -977,10 +933,9 @@ function DodgeHandler(config) {
     // ************************************************************************
 
     /**
-     * The playhead a player without holes would have, which a defended stream's
-     * buffer controller measures its level against (playback/PlayheadClock.js).
-     * One per player, since the media types share the playhead. Read by the buffer controller and DashHandler
-     * overrides.
+     * The playhead a player without holes would have, which a defended stream's buffer controller measures its level
+     * against (playback/PlayheadClock.js). One per player, since the media types share the playhead. Read by the buffer
+     * controller and DashHandler overrides.
      * @returns {Object}
      */
     function getPlayheadClock() {
@@ -1006,14 +961,10 @@ function DodgeHandler(config) {
     }
 
     /**
-     * Whether the extended manifest defends `representation`, by the lookup a
-     * stream's handler makes at the stream's first request
-     * (DashHandler.updateDefendedStreamInfo). A stream that starts during
-     * playback, the next period's, can report a buffer level before that
-     * request, and that level is measured against the playhead clock as its
-     * later ones are, or it would follow the real playhead, and with it each
-     * member's own holes. Read by the buffer controller and schedule controller overrides, and by
-     * playback/PlaybackEnd.js.
+     * Whether the extended manifest defends `representation`, by the lookup a stream's handler makes at the stream's
+     * first request (DashHandler.updateDefendedStreamInfo). A stream that starts during playback, the next period's,
+     * can report a buffer level before that request, and that level is measured against the playhead clock as its later
+     * ones are. Read by the buffer controller and schedule controller overrides, and by playback/PlaybackEnd.js.
      * @param {Object} representation
      * @returns {boolean}
      */
@@ -1040,8 +991,8 @@ function DodgeHandler(config) {
      * A media type's stream processor in the stream `streamId`, or in the active stream when no stream is named.
      * dash.js loads a multi-period presentation's next period while the one before it plays, so a response, and the
      * switch its ABR check asks about, can belong to a stream that is not the active one; a stream the stream
-     * controller no longer knows, a period torn down since, has none, so that what its response sets in
-     * motion does not act on the period that plays.
+     * controller no longer knows, a period torn down since, has none, so that what its response sets in motion does not
+     * act on the period that plays.
      * @param {string} mediaType
      * @param {string} [streamId]
      * @returns {Object|null}
@@ -1071,9 +1022,9 @@ function DodgeHandler(config) {
     }
 
     /**
-     * Record a media type's buffer level again, now, where its stream's SourceBuffer can still be read: dash.js's
-     * level metric is the one last recorded, at the stream's own appends and the element's timeupdate, moments of
-     * each member's own (DodgeBolaRuleOverride).
+     * Record a media type's buffer level again, now, where its stream's SourceBuffer can still be read: dash.js's level
+     * metric is the one last recorded, at the stream's own appends and the element's timeupdate, moments of each
+     * member's own (DodgeBolaRuleOverride).
      * @param {string} mediaType
      * @param {string} [streamId] - The active stream's where none is given.
      */
@@ -1085,20 +1036,14 @@ function DodgeHandler(config) {
     }
 
     /**
-     * Tell a media type's ScheduleController which representation the
-     * SourceBuffer is initialized for.
+     * Tell a media type's ScheduleController which representation the SourceBuffer is initialized for.
      *
-     * DodgeBufferControllerOverride appends a sibling representation's init
-     * segment to the real SourceBuffer as part of a quality override, and
-     * StreamProcessor._onBytesAppended records whichever representation that
-     * init belonged to, then starts the schedule timer. Between that append and
-     * the home init going back in, the ScheduleController believes the active
-     * representation still needs an init segment. A tick landing in that window
-     * finds the init cycles used up, calls restartInitCycles(), and replays the
-     * whole init sequence on the wire.
+     * DodgeBufferControllerOverride appends a sibling representation's init segment to the real SourceBuffer as part of
+     * a quality override, and StreamProcessor._onBytesAppended records whichever representation that init belonged to,
+     * then starts the schedule timer. Between that append and the home init going back in, the ScheduleController
+     * believes the active representation still needs an init segment.
      *
-     * The override calls this the moment the alternate init is appended, so the
-     * window closes before any timer can run.
+     * The override calls this the moment the alternate init is appended, so the window closes before any timer can run.
      *
      * @param {string} mediaType - Media type the SourceBuffer belongs to.
      * @param {string} representationId - Representation it is initialized for.
@@ -1129,10 +1074,9 @@ function DodgeHandler(config) {
     }
 
     /**
-     * Drop what the media type `mediaType` of the stream `streamId` (every media
-     * type where none is named) has assembled and not yet released, or collected
-     * in pieces. Where the buffer is cleared, that covers media that is no longer
-     * to go in, and the plan fetches again what it needs from where it resumes.
+     * Drop what the media type `mediaType` of the stream `streamId` (every media type where none is named) has
+     * assembled and not yet released, or collected in pieces. Where the buffer is cleared, that covers media that is no
+     * longer to go in, and the plan fetches again what it needs from where it resumes.
      * @param {string} streamId
      * @param {string} [mediaType]
      */
@@ -1149,13 +1093,11 @@ function DodgeHandler(config) {
     }
 
     /**
-     * A switch that replaces the buffer (a switch of the audio track, or a
-     * quality switch the application forces to replace what is buffered)
-     * clears it and asks for media at the playhead. What the media type had
-     * queued or in pieces is another track's, or covers media the replacement
-     * cleared: it is dropped, and the new plan fetches from the playhead. A
-     * seek of the viewer's that clears the buffer drops it too, and so does
-     * a switch that keeps the buffer (_onRepresentationSwitched).
+     * A switch that replaces the buffer (a switch of the audio track, or a quality switch the application forces to
+     * replace what is buffered) clears it and asks for media at the playhead. What the media type had queued or in
+     * pieces is another track's, or covers media the replacement cleared: it is dropped, and the new plan fetches from
+     * the playhead. A seek of the viewer's that clears the buffer drops it too, and so does a switch that keeps the
+     * buffer (_onRepresentationSwitched).
      * @param {Object} e
      */
     function _onBufferReplacementStarted(e) {
@@ -1163,12 +1105,10 @@ function DodgeHandler(config) {
     }
 
     /**
-     * A period's stream deactivated (one loading ahead when a seek of the
-     * viewer's moves elsewhere, the period playback has left, the active one
-     * at a track switch that resets the SourceBuffers or at a decode error's
-     * recovery, a source torn down) has its stream processors reset, and starts
-     * afresh if it comes back: what it had queued or in pieces would be
-     * released into the fresh stream's buffer at its first buffer directive.
+     * A period's stream deactivated (one loading ahead when a seek of the viewer's moves elsewhere, the period playback
+     * has left, the active one at a track switch that resets the SourceBuffers or at a decode error's recovery, a
+     * source torn down) has its stream processors reset, and starts afresh if it comes back, so that nothing it had
+     * queued or in pieces reaches the fresh stream's buffer.
      * @param {Object} e
      */
     function _onStreamDeactivated(e) {
@@ -1178,18 +1118,14 @@ function DodgeHandler(config) {
     }
 
     /**
-     * The home representation is about to change. What the outgoing one left
-     * queued, segments whole but not released, goes, and the incoming
-     * representation's plan fetches them again: its resume counts the lowest
-     * index queued as needed (getLowestQueuedIndex, read by the DashHandler
-     * override before this). A plan that fetches ahead can have a segment whole
-     * in one member and in pieces still to come in a set-mate; released here,
-     * it would raise the first member's level a segment, and its later requests
-     * with it.
+     * The home representation is about to change. What the outgoing one left queued, segments whole but not released,
+     * goes, and the incoming representation's plan fetches them again: its resume counts the lowest index queued as
+     * needed (getLowestQueuedIndex, read by the DashHandler override before this). A plan that fetches ahead can have a
+     * segment whole in one member and in pieces still to come in a set-mate; dropping it keeps every member's level and
+     * later requests alike.
      *
-     * The announcement comes from `updateDefendedStreamInfo`, which StreamProcessor
-     * calls before every init and media request and before
-     * `appendInitSegmentFromCache`.
+     * The announcement comes from `updateDefendedStreamInfo`, which StreamProcessor calls before every init and media
+     * request and before `appendInitSegmentFromCache`.
      */
     function _onRepresentationSwitched(e) {
         const state = streamState.get(e.streamId);
@@ -1197,8 +1133,8 @@ function DodgeHandler(config) {
             return;
         }
 
-        // Refetch pieces collected for an upgrade (_collectUpgrade): the switch cuts their segment's refetch short,
-        // so they would never complete.
+        // Refetch pieces collected for an upgrade (_collectUpgrade): the switch cuts their segment's refetch short, so
+        // they would never complete.
         state.upgradePieces = state.upgradePieces.filter((p) => p.request.mediaType !== e.mediaType);
 
         // What the outgoing representation queued, whole but not yet released, goes (see above).
@@ -1228,8 +1164,8 @@ function DodgeHandler(config) {
             Math.min(lowest, queued.index) : lowest), Infinity);
     }
 
-    // Partial segment download: start schedule timer. No quality switch after
-    // a piece unless it carried a buffer flag, as for padding.
+    // Partial segment download: start schedule timer. No quality switch after a piece unless it carried a buffer flag,
+    // as for padding.
     function _onPartialSegment(e) {
         if (!e.suppress) {
             _schedule(e.bufferFlag || false, e.mediaType, e.streamId);
@@ -1257,8 +1193,8 @@ function DodgeHandler(config) {
     // ************************************************************************
 
     // A stream's state, made where it has none. The paths that record something of a stream call this, and those that
-    // only read go to streamState itself, so that only a stream something has been recorded for has an entry
-    // (teardown looks whether there is any).
+    // only read go to streamState itself, so that only a stream something has been recorded for has an entry (teardown
+    // looks whether there is any).
     function _getOrCreateStreamState(streamId) {
         if (!streamState.has(streamId)) {
             streamState.set(streamId, {
@@ -1278,18 +1214,15 @@ function DodgeHandler(config) {
     }
 
     /**
-     * Tell the buffer directive listeners (the BolaRule and InsufficientBufferRule
-     * overrides) of a data buffer directive, before what it releases is fired:
-     * what ABR's state should hear of the stream in place of its releases. The
-     * position is the last segment index the directive releases, or for a trailing
-     * directive the trailing index it credits, which counts on from one past the
-     * member's last segment; a directive that releases nothing, a resume's refetch,
-     * is told at the last position told, as dash.js tells BOLA of a segment fetched
-     * again. A trailing directive whose index the buffer controller has credited is
-     * a refetch too, as a longer member's directives at that point of the plan
-     * release nothing.
-     * Each is the same in every member of a set, as the representation is: the
-     * one the stream plays, whichever representation the bytes came from.
+     * Tell the buffer directive listeners (the BolaRule and InsufficientBufferRule overrides) of a data buffer
+     * directive, before what it releases is fired:
+     * what ABR's state should see of the stream in place of its releases. The position is the last segment index the
+     * directive releases, or for a trailing directive the trailing index it credits, which counts on from one past the
+     * member's last segment; a directive that releases nothing, a resume's refetch, is told at the last position told,
+     * as dash.js tells BOLA of a segment fetched again. A trailing directive whose index the buffer controller has
+     * credited is a refetch too, as a longer member's directives at that point of the plan release nothing. Each is the
+     * same in every member of a set, as the representation is: the one the stream plays, whichever representation the
+     * bytes came from.
      *
      * @param {string} streamId
      * @param {Object} request - The request whose response carried the directive.
@@ -1309,7 +1242,7 @@ function DodgeHandler(config) {
         });
         if (position < 0) {
             // Before a stream's first release, and from a seek of the viewer's to the first release after it, dash.js
-            // appends nothing for BOLA to hear either.
+            // appends nothing for BOLA to see either.
             if (!positions.has(request.mediaType)) {
                 return;
             }
@@ -1336,7 +1269,7 @@ function DodgeHandler(config) {
     }
 
     /**
-     * Hear of every data buffer directive of a defended stream.
+     * See every data buffer directive of a defended stream.
      *
      * @param {function(Object)} listener - Called with { streamId, mediaType, representation, start, duration }.
      */
@@ -1351,14 +1284,14 @@ function DodgeHandler(config) {
     /**
      * A response to a request of the plan (`isCycleRequest`), ahead of FragmentController, which never sees it: what
      * dash.js would do with it is all done here. In order:
-     *  1. A failed download is requested again from the plan (_requestFailedCycleAgain), and a response whose length
-     *     is not the one its range asks for stalls the stream (_stallOnUnexpectedLength).
-     *  2. The response's time and cycle position are recorded (_recordResponse), and the pieces of a refetched
-     *     segment are collected for an upgrade (_collectUpgrade).
+     *  1. A failed download is requested again from the plan (_requestFailedCycleAgain), and a response whose length is
+     *     not the one its range asks for stalls the stream (_stallOnUnexpectedLength).
+     *  2. The response's time and cycle position are recorded (_recordResponse), and the pieces of a refetched segment
+     *     are collected for an upgrade (_collectUpgrade).
      *  3. A buffer directive takes what it releases out of the queues (_takeReleased); the response's own piece is
      *     collected, and a segment it completes is released or queued (_routeResponse).
-     *  4. The releases are sorted into segment order, ABR's rules are told of the directive
-     *     (_reportBufferDirective), and the releases are fired (_fireReleases).
+     *  4. The releases are sorted into segment order, ABR's rules are told of the directive (_reportBufferDirective),
+     *     and the releases are fired (_fireReleases).
      *  5. The stream's schedule timer is re-armed from this response, or the response's own event is fired.
      * @param {Object} e - FRAGMENT_LOADING_COMPLETED's payload.
      * @private
@@ -1374,8 +1307,7 @@ function DodgeHandler(config) {
         const isInit = request.isInitializationRequest();
         const strInfo = request.representation.mediaInfo.streamInfo;
 
-        // If no Dodge-specific fields are set, this is a vanilla request.
-        // Let FragmentController handle it normally.
+        // If no Dodge-specific fields are set, this is a vanilla request. Let FragmentController handle it normally.
         if (!isCycleRequest(request)) {
             return;
         }
@@ -1400,9 +1332,8 @@ function DodgeHandler(config) {
         const state = _getOrCreateStreamState(strInfo.id);
         _recordResponse(state, request, isInit);
 
-        // A demoted request: part of a segment the player already has, refetched
-        // after a switch (handled as padding). Its bytes are collected and may
-        // replace the buffered copy.
+        // A demoted request: part of a segment the player already has, refetched after a switch (handled as padding).
+        // Its bytes are collected and may replace the buffered copy.
         if (request.demoted && !isInit && !request.homeRepresentationId) {
             _collectUpgrade(state, request, bytes, strInfo.id);
         }
@@ -1420,18 +1351,16 @@ function DodgeHandler(config) {
         const responseEvent = _routeResponse(state, request, isInit, strInfo.id);
 
         const hasDataRelease = releases.some(release => release.event === events.MEDIA_FRAGMENT_LOADED);
-        // ABR may check quality at every buffer (a response carrying a buffer
-        // directive that releases media), never on an init response.
+        // ABR may check quality at every buffer (a response carrying a buffer directive that releases media), never on
+        // an init response.
         const isQualityCheckDue = !isInit && isBufferActive(request.buffer);
 
-        // Release order is segment order, not download order. A defense may
-        // download segment 3 before segment 2, but the SourceBuffer must still
-        // see indices ascending, so the whole set is sorted before it is fired.
+        // Release order is segment order, not download order. A defense may download segment 3 before segment 2, but
+        // the SourceBuffer must still see indices ascending, so the whole set is sorted before it is fired.
         //
-        // One release is left unsuppressed, and it is fired last, because
-        // it is what re-arms the ScheduleController through the vanilla
-        // _onBytesAppended path. After sorting that is the highest index in the
-        // set, which is not necessarily the cycle that carried the buffer flag.
+        // One release is left unsuppressed, and it is fired last, because it is what re-arms the ScheduleController
+        // through the vanilla _onBytesAppended path. After sorting that is the highest index in the set, which is not
+        // necessarily the cycle that carried the buffer flag.
         const isResponseReleased = responseEvent.event === events.INIT_FRAGMENT_LOADED ||
             responseEvent.event === events.MEDIA_FRAGMENT_LOADED;
         if (isResponseReleased) {
@@ -1451,13 +1380,10 @@ function DodgeHandler(config) {
         _fireReleases(releases, request, strInfo.id, isResponseReleased);
 
         if (isResponseReleased) {
-            // The wait before the next request runs from this response,
-            // so the timer is re-armed here, as for a partial or padding response,
-            // and not when the released segments finish appending: that takes each
-            // member of a set its own time, and a defended stream's append does not
-            // re-arm it (StreamProcessor._onBytesAppended). An alternate
-            // representation's init segment is cached and never appended
-            // at all.
+            // The wait before the next request runs from this response, so the timer is re-armed here, as for a partial
+            // or padding response, and not when the released segments finish appending: that takes each member of a set
+            // its own time, and a defended stream's append does not re-arm it (StreamProcessor._onBytesAppended). An
+            // alternate representation's init segment is cached and never appended at all.
             _schedule(isQualityCheckDue, request.mediaType, strInfo.id);
         } else {
             eventBus.trigger(responseEvent.event,
@@ -1479,19 +1405,16 @@ function DodgeHandler(config) {
     }
 
     /**
-     * A download HTTPLoader has given up on, after its retries. The cycle is requested again
-     * after dash.js's retry interval for its type, built from the plan at
-     * the same place (the DashHandler override hears of the failure from
-     * this same event), as dash.js requests a failed segment again, and the
-     * stream does not move on without it: an outage longer than the
-     * retries then costs the time it lasts, not the session. Every member
-     * of a set under the same network sends the same requests through it.
+     * A download HTTPLoader has given up on, after its retries. The cycle is requested again after dash.js's retry
+     * interval for its type, built from the plan at the same place (the DashHandler override sees the failure in this
+     * same event), as dash.js requests a failed segment again, and the stream does not move on without it: an outage
+     * longer than the retries then costs the time it lasts, not the session. Every member of a set under the same
+     * network sends the same requests through it.
      *
-     * dash.js must not handle the failure itself: it would request whatever
-     * it wanted next. Nulling the sender stops FragmentController, but not
-     * everything reads that field. StreamProcessor._onFragmentLoadingCompleted
-     * does not, and it gates _handleFragmentLoadingError on
-     * `e.error && e.request.serviceLocation`. So the service location goes too.
+     * dash.js must not handle the failure itself: it would request whatever it wanted next. Nulling the sender stops
+     * FragmentController, but not everything reads that field. StreamProcessor._onFragmentLoadingCompleted does not,
+     * and it gates _handleFragmentLoadingError on `e.error && e.request.serviceLocation`. So the service location goes
+     * too.
      * @param {Object} e - FRAGMENT_LOADING_COMPLETED's payload.
      * @param {string} streamId
      * @private
@@ -1513,24 +1436,18 @@ function DodgeHandler(config) {
     /**
      * Stall the stream where a response is not the length its range asks for, and say whether it did.
      *
-     * An origin that ignores the Range header answers a range request with
-     * the whole resource and a 200, which HTTPLoader accepts as success (it
-     * tests for 2xx, never for 206, and reads no Content-Range). Every cycle
-     * then fetches its whole segment, so the defense is not running, and
-     * assembling from that body would overrun the buffer sized from the
-     * declared range and throw out of this handler, which EventBus does not
-     * guard. A defense that cannot run correctly must not run at all.
+     * An origin that ignores the Range header answers a range request with the whole resource and a 200, which
+     * HTTPLoader accepts as success (it tests for 2xx, never for 206, and reads no Content-Range). Every cycle then
+     * fetches its whole segment, so the defense is not running. A defense that cannot run correctly must not run at
+     * all.
      *
-     * A shorter response is the same failure from the other side: a range
-     * past the end of the resource, or a file changed since its sizes were
-     * measured. Its size on the wire is not the one the plan sent for it,
-     * and every other member of the set sends the plan's.
+     * A shorter response is the same failure from the other side: a range past the end of the resource, or a file
+     * changed since its sizes were measured. Its size on the wire is not the one the plan sent for it, and every other
+     * member of the set sends the plan's.
      *
-     * The stall is recorded, as for a download that fails for good: returning
-     * stops this response, but not the next request. StreamProcessor restarts
-     * the schedule timer for text on every fragment completion, before it
-     * reads the error or the sender, and a seek or PLAYBACK_STARTED restarts it
-     * for any media type.
+     * The stall is recorded, as for a download that fails for good: returning stops this response, but not the next
+     * request. StreamProcessor restarts the schedule timer for text on every fragment completion, before it reads the
+     * error or the sender, and a seek or PLAYBACK_STARTED restarts it for any media type.
      * @param {Object} request
      * @param {ArrayBuffer} bytes - The response.
      * @param {string} streamId
@@ -1553,9 +1470,9 @@ function DodgeHandler(config) {
         return true;
     }
 
-    // When the response came, which the wait before the next request runs from (getResponseTimeInMs), not from
-    // whenever its segments finish appending; and the cycle position a data response completes (the DashHandler
-    // override sets cyclePosition).
+    // When the response came, which the wait before the next request runs from (getResponseTimeInMs), not from whenever
+    // its segments finish appending; and the cycle position a data response completes (the DashHandler override sets
+    // cyclePosition).
     function _recordResponse(state, request, isInit) {
         state.responseTimesInMs.set(request.mediaType, Date.now());
         latestResponseTimeInMs = Date.now();
@@ -1567,8 +1484,8 @@ function DodgeHandler(config) {
 
     /**
      * Take what a response's buffer directive releases out of the stream's queues, in completion order, inits first:
-     * every queued segment of the media type for a directive of `true`, and the queued media segments whose indices
-     * it names for an array of indices, which releases no init segment.
+     * every queued segment of the media type for a directive of `true`, and the queued media segments whose indices it
+     * names for an array of indices, which releases no init segment.
      * @param {Object} state - The stream's state.
      * @param {Object} request - The request whose response carries the directive.
      * @returns {Object[]} The releases taken; none without an active directive.
@@ -1623,9 +1540,9 @@ function DodgeHandler(config) {
     }
 
     /**
-     * What a response is, once its piece has been collected: a segment it completes and its buffer directive
-     * releases, a segment it completes that is queued for a later directive (a partial event), a piece of a segment
-     * (a partial event), or padding. A response that completes a segment completes it whatever else it is.
+     * What a response is, once its piece has been collected: a segment it completes and its buffer directive releases,
+     * a segment it completes that is queued for a later directive (a partial event), a piece of a segment (a partial
+     * event), or padding. A response that completes a segment completes it whatever else it is.
      * @param {Object} state - The stream's state.
      * @param {Object} request
      * @param {boolean} isInit
@@ -1678,8 +1595,8 @@ function DodgeHandler(config) {
     }
 
     /**
-     * Fire the releases, in segment order, every one but the last suppressed: the last re-arms the schedule
-     * timer through dash.js's own path, unless the response's own release is not among them.
+     * Fire the releases, in segment order, every one but the last suppressed: the last re-arms the schedule timer
+     * through dash.js's own path, unless the response's own release is not among them.
      * @param {Object[]} releases
      * @param {Object} request - The request whose response carried the buffer directive.
      * @param {string} streamId
@@ -1691,19 +1608,16 @@ function DodgeHandler(config) {
             const event = releases[i];
             const isLast = isResponseReleased && i === releases.length - 1;
 
-            // Every segment in the set enters the playback buffer, so every one
-            // needs its duration variance absorbed. BufferController._onAppended
-            // gates that on e.request, so each release carries the request that
-            // fetched it.
+            // Every segment in the set enters the playback buffer, so every one needs its duration variance absorbed.
+            // BufferController._onAppended gates that on e.request, so each release carries the request that fetched
+            // it.
             if (event.request) {
                 event.request.buffer = request.buffer;
                 event.request.trail = request.trail && event.event !== events.MEDIA_FRAGMENT_LOADED;
             }
 
-            // The tick this response arms can come before a released init segment
-            // has finished appending. Recorded now, its representation is not taken
-            // for one still needing its init segment, whose init cycles would then
-            // be replayed on the wire. The append records it again.
+            // The tick this response arms can come before a released init segment has finished appending. Recorded now,
+            // its representation is not taken for one still needing its init segment. The append records it again.
             if (event.event === events.INIT_FRAGMENT_LOADED && event.chunk && event.chunk.representation &&
                     !event.chunk.homeRepresentationId) {
                 setLastInitializedRepresentation(request.mediaType, event.chunk.representation.id, streamId);
@@ -1721,13 +1635,11 @@ function DodgeHandler(config) {
     }
 
     /**
-     * A segment the player already has, fetched again after a resume (its
-     * cycles are demoted to padding, since the plan's later cycles do not need
-     * it). Its pieces are kept aside, and once the cycle that completes it has
-     * arrived and they cover it from its first byte, the whole segment goes to
-     * the buffer controller, which appends it if it is a better copy than the
-     * buffered one. Nothing else changes: the responses are padding
-     * in every event, so scheduling and the mock buffer go on as before.
+     * A segment the player already has, fetched again after a resume (its cycles are demoted to padding, since the
+     * plan's later cycles do not need it). Its pieces are kept aside, and once the cycle that completes it has arrived
+     * and they cover it from its first byte, the whole segment goes to the buffer controller, which appends it if it is
+     * a better copy than the buffered one. Nothing else changes: the responses are padding in every event, so
+     * scheduling and the mock buffer go on as before.
      *
      * @param {Object} state - The stream's state.
      * @param {Object} request - The demoted request that just completed.
@@ -1739,8 +1651,7 @@ function DodgeHandler(config) {
         if (!request.demotedFull) {
             return;
         }
-        // Pieces of this same segment (index, media type, representation),
-        // as byte spans [start, end] sorted by start.
+        // Pieces of this same segment (index, media type, representation), as byte spans [start, end] sorted by start.
         const isSameSegment = (piece) => piece.request.index === request.index &&
             piece.request.mediaType === request.mediaType &&
             piece.request.representation.id === request.representation.id;
@@ -1748,8 +1659,7 @@ function DodgeHandler(config) {
             const range = parseRequestRange(piece.request);
             return [range.start, range.end < 0 ? range.start + piece.response.byteLength - 1 : range.end];
         }).sort((a, b) => a[0] - b[0]);
-        // Walk the spans from the segment's first byte: any uncovered bytes
-        // means the copy is incomplete (not offered).
+        // Walk the spans from the segment's first byte: any uncovered bytes means the copy is incomplete (not offered).
         let nextByte = request.originalRange ? parseRequestRange({ originalRange: request.originalRange }).start : 0;
         let isWhole = true;
         for (const [start, end] of spans) {
@@ -1759,8 +1669,7 @@ function DodgeHandler(config) {
             }
             nextByte = Math.max(nextByte, end + 1);
         }
-        // Same assembler as for normal pieces (it also removes the used
-        // pieces from the list).
+        // Same assembler as for normal pieces (it also removes the used pieces from the list).
         const assembled = concatPartialSegments(state.upgradePieces, request.index, request.representation.id,
             request.mediaType, logger);
         if (!isWhole) {
@@ -1770,8 +1679,7 @@ function DodgeHandler(config) {
         const sp = _getStreamProcessor(request.mediaType, streamId);
         const bc = sp ? sp.getBufferController() : null;
         if (bc && bc.appendUpgrade) {
-            // DodgeBufferControllerOverride.appendUpgrade decides whether it
-            // goes in (better copy, safe to replace).
+            // DodgeBufferControllerOverride.appendUpgrade decides whether it goes in (better copy, safe to replace).
             bc.appendUpgrade(createDataChunk(assembled, request, streamId));
         }
     }

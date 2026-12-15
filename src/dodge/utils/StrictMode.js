@@ -31,10 +31,9 @@
 
 
 /**
- * Readers for the `dodge` settings block. Every setting here is one that
- * can be set wrong in a way that removes a defense while playback continues
- * normally, so each reader validates rather than coerces, and resolves an
- * unusable value to the safest one rather than to the configured one.
+ * Readers for the `dodge` settings block. Every setting here is one that can be set wrong in a way that removes a
+ * defense while playback continues normally, so each reader validates rather than coerces, and resolves an unusable
+ * value to the safest one rather than to the configured one.
  */
 
 import DodgeConstants from '../constants/DodgeConstants.js';
@@ -48,30 +47,23 @@ const ACCEPTED = [
 ];
 
 /**
- * Build a reader that resolves `dodge.strictMode` to one of the accepted
- * values, failing closed.
+ * Build a reader that resolves `dodge.strictMode` to one of the accepted values, failing closed.
  *
- * strictMode is the module's master enforcement switch, and every consumer
- * compares it against exact tokens. An unrecognized value - a typo such as
- * 'Manifest' or 'representation ', or the boolean true - would compare unequal
- * to every strict token and so silently disable enforcement. Treat it as 'max'
- * instead, so a misconfiguration is loud rather than invisible.
+ * strictMode is the module's master enforcement switch, and every consumer compares it against exact tokens. An
+ * unrecognized value (a typo such as 'Manifest' or 'representation ', or the boolean true) is treated as 'max', so a
+ * misconfiguration is loud rather than invisible.
  *
- * The warn-once flag lives in this closure rather than at module scope so that
- * each consumer gets its own, and so that tests do not have to reason about
- * which file ran first.
+ * The warn-once flag lives in this closure rather than at module scope so that each consumer gets its own, and so that
+ * tests do not have to reason about which file ran first.
  *
- * The checks a defended source passed when it was accepted are not run again,
- * and only the per-request ones read the setting afterwards, so a mode lowered
- * since then would lift those and keep none of the others. While a source is
- * in force, the stricter of the setting and the mode it was accepted under
- * applies: raising the setting takes effect at once, lowering it at the
- * next source.
+ * The checks a defended source passed when it was accepted are not run again, and only the per-request ones read the
+ * setting afterwards. While a source is in force, the stricter of the setting and the mode it was accepted under
+ * applies: raising the setting takes effect at once, lowering it at the next source.
  *
  * @param {object} settings - Settings instance to read from.
  * @param {object} logger - Logger used to report an unrecognized value.
- * @param {function(): (false|string|undefined)} [getModeAtLoad] - The mode the
- *   source in force was accepted under, undefined when there is none.
+ * @param {function(): (false|string|undefined)} [getModeAtLoad] - The mode the source in force was accepted under,
+ *   undefined when there is none.
  * @returns {function(): (false|string)} Reader returning an accepted value.
  */
 export function createStrictModeReader(settings, logger, getModeAtLoad) {
@@ -100,10 +92,9 @@ export function createStrictModeReader(settings, logger, getModeAtLoad) {
 }
 
 /**
- * Render a rejected value for a log message. Numbers are printed as-is so
- * NaN and Infinity read as themselves; JSON.stringify would turn both into
- * `null`. Everything else is quoted, so the string '1024' is distinguishable
- * from the number 1024 in the log.
+ * Render a rejected value for a log message. Numbers are printed as-is so NaN and Infinity read as themselves;
+ * JSON.stringify would turn both into `null`. Everything else is quoted, so the string '1024' is distinguishable from
+ * the number 1024 in the log.
  *
  * @param {*} raw - The rejected value.
  * @returns {string} Printable form.
@@ -119,14 +110,12 @@ function _describe(raw) {
 /**
  * Resolve one numeric `dodge` setting to a usable non-negative number.
  *
- * The caller owns the warn-once flag, so that one consumer's warning cannot
- * mask another's.
+ * The caller owns the warn-once flag, so that one consumer's warning cannot mask another's.
  *
  * @param {object} settings - Settings instance to read from.
  * @param {string} name - Key within the `dodge` settings block.
- * @returns {{value: number, valid: boolean, message: (string|null)}} Resolved
- *          value, whether the configured value was usable, and the warning to
- *          log when it was not.
+ * @returns {{value: number, valid: boolean, message: (string|null)}} Resolved value, whether the configured value was
+ *          usable, and the warning to log when it was not.
  */
 export function resolveNumericSetting(settings, name) {
     const raw = (settings.get().dodge || {})[name];

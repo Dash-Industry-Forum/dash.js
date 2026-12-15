@@ -42,9 +42,8 @@ import {
 } from './manifest/ExtendedManifestValidator.js';
 
 /**
- * Singleton that stores and provides access to extended manifests for the
- * lifetime of a media session. Validation is ExtendedManifestValidator's; what
- * a stream's plan implies is CyclePlan's.
+ * Singleton that stores and provides access to extended manifests for the lifetime of a media session. Validation is
+ * ExtendedManifestValidator's; what a stream's plan implies is CyclePlan's.
  */
 function DefenseRegistry() {
 
@@ -107,9 +106,8 @@ function DefenseRegistry() {
     }
 
     /**
-     * Find the first stream entry whose `label` matches the given label across
-     * all registered extended manifests. If `periodIndex` is provided, streams
-     * with a `period` field only match when `period === periodIndex`; streams
+     * Find the first stream entry whose `label` matches the given label across all registered extended manifests. If
+     * `periodIndex` is provided, streams with a `period` field only match when `period === periodIndex`; streams
      * without a `period` field match any period.
      * @param {string} label - The representation ID to search for.
      * @param {number|null} [periodIndex] - Optional period index for multi-period MPDs.
@@ -126,10 +124,9 @@ function DefenseRegistry() {
                     continue;
                 }
 
-                // When the stream has a `period` field and a periodIndex was
-                // supplied, they must match. A stream without one matches any
-                // period, as a single-period source needs; where the MPD has
-                // several, the manifest gates refuse it (rejectIfManifestMismatch).
+                // When the stream has a `period` field and a periodIndex was supplied, they must match. A stream
+                // without one matches any period, as a single-period source needs; where the MPD has several, the
+                // manifest gates refuse it (rejectIfManifestMismatch).
                 if (periodIndex !== null && stream['period'] !== undefined && stream['period'] !== null) {
                     if (stream['period'] !== periodIndex) {
                         continue;
@@ -144,9 +141,8 @@ function DefenseRegistry() {
     }
 
     /**
-     * Every stored stream entry, across all registered extended manifests, in
-     * registration order. Used by the load-time cross-check against the MPD,
-     * which has to walk the entries rather than look them up by label.
+     * Every stored stream entry, across all registered extended manifests, in registration order. Used by the load-time
+     * cross-check against the MPD, which has to walk the entries rather than look them up by label.
      *
      * @returns {Array<Object>} The stream entries, by reference.
      */
@@ -161,8 +157,8 @@ function DefenseRegistry() {
     }
 
     /**
-     * Clones of `cycles`, each checked as a data cycle of `stream`, and then by `check` where one is given; null at
-     * the first that fails. The checks run on the clones, so a batch refused part way leaves the stream as it was.
+     * Clones of `cycles`, each checked as a data cycle of `stream`, and then by `check` where one is given; null at the
+     * first that fails. The checks run on the clones, so a batch refused part way leaves the stream as it was.
      * @param {Object} stream - The stream the cycles are for.
      * @param {Array} cycles - The data cycles.
      * @param {function(Object, number): boolean} [check] - A further check of a clone and its position.
@@ -184,25 +180,19 @@ function DefenseRegistry() {
     }
 
     /**
-     * Append data cycles to a progressive stream at runtime. The append is
-     * atomic and self-contained:
+     * Append data cycles to a progressive stream at runtime. The append is atomic and self-contained:
      *
-     *  - The stream must exist and have `progressive: true` (a finalized or
-     *    non-progressive stream cannot be appended to).
-     *  - Every cycle is structurally validated; on any failure, the stream is
-     *    left untouched and false is returned.
-     *  - `full` flags are computed over the batch alone, starting from an empty
-     *    pending set, and any selective buffer array may only reference indices
-     *    the batch names, so a segment's last cycle must be in the batch that
-     *    releases it. An index the batch leaves unflushed is carried
-     *    (`stream.pendingIndices`, which validation sets on every progressive
-     *    stream) for a later batch to flush.
+     *  - The stream must exist and have `progressive: true` (a finalized or non-progressive stream cannot be appended
+     *    to).
+     *  - Every cycle is structurally validated; on any failure, the stream is left untouched and false is returned.
+     *  - `full` flags are computed over the batch alone, starting from an empty pending set, and any selective buffer
+     *    array may only reference indices the batch names, so a segment's last cycle must be in the batch that releases
+     *    it. An index the batch leaves unflushed is carried (`stream.pendingIndices`, which validation sets on every
+     *    progressive stream) for a later batch to flush.
      *
-     * On success, the cycles are appended (with correct `full` flags), maxNoPad
-     * is recomputed, and true is returned. Because getDefendedStreamInfo returns
-     * the stored stream by reference and DodgeDashHandlerOverride re-reads it on
-     * every request, the appended cycles are visible to the next
-     * getNextSegmentRequest with no further modifications.
+     * On success, the cycles are appended (with correct `full` flags), maxNoPad is recomputed, and true is returned.
+     * Because getDefendedStreamInfo returns the stored stream by reference and DodgeDashHandlerOverride re-reads it on
+     * every request, the appended cycles are visible to the next getNextSegmentRequest with no further modifications.
      *
      * @param {string} label - The stream label (representation ID).
      * @param {number|null} periodIndex - Optional period index for multi-period MPDs.
@@ -229,9 +219,8 @@ function DefenseRegistry() {
             return false;
         }
 
-        // full is computed over the batch alone. An index may be left for a
-        // later batch to flush, but its last cycle must be in the batch that
-        // flushes it.
+        // full is computed over the batch alone. An index may be left for a later batch to flush, but its last cycle
+        // must be in the batch that flushes it.
         const carry = { pending: new Set(), flushed: new Set() };
         if (!computeDataCycleFull(batch, true, stream['label'], logger, carry)) {
             return false;
@@ -241,8 +230,8 @@ function DefenseRegistry() {
             return false;
         }
 
-        // A buffer directive in this batch can release a segment an earlier batch
-        // started, so the distance is checked over the stream as it is extended.
+        // A buffer directive in this batch can release a segment an earlier batch started, so the distance is checked
+        // over the stream as it is extended.
         if (stream['prefetchBursts'] !== undefined &&
                 !checkPrefetchBursts(stream['data'].concat(batch), stream['prefetchBursts'], stream['label'], logger)) {
             return false;
@@ -261,14 +250,11 @@ function DefenseRegistry() {
     }
 
     /**
-     * Finalize a progressive stream: append optional trailing padding cycles,
-     * clear the `progressive` flag, and recompute maxNoPad. After this, the
-     * override finishes (rather than stalls) when it runs off the end of the
-     * data. Trailing cycles MUST be padding cycles: they are never assembled
-     * (`full` is always false) and never introduce flushable indices, so
-     * appending them cannot disturb any earlier cycle's `full` flag. To
-     * append a final batch of real content, call appendDataCycles first,
-     * then finalizeStream with only the trailing padding.
+     * Finalize a progressive stream: append optional trailing padding cycles, clear the `progressive` flag, and
+     * recompute maxNoPad. After this, the override finishes (rather than stalls) when it runs off the end of the data.
+     * Trailing cycles MUST be padding cycles: they are never assembled (`full` is always false) and never introduce
+     * flushable indices, so appending them cannot disturb any earlier cycle's `full` flag. To append a final batch of
+     * real content, call appendDataCycles first, then finalizeStream with only the trailing padding.
      *
      * @param {string} label - The stream label (representation ID).
      * @param {number|null} periodIndex - Optional period index for multi-period MPDs.

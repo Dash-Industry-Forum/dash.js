@@ -71,12 +71,11 @@ export function createCycleRequestBuilder(deps) {
     }
 
     /**
-     * Set the request URL, resolving it against the BaseURL the way vanilla
-     * DashHandler does, and attach a cache-busting query value.
+     * Set the request URL, resolving it against the BaseURL the way vanilla DashHandler does, and attach a
+     * cache-busting query value.
      *
-     * Wire size is normalized later, by applyRequestPadding() in the loader
-     * overrides, which extends this same query parameter until the whole
-     * request reaches dodge.paddingLengthBase.
+     * Wire size is normalized later, by applyRequestPadding() in the loader overrides, which extends this same query
+     * parameter until the whole request reaches dodge.paddingLengthBase.
      */
     function _setRequestUrlWithCacheBuster(request, destination, representation) {
         const baseURL = baseURLController.resolve(representation.path);
@@ -87,9 +86,7 @@ export function createCycleRequestBuilder(deps) {
         } else {
             url = baseURL.url;
             serviceLocation = baseURL.serviceLocation;
-            // Clone: every request resolved against the same BaseURL would
-            // otherwise share one queryParams object, leaving in-flight
-            // requests pointing at the newest random value.
+            // Clone, so that each request keeps its own random value.
             queryParams = baseURL.queryParams ? Object.assign({}, baseURL.queryParams) : {};
 
             if (destination) {
@@ -117,8 +114,7 @@ export function createCycleRequestBuilder(deps) {
         const presentationStartTime = period.start;
         const isDynamicManifest = parent.getStreamInfo().manifestInfo.isDynamic;
 
-        // SegmentBase / byte-range: initialization URL is null and resolves
-        // from BaseURL at load time.
+        // SegmentBase / byte-range: initialization URL is null and resolves from BaseURL at load time.
         const initUrl = representation.initialization;
 
         request.mediaType = mediaType;
@@ -148,10 +144,9 @@ export function createCycleRequestBuilder(deps) {
 
         if (_setRequestUrlWithCacheBuster(request, initUrl, representation)) {
             if (initUrl) {
-                // DashManifestModel substitutes $Bandwidth$ and $RepresentationID$
-                // into representation.initialization at parse time, so this pass
-                // normally only resolves the $$ escape. It mirrors vanilla
-                // DashHandler rather than assuming that, so the two cannot drift.
+                // DashManifestModel substitutes $Bandwidth$ and $RepresentationID$ into representation.initialization
+                // at parse time, so this pass normally only resolves the $$ escape. It mirrors vanilla DashHandler
+                // rather than assuming that, so the two cannot drift.
                 request.url = processUriTemplate(
                     request.url, representation.id, undefined, undefined, representation.bandwidth);
             }
@@ -160,18 +155,15 @@ export function createCycleRequestBuilder(deps) {
     }
 
     /**
-     * Resolve the effective representation for a data cycle. When cycle.quality
-     * is present, it selects an alternate representation in the same adaptation
-     * set to fetch this cycle from. Accepts a string matched against
-     * representation.id, or a non-negative integer index into the array
-     * returned by adapter.getVoRepresentations(mediaInfo).
+     * Resolve the effective representation for a data cycle. When cycle.quality is present, it selects an alternate
+     * representation in the same adaptation set to fetch this cycle from. Accepts a string matched against
+     * representation.id, or a non-negative integer index into the array returned by
+     * adapter.getVoRepresentations(mediaInfo).
      *
-     * Returns the current representation when no override is present, the
-     * resolved alternate representation when the override is valid, or null
-     * when the override cannot be honored. Callers MUST treat null as a stall
-     * condition and return null from their own request generation path; they
-     * MUST NOT fall back to current representation, as that would silently
-     * corrupt the defense shape (wrong wire size, wrong range semantics).
+     * Returns the current representation when no override is present, the resolved alternate representation when the
+     * override is valid, or null when the override cannot be honored. Callers MUST treat null as a stall condition and
+     * return null from their own request generation path; they MUST NOT fall back to current representation, as that
+     * would silently corrupt the defense shape (wrong wire size, wrong range semantics).
      */
     function resolveCycleRepresentation(currentRep, cycle) {
         if (cycle.quality === undefined || cycle.quality === null) {
@@ -205,31 +197,27 @@ export function createCycleRequestBuilder(deps) {
     /**
      * Resolve a segment by its index.
      *
-     * SegmentsController routes SegmentTimeline to a getter that takes no index
-     * at all: TimelineSegmentsGetter.getSegmentByIndex() reads the fourth
-     * argument (`lastSegment`) and returns the segment after it, falling back to
-     * the segment at time 0 when there is none. An index-based call therefore
-     * yields segment 0 for every cycle. Cycles address arbitrary indices and
-     * padding cycles repeat them, so a forward cursor is not a substitute.
+     * SegmentsController routes SegmentTimeline to a getter that takes no index at all:
+     * TimelineSegmentsGetter.getSegmentByIndex() reads the fourth argument (`lastSegment`) and returns the segment
+     * after it, falling back to the segment at time 0 when there is none. An index-based call therefore yields segment
+     * 0 for every cycle. Cycles address arbitrary indices and padding cycles repeat them, so a forward cursor is not a
+     * substitute.
      *
-     * Step that cursor instead, which keeps the walk free of any assumption
-     * about <S> parsing, and memoize what it returns. `<S>` entries carry
-     * per-entry @d, so there is no arithmetic that converts an index to a
-     * time; only the getter's own iteration knows the mapping.
+     * Step that cursor instead, which keeps the walk free of any assumption about <S> parsing, and memoize what it
+     * returns. `<S>` entries carry per-entry @d, so there is no arithmetic that converts an index to a time; only the
+     * getter's own iteration knows the mapping.
      */
     function getSegmentByIndex(representation, index) {
         if (!representation || representation.segmentInfoType !== DashConstants.SEGMENT_TIMELINE) {
-            // NaN, not -1, is how vanilla DashHandler says "not a partial segment
-            // request". TemplateSegmentsGetter keeps any subNumber below
-            // SegmentTemplate@k as given, so -1 selects partial segment -1: a
-            // negative presentation time and a literal -1 in $SubNumber$.
+            // NaN, not -1, is how vanilla DashHandler says "not a partial segment request". TemplateSegmentsGetter
+            // keeps any subNumber below SegmentTemplate@k as given, so -1 selects partial segment -1:
+            // a negative presentation time and a literal -1 in $SubNumber$.
             return segmentsController.getSegmentByIndex(representation, index, NaN);
         }
 
-        // Keyed on the representation object rather than its ID: a multi-period
-        // MPD can reuse an ID across periods with different timelines. Extended
-        // manifests reject dynamic MPDs, so a resolved timeline never changes
-        // underneath the cache.
+        // Keyed on the representation object rather than its ID: a multi-period MPD can reuse an ID across periods with
+        // different timelines. Extended manifests reject dynamic MPDs, so a resolved timeline never changes underneath
+        // the cache.
         let segments = timelineSegments.get(representation);
         if (!segments) {
             segments = [];
@@ -237,8 +225,7 @@ export function createCycleRequestBuilder(deps) {
         }
 
         while (!segments[index]) {
-            // Arguments two and three are ignored for SegmentTimeline; the
-            // getter reads only the cursor.
+            // Arguments two and three are ignored for SegmentTimeline; the getter reads only the cursor.
             const next = segmentsController.getSegmentByIndex(
                 representation, NaN, NaN, segments[segments.length - 1] || null);
             if (!next) {
@@ -247,11 +234,9 @@ export function createCycleRequestBuilder(deps) {
             segments[next.index] = next;
         }
 
-        // The getter writes representation.segmentDuration on every match, so
-        // a cache hit would otherwise leave it reading whichever segment
-        // was resolved last. DodgeBufferControllerOverride does mock buffer
-        // arithmetic with that value and the trailing-seek guard compares
-        // against it, and timeline segment durations are not uniform.
+        // The getter writes representation.segmentDuration on every match; the line below keeps it the returned
+        // segment's on a cache hit too. DodgeBufferControllerOverride does mock buffer arithmetic with that value and
+        // the trailing-seek guard compares against it, and timeline segment durations are not uniform.
         representation.segmentDuration = segments[index].duration;
 
         return segments[index];
@@ -265,12 +250,10 @@ export function createCycleRequestBuilder(deps) {
         const request = new FragmentRequest();
         const representation = segment.representation;
         const bandwidth = representation.bandwidth;
-        // SegmentBase / byte-range leaves segment.media null, because all
-        // segments share a single file URL resolved from BaseURL.
-        // The time-based getters already expanded the template, but this mirrors
-        // the second pass vanilla DashHandler still makes, and it is what expands
-        // a SegmentList @media: ListSegmentsGetter overwrites segment.media with
-        // the raw SegmentURL@media after getIndexBasedSegment() has run.
+        // SegmentBase / byte-range leaves segment.media null, because all segments share a single file URL resolved
+        // from BaseURL. The time-based getters already expanded the template, but this mirrors the second pass vanilla
+        // DashHandler still makes, and it is what expands a SegmentList @media: ListSegmentsGetter overwrites
+        // segment.media with the raw SegmentURL@media after getIndexBasedSegment() has run.
         const url = processUriTemplate(
             segment.media,
             representation.id,

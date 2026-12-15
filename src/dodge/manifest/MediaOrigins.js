@@ -32,21 +32,18 @@
 import DashConstants from '../../dash/constants/DashConstants.js';
 
 /**
- * Where a parsed MPD's media requests go, read as dash.js resolves them: the
- * BaseURLs from the MPD down to each representation
- * (`DashManifestModel.getBaseURLsFromElement`, `BaseURLController.resolve`),
- * and the segment addressing's own URLs against them
- * (`DashHandler._setRequestUrl`). Every BaseURL dash.js keeps at a level is
- * read, not only the one it selects first, since it moves to another when
- * one fails.
+ * Where a parsed MPD's media requests go, read as dash.js resolves them: the BaseURLs from the MPD down to each
+ * representation (`DashManifestModel.getBaseURLsFromElement`, `BaseURLController.resolve`), and the segment
+ * addressing's own URLs against them (`DashHandler._setRequestUrl`). Every BaseURL dash.js keeps at a level is read,
+ * not only the one it selects first, since it moves to another when one fails.
  */
 
 // DefaultURLUtils.isRelative: a URL with no scheme, '//host/' included, is resolved against the URL above it.
 const SCHEME = /^[a-z][a-z0-9+\-_.]*:/i;
 
 /**
- * An element's children of one kind as an array: none for an absent one, and a single child, which the parser can
- * leave unwrapped, as one entry. ManifestGates.js reads the MPD with it too.
+ * An element's children of one kind as an array: none for an absent one, and a single child, which the parser can leave
+ * unwrapped, as one entry. ManifestGates.js reads the MPD with it too.
  * @param {*} value
  * @returns {Array}
  */
@@ -77,9 +74,8 @@ function _addUnique(list, value) {
 }
 
 /**
- * The URLs a level's BaseURLs give: dash.js keeps them in order up to and
- * including the first relative one, which it resolves against the level above;
- * a level without any gives what the level above gives.
+ * The URLs a level's BaseURLs give: dash.js keeps them in order up to and including the first relative one, which it
+ * resolves against the level above; a level without any gives what the level above gives.
  */
 function _levelBases(node, inherited) {
     const entries = [];
@@ -108,9 +104,8 @@ function _levelBases(node, inherited) {
 }
 
 /**
- * The URLs a representation's segment addressing names, and whether any of its
- * requests goes to the BaseURL itself: a representation addressed by byte range
- * does, and so does a template or a list that leaves its media or its
+ * The URLs a representation's segment addressing names, and whether any of its requests goes to the BaseURL itself: a
+ * representation addressed by byte range does, and so does a template or a list that leaves its media or its
  * initialization unnamed.
  */
 function _addressing(period, adaptation, representation) {
@@ -180,10 +175,9 @@ function getMediaOrigins(manifest, baseUri) {
 }
 
 /**
- * Whether one of the origins is the page's own. Only a page served over HTTP
- * or HTTPS is checked: the browser keeps cookies for those origins, and a page
- * loaded from a file, as test pages often are, has an origin no deployment
- * serves media from.
+ * Whether one of the origins is the page's own. Only a page served over HTTP or HTTPS is checked: the browser keeps
+ * cookies for those origins, and a page loaded from a file, as test pages often are, has an origin no deployment serves
+ * media from.
  *
  * @param {string[]} origins - From getMediaOrigins.
  * @param {{protocol: string, origin: string}} pageLocation - The page's location.

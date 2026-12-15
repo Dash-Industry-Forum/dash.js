@@ -31,10 +31,9 @@
 
 import Constants from '../../streaming/constants/Constants.js';
 
-// ABR rules that are compatible with Dodge's cycle-based download model.
-// All built-in rules not in these sets are off while an extended manifest is in force.
-// droppedFramesRule reads the decoder's dropped frames, which follow
-// each title's resolution, frame, rate and codec.
+// ABR rules that are compatible with Dodge's cycle-based download model. All built-in rules not in these sets are off
+// while an extended manifest is in force. droppedFramesRule reads the decoder's dropped frames, which follow each
+// title's resolution, frame, rate and codec.
 const SUPPORTED_QUALITY_SWITCH_RULES = new Set(['bolaRule', 'throughputRule', 'insufficientBufferRule',
     'switchHistoryRule']);
 const SUPPORTED_ABANDON_FRAGMENT_RULES = new Set();
@@ -64,17 +63,12 @@ function createSourceSettingsHold({ settings, logger }) {
      * An extended manifest has been accepted: hold the settings for it.
      */
     function hold() {
-        // Off for this source, and only for it: a page that also plays MPDs of its own plays them with dash.js's
-        // rules.
+        // Off for this source, and only for it: a page that also plays MPDs of its own plays them with dash.js's rules.
         _holdUnsupportedAbrRules();
 
-        // A defended stream fetches in its plan's order, never by time.
-        // A playhead that runs on past its video, as some browsers (e.g., Chrome) let
-        // the sound carry it once the video runs out, would leave the video behind
-        // for good: what the defended stream fetches next lies behind the playhead,
-        // and dash.js prunes it. dash.js's synthetic stall events hold the playhead
-        // while a stream's buffer is at the stall threshold. Unlike the settings
-        // below, this one is needed for playback, so it is turned on.
+        // A defended stream fetches in its plan's order, never by time. dash.js's synthetic stall events hold the
+        // playhead while a stream's buffer is at the stall threshold, so that the sound does not carry the playhead
+        // past its video. Unlike the settings below, this one is needed for playback, so it is turned on.
         if (!settings.get().streaming.buffer.syntheticStallEvents.enabled) {
             isHoldingSyntheticStalls = true;
             settings.update({ streaming: { buffer: { syntheticStallEvents: { enabled: true } } } });
@@ -93,7 +87,7 @@ function createSourceSettingsHold({ settings, logger }) {
             }
             settings.update({ streaming: { fragmentRequestProgressTimeout: -1 } });
             logger.warn('streaming.fragmentRequestProgressTimeout turned off while this extended manifest is in ' +
-                'force: an abandoned download would resume the defended stream at a segment of the member\'s own');
+                'force: an abandoned download would resume the defended stream at a segment of the title\'s own');
         }
     }
 
@@ -154,12 +148,10 @@ function createSourceSettingsHold({ settings, logger }) {
     }
 
     /**
-     * While an extended manifest is in force, an application can turn a rule
-     * back on at any time: updateSettings, or resetSettings (which raises no
-     * event) and a new source. The rules Dodge does not support stay off, and
-     * the application's turning one on is kept for when the source is torn
-     * down. Its turning one off is not seen: the rule reads off already,
-     * and the event names no rule.
+     * While an extended manifest is in force, an application can turn a rule back on at any time: updateSettings, or
+     * resetSettings (which raises no event) and a new source. The rules Dodge does not support stay off, and the
+     * application's turning one on is kept for when the source is torn down. Its turning one off is not seen: the rule
+     * reads off already, and the event names no rule.
      */
     function keepUnsupportedAbrRulesOff() {
         if (isSettingAbrRules || !heldAbrRules) {

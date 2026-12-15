@@ -43,12 +43,12 @@ import {
  * at a paced rate, rewritten per member. DODGE_TIMING_OUT, if set, is where the origin writes each session's full
  * record. The default run takes about 70 minutes.
  *
- * A vector names its set and members, the rate, and how long the reference plays (`durationS`, and `playS` where
- * seeks make a session longer), and may add a viewer's seeks (`seeks`), a plan delivered as a seed and batches
- * (`progressive`), settings for every member or one (`settings`, `memberSettings`), and, for members that are
- * different titles, `representationsByRole` (compare which representation each request goes to as the
- * member's own or another, since they share none). A set of several periods names their number (`periods`), and each
- * member must go on to the next period when the reference does.
+ * A vector names its set and members, the rate, and how long the reference plays (`durationS`, and `playS` where seeks
+ * or pauses make a session longer), and may add a viewer's seeks (`seeks`) and pauses (`pauses`), a plan delivered as a
+ * seed and batches (`progressive`), settings for every member or one (`settings`, `memberSettings`), and, for members
+ * that are different titles, `representationsByRole` (compare which representation each request goes to as the member's
+ * own or another, since they share none). A set of several periods names their number (`periods`), and each member must
+ * go on to the next period when the reference does.
  *
  * With the schedule's random wait off, the defended schedule is deterministic, so a leak shows as a
  * difference rather than as a shifted distribution. Three comparisons, each against what two sessions of
@@ -281,6 +281,7 @@ Utils.getTestvectorsForTestcase(TESTCASE).filter((item) => item.timing).forEach(
             playS: timing.playS,
             seek: timing.seek,
             seeks: timing.seeks,
+            pauses: timing.pauses,
             progressive: timing.progressive
         });
 
@@ -373,7 +374,8 @@ Utils.getTestvectorsForTestcase(TESTCASE).filter((item) => item.timing).forEach(
             const failures = [];
             // After a seek of the viewer's, every session's level is measured from the response that releases
             // the target's segment, whose arrival varies by some milliseconds in every session, the reference's
-            // included; so too after a switch to another period that resets the element. There, the members are
+            // included; so too after a switch to another period that resets the element, and after a pause, whose
+            // length is the browser's moment of `pause` and `play` as well as the test's. There, the members are
             // held to TOLERANCE_FACTOR times what the calibration pair differs by, as send times are.
             let calibrationAfterSeekMs = 0;
             pairs().filter((pair) => pair.calibration).forEach((pair) => {

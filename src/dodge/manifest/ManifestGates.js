@@ -36,33 +36,30 @@ import DodgeConstants from '../constants/DodgeConstants.js';
 import DodgeErrors from '../errors/DodgeErrors.js';
 import { asArray, getMediaOrigins, isOnPageOrigin } from './MediaOrigins.js';
 
-// The checks a parsed MPD goes through before a defended source plays, and the one the device's capability check
-// leaves for later: what dash.js would fetch or schedule outside the plan, what the plan names that the MPD does not
-// hold, and what makes the traffic follow the title. Each check refuses the source, or warns, by the strict mode in
-// force; DodgeHandler names them for ManifestLoader, StreamController and MediaPlayer.
+// The checks a parsed MPD goes through before a defended source plays, and the one the device's capability check leaves
+// for later: what dash.js would fetch or schedule outside the plan, what the plan names that the MPD does not hold, and
+// what makes the traffic follow the title. Each check refuses the source, or warns, by the strict mode in force;
+// DodgeHandler names them for ManifestLoader, StreamController and MediaPlayer.
 
-// Elements DASH allows an xlink:href on that dash.js resolves: XlinkController walks a period and, within one,
-// these two; anything else in the document is never fetched, so flagging it would be a false positive.
+// Elements DASH allows an xlink:href on that dash.js resolves: XlinkController walks a period and, within one, these
+// two; anything else in the document is never fetched, so flagging it would be a false positive.
 const XLINK_CHILD_HOSTS = [DashConstants.ADAPTATION_SET, DashConstants.EVENT_STREAM];
 const XLINK_HREF = 'xlink:href';
 
-// MPD event schemes that make dash.js issue a request. EventController fires
-// a GET to a URL carried in the event payload for the callback scheme, and
-// refetches the manifest for the reload scheme, both only at value 1; any
-// other value falls through to a plain event bus dispatch with no request.
+// MPD event schemes that make dash.js issue a request. EventController fires a GET to a URL carried in the event
+// payload for the callback scheme, and refetches the manifest for the reload scheme, both only at value 1; any other
+// value falls through to a plain event bus dispatch with no request.
 const NETWORK_EVENT_SCHEMES = ['urn:mpeg:dash:event:callback:2015', 'urn:mpeg:dash:event:2012'];
 const NETWORK_EVENT_VALUE = 1;
 
 /**
- * Whether a representation's segments are addressed by byte range
- * (SegmentBase, or a BaseURL alone), and the reason its byte ranges have to
- * be discovered at runtime, or null when the MPD pins them.
+ * Whether a representation's segments are addressed by byte range (SegmentBase, or a BaseURL alone), and the reason its
+ * byte ranges have to be discovered at runtime, or null when the MPD pins them.
  *
- * Mirrors `DashManifestModel._deriveSegmentInfo` plus the two guards that
- * decide whether `SegmentBaseLoader` runs: `Representation.hasInitialization()`
- * and `hasSegments()`. ObjectIron has already pushed an AdaptationSet- or
- * Period-level `SegmentBase` down onto each representation by this point,
- * so reading the representation alone is correct.
+ * Mirrors `DashManifestModel._deriveSegmentInfo` plus the two guards that decide whether `SegmentBaseLoader` runs:
+ * `Representation.hasInitialization()` and `hasSegments()`. ObjectIron has already pushed an AdaptationSet- or
+ * Period-level `SegmentBase` down onto each representation by this point, so reading the representation alone is
+ * correct.
  *
  * @param {Object} representation - Parsed Representation node.
  * @returns {{isByteRange: boolean, reason: (string|null)}}
@@ -79,8 +76,7 @@ function _rangeDiscovery(representation) {
     } else if (representation.hasOwnProperty(DashConstants.SEGMENT_TEMPLATE)) {
         segmentInfo = representation[DashConstants.SEGMENT_TEMPLATE];
     } else {
-        // No segment info at all: the BaseURL is a single file and both the
-        // init range and the index are probed for.
+        // No segment info at all: the BaseURL is a single file and both the init range and the index are probed for.
         isByteRange = true;
     }
 
@@ -109,8 +105,8 @@ function _isFalse(value) {
 }
 
 /**
- * Why a timeline's segments are not one duration, or null when they are: every
- * entry has one `@d`, but the last, when it is a single segment, may be shorter.
+ * Why a timeline's segments are not one duration, or null when they are: every entry has one `@d`, but the last, when
+ * it is a single segment, may be shorter.
  */
 function _unevenTimelineReason(timeline) {
     const entries = timeline ? asArray(timeline[DashConstants.S]) : [];
@@ -128,12 +124,10 @@ function _unevenTimelineReason(timeline) {
 }
 
 /**
- * Findings for one representation: what would keep it in low-latency mode, and
- * a timeline that is not one duration. A DVB low-latency property is not among
- * them: dash.js turns the mode on when it initializes a track carrying one and
- * recomputes it from these attributes alone when it selects that track's first
- * representation, before any request. On a text track, which initializes last
- * and whose switches recompute nothing, the mode lasts until the first quality
+ * Findings for one representation: what would keep it in low-latency mode, and a timeline that is not one duration. A
+ * DVB low-latency property is not among them: dash.js turns the mode on when it initializes a track carrying one and
+ * recomputes it from these attributes alone when it selects that track's first representation, before any request. On a
+ * text track, which initializes last and whose switches recompute nothing, the mode lasts until the first quality
  * switch, alike in every member that declares the property.
  */
 function _titleShapedFindings(mpd, period, adaptation, representation) {
@@ -163,28 +157,23 @@ function _titleShapedFindings(mpd, period, adaptation, representation) {
 }
 
 /**
- * The segment addressing element that applies to a representation, honoring
- * the Representation over AdaptationSet over Period inheritance the DASH
- * spec defines.
+ * The segment addressing element that applies to a representation, honoring the Representation over AdaptationSet over
+ * Period inheritance the DASH spec defines.
  */
 function _inheritedSegmentElement(period, adaptation, representation, key) {
     return representation[key] || adaptation[key] || period[key] || null;
 }
 
 /**
- * How many media segments a representation declares, or null when the MPD
- * does not say.
+ * How many media segments a representation declares, or null when the MPD does not say.
  *
- * The counts mirror the ones dash.js computes for itself
- * (`TemplateSegmentsGetter` and `ListSegmentsGetter` report exactly these),
- * so the verdict here is the same one the segment getters will reach at
- * request time rather than a second opinion about the same MPD.
+ * The counts mirror the ones dash.js computes for itself (`TemplateSegmentsGetter` and `ListSegmentsGetter` report
+ * exactly these), so the verdict here is the same one the segment getters will reach at request time rather than a
+ * second opinion about the same MPD.
  *
- * Null for anything the MPD leaves open: a SegmentBase representation whose
- * indices come from a `sidx` the client has not fetched, a timeline with a
- * negative `@r` that runs to the period end, or a template with neither a
- * duration nor a timeline. The check that uses this skips those, so it
- * never refuses a manifest it cannot actually fault.
+ * Null for anything the MPD leaves open: a SegmentBase representation whose indices come from a `sidx` the client has
+ * not fetched, a timeline with a negative `@r` that runs to the period end, or a template with neither a duration nor a
+ * timeline. The check that uses this skips those, so it never refuses a manifest it cannot actually fault.
  *
  * @param {Object} period - Parsed Period element.
  * @param {Object} adaptation - Parsed AdaptationSet element.
@@ -209,8 +198,7 @@ function _declaredSegmentCount(period, adaptation, representation, periodDuratio
         for (let i = 0; i < timeline[DashConstants.S].length; i++) {
             const repeat = timeline[DashConstants.S][i].r;
             if (repeat < 0) {
-                // Runs to the end of the period; the entry count alone does
-                // not say how many segments that is.
+                // Runs to the end of the period; the entry count alone does not say how many segments that is.
                 return null;
             }
             count += 1 + (repeat > 0 ? repeat : 0);
@@ -231,8 +219,8 @@ function _declaredSegmentCount(period, adaptation, representation, periodDuratio
  * Walk every AdaptationSet of a parsed manifest.
  *
  * @param {Object} manifest - Manifest as parsed by DashParser.
- * @param {function(Object, Object, number, number): void} fn - Receives the
- *        adaptation, its period, the period index, and the adaptation's index in the period.
+ * @param {function(Object, Object, number, number): void} fn - Receives the adaptation, its period, the period index,
+ *        and the adaptation's index in the period.
  */
 function _forEachAdaptation(manifest, fn) {
     const periods = (manifest && manifest[DashConstants.PERIOD]) || [];
@@ -251,8 +239,7 @@ function _describeAdaptation(adaptation, periodIndex) {
 }
 
 /**
- * XLink references, which are resolved by fetching external XML before
- * playback starts.
+ * XLink references, which are resolved by fetching external XML before playback starts.
  */
 function _findXlinkReferences(manifest) {
     const found = [];
@@ -274,8 +261,8 @@ function _findXlinkReferences(manifest) {
 }
 
 /**
- * Text tracks whose font dash.js hands to the browser to download (DVB font
- * download), which the browser fetches unpadded.
+ * Text tracks whose font dash.js hands to the browser to download (DVB font download), which the browser fetches
+ * unpadded.
  */
 function _findFontDownloads(manifest) {
     const found = [];
@@ -297,11 +284,9 @@ function _isNetworkEventStream(stream) {
 }
 
 /**
- * Event streams that make dash.js fetch something at a content-relative
- * time the cycle plan does not describe. The request is padded, since
- * EventController builds its loader in the same context, but its existence,
- * timing, and destination are not covered, and a callback URL is per-title
- * by construction.
+ * Event streams that make dash.js fetch something at a content-relative time the cycle plan does not describe. The
+ * request is padded, since EventController builds its loader in the same context, but its existence, timing, and
+ * destination are not covered, and a callback URL is per-title by construction.
  *
  * @param {Object} manifest - Manifest as parsed by DashParser.
  * @returns {Array<string>} Descriptions of what was found.
@@ -336,8 +321,7 @@ function _findNetworkEventStreams(manifest) {
 }
 
 /**
- * ContentProtection anywhere in the manifest: license and certificate
- * requests the cycle plan does not cover.
+ * ContentProtection anywhere in the manifest: license and certificate requests the cycle plan does not cover.
  */
 function _hasContentProtection(manifest) {
     if (!manifest) {
@@ -395,16 +379,15 @@ function createManifestGates({ settings, logger, getStrictMode, dashManifestMode
     /**
      * Every gate that has to run on the parsed manifest in one call.
      *
-     * `ManifestLoader` invokes this immediately after `parser.parse(data)` and
-     * aborts the load when it returns true.
+     * `ManifestLoader` invokes this immediately after `parser.parse(data)` and aborts the load when it returns true.
      *
      * @param {Object} manifest - Manifest as parsed by DashParser.
      * @param {string} [url] - Original request URL, for the error message.
      * @returns {boolean} True when a gate rejected it and loading must stop.
      */
     function rejectParsedManifest(manifest, url) {
-        // The side channels run first, so below 'max', where they only warn, they
-        // are reported even when a gate below rejects the manifest.
+        // The side channels run first, so below 'max', where they only warn, they are reported even when a gate below
+        // rejects the manifest.
         return rejectIfSideChannels(manifest, url) ||
             rejectIfDynamic(manifest, url) ||
             rejectIfTitleShapesTraffic(manifest, url) ||
@@ -415,11 +398,9 @@ function createManifestGates({ settings, logger, getStrictMode, dashManifestMode
     }
 
     /**
-     * Channels that emit their own requests to platform endpoints: DRM license
-     * and certificate requests, and DVB reports. They go out as raw requests the
-     * padding does not reach, and their count, timing and payloads follow the
-     * title (a report carries per-request metrics). Refused under 'max',
-     * warned under the other strict modes.
+     * Channels that emit their own requests to platform endpoints: DRM license and certificate requests, and DVB
+     * reports. They go out as raw requests the padding does not reach, and their count, timing and payloads follow the
+     * title (a report carries per-request metrics). Refused under 'max', warned under the other strict modes.
      *
      * @param {Object} manifest - Manifest as parsed by DashParser.
      * @param {string} [url] - Original request URL, for the error message.
@@ -456,17 +437,14 @@ function createManifestGates({ settings, logger, getStrictMode, dashManifestMode
     /**
      * Reject a parsed manifest that turned out to be dynamic (live).
      *
-     * Called by ManifestLoader once DashParser has run, rather than scanned
-     * out of the MPD string during validation. `@type` is an XML attribute,
-     * and `type='dynamic'` and `type = "dynamic"` are both well formed, so
-     * any substring scan has false negatives. Reading the parsed value is
-     * also the only way Dodge and dash.js cannot disagree about whether
-     * the stream is live.
+     * Called by ManifestLoader once DashParser has run, rather than scanned out of the MPD string during validation.
+     * `@type` is an XML attribute, and `type='dynamic'` and `type = "dynamic"` are both well formed, so any substring
+     * scan has false negatives. Reading the parsed value is also the only way Dodge and dash.js cannot disagree about
+     * whether the stream is live.
      *
-     * Live content keeps adding segments that have no cycle in the fixed
-     * cycle array, so the module has nothing to run and nothing to partially
-     * degrade to. This is fatal regardless of `dodge.strictMode`, the same
-     * way an unresolvable quality override is.
+     * Live content keeps adding segments that have no cycle in the fixed cycle array, so the module has nothing to run
+     * and nothing to partially degrade to. This is fatal regardless of `dodge.strictMode`, the same way an unresolvable
+     * quality override is.
      *
      * @param {Object} manifest - Manifest as parsed by DashParser.
      * @param {string} [url] - Original request URL, for the error message.
@@ -480,8 +458,8 @@ function createManifestGates({ settings, logger, getStrictMode, dashManifestMode
         logger.error('Extended manifest at ' + (url || '(unknown URL)') +
             ' embeds a dynamic (live) MPD, which has no cycles for the segments it will add; blocking playback');
 
-        // Drop what was registered before the parse, so a later load cannot
-        // pick up a defense belonging to a manifest that was refused.
+        // Drop what was registered before the parse, so a later load cannot pick up a defense belonging to a manifest
+        // that was refused.
         defenseRegistry.reset();
         forget();
 
@@ -499,41 +477,32 @@ function createManifestGates({ settings, logger, getStrictMode, dashManifestMode
     }
 
     /**
-     * Refuse an MPD whose own features would make the plan's requests, or when
-     * they go out, depend on the title, in every mode that enforces anything.
+     * Refuse an MPD whose own features would make the plan's requests, or when they go out, depend on the title, in
+     * every mode that enforces anything.
      *
-     * The plan fixes what a defended stream sends. dash.js still decides from the
-     * MPD when to send it and through which loader, and these features make that
-     * a property of one title rather than of its set:
-     * - Low-latency mode, which dash.js keeps on for a static MPD too when a
-     *   representation's segments are declared incomplete (`availabilityTimeComplete`
-     *   false) or split into parts (`@k` above 1): the scheduler then polls without
-     *   waiting, leaves the segment duration out of its buffer test, and media goes
-     *   through the Fetch API. A DVB low-latency property is accepted (see
-     *   `_titleShapedFindings`).
-     * - Manifest refresh (`MPD@minimumUpdatePeriod`), which dash.js runs for a
-     *   static MPD too: requests at an interval the title chooses, and a refreshed
-     *   extended manifest would replace the defense in the middle of playback. A
-     *   `Location` or `PatchLocation` is accepted: dash.js reads them only when
-     *   it refreshes, to choose where the refresh fetches from.
-     * - A ServiceDescription entry that acts on a static presentation under the
-     *   settings in force when the MPD is parsed: `ClientDataReporting` turns CMCD
-     *   on with `streaming.cmcd.applyParametersFromMpd` (the default) and chooses
-     *   the requests that carry it while `streaming.cmcd.enabled`, and
-     *   `ContentSteering` names a steering server with
-     *   `streaming.applyContentSteering` (the default). Neither acts with
-     *   `streaming.applyServiceDescription` off. `OperatingBandwidth`, which sets
-     *   ABR's bounds and start, is accepted: every member of a set can declare the
-     *   same one.
+     * The plan fixes what a defended stream sends. dash.js still decides from the MPD when to send it and through which
+     * loader, and these features make that a property of one title rather than of its set:
+     * - Low-latency mode, which dash.js keeps on for a static MPD too when a representation's segments are declared
+     *   incomplete (`availabilityTimeComplete` false) or split into parts (`@k` above 1): the scheduler then polls
+     *   without waiting, leaves the segment duration out of its buffer test, and media goes through the Fetch API. A
+     *   DVB low-latency property is accepted (see `_titleShapedFindings`).
+     * - Manifest refresh (`MPD@minimumUpdatePeriod`), which dash.js runs for a static MPD too: requests at an interval
+     *   the title chooses, and a refreshed extended manifest would replace the defense in the middle of playback. A
+     *   `Location` or `PatchLocation` is accepted: dash.js reads them only when it refreshes, to choose where the
+     *   refresh fetches from.
+     * - A ServiceDescription entry that acts on a static presentation under the settings in force when the MPD is
+     *   parsed: `ClientDataReporting` turns CMCD on with `streaming.cmcd.applyParametersFromMpd` (the default) and
+     *   chooses the requests that carry it while `streaming.cmcd.enabled`, and `ContentSteering` names a steering
+     *   server with `streaming.applyContentSteering` (the default). Neither acts with
+     *   `streaming.applyServiceDescription` off. `OperatingBandwidth`, which sets ABR's bounds and start, is accepted:
+     *   every member of a set can declare the same one.
      * - The MPD's own `ContentSteering` element, which dash.js prefers to a
      *   ServiceDescription's, while `streaming.applyContentSteering` is on:
      *   `streaming.applyServiceDescription` does not reach it.
-     * - A SegmentTimeline whose segments are not one duration: the scheduler's
-     *   buffer test, the mock buffer and the switch guard read a representation's
-     *   segment duration as nominal, and a timeline's changes with each segment.
+     * - A SegmentTimeline whose segments are not one duration: the scheduler's buffer test, the mock buffer and the
+     *   switch guard read a representation's segment duration as nominal, and a timeline's changes with each segment.
      *
-     * Thumbnail tracks are left to rejectIfUnshapedTracks, and sidecar text tracks
-     * to rejectIfManifestMismatch.
+     * Thumbnail tracks are left to rejectIfUnshapedTracks, and sidecar text tracks to rejectIfManifestMismatch.
      *
      * @param {Object} manifest - Manifest as parsed by DashParser.
      * @param {string} [url] - Original request URL, for the error message.
@@ -548,8 +517,7 @@ function createManifestGates({ settings, logger, getStrictMode, dashManifestMode
         if (manifest[DashConstants.MINIMUM_UPDATE_PERIOD] !== undefined) {
             findings.push('MPD@minimumUpdatePeriod');
         }
-        // Refused only while dash.js's settings let them act, since a page can make
-        // them inert.
+        // Refused only while dash.js's settings let them act, since a page can make them inert.
         const streamingSettings = settings.get().streaming;
         const descriptionFields = [];
         if (streamingSettings.applyServiceDescription) {
@@ -567,8 +535,8 @@ function createManifestGates({ settings, logger, getStrictMode, dashManifestMode
                 }
             });
         });
-        // dash.js prefers the MPD's own element to a ServiceDescription's, and
-        // streaming.applyServiceDescription does not reach it.
+        // dash.js prefers the MPD's own element to a ServiceDescription's, and streaming.applyServiceDescription does
+        // not reach it.
         if (streamingSettings.applyContentSteering && _hasContentSteering(manifest)) {
             findings.push('a ContentSteering element');
         }
@@ -601,30 +569,25 @@ function createManifestGates({ settings, logger, getStrictMode, dashManifestMode
     }
 
     /**
-     * Refuse representations whose byte ranges dash.js has to discover by
-     * probing the media file, in every strict mode, and SegmentBase representations
-     * whose index it fetches at setup, under 'manifest' and 'max' (a warning under
+     * Refuse representations whose byte ranges dash.js has to discover by probing the media file, in every strict mode,
+     * and SegmentBase representations whose index it fetches at setup, under 'manifest' and 'max' (a warning under
      * 'representation').
      *
-     * When an MPD does not pin `Initialization@range`, `SegmentBaseLoader`
-     * fetches bytes 0-1500, then 0-3000, then 0-4500, and so on until it finds
-     * `moov`. When it does not pin `SegmentBase@indexRange`, a comparable walk
-     * runs for `sidx`, this time with start offsets taken from the file's own
-     * box layout. Either way, the request sequence is a function of where
-     * those boxes sit in that particular file.
+     * When an MPD does not pin `Initialization@range`, `SegmentBaseLoader` fetches bytes 0-1500, then 0-3000, then
+     * 0-4500, and so on until it finds `moov`. When it does not pin `SegmentBase@indexRange`, a comparable walk runs
+     * for `sidx`, this time with start offsets taken from the file's own box layout. Either way, the request sequence
+     * is a function of where those boxes sit in that particular file.
      *
-     * The requests themselves are padded, since SegmentBaseLoader builds its
-     * loader through FactoryMaker and so inherits the Dodge loader overrides.
-     * What leaks is their number, and for the sidx walk their byte ranges. None
-     * of it is under cycle control.
+     * The requests themselves are padded, since SegmentBaseLoader builds its loader through FactoryMaker and so
+     * inherits the Dodge loader overrides. What leaks is their number, and for the sidx walk their byte ranges. None of
+     * it is under cycle control.
      *
-     * Only the representations dash.js sets up are read: RepresentationController
-     * updates those of video, audio and fragmented text alone, so a thumbnail
-     * track and a sidecar text file are never probed, whatever their segment
+     * Only the representations dash.js sets up are read: RepresentationController updates those of video, audio and
+     * fragmented text alone, so a thumbnail track and a sidecar text file are never probed, whatever their segment
      * information says (_isSetUpBySegmentsController).
      *
-     * Called by ManifestLoader after DashParser has run, because these are
-     * nested XML elements and attributes that no substring scan reads reliably.
+     * Called by ManifestLoader after DashParser has run, because these are nested XML elements and attributes that no
+     * substring scan reads reliably.
      *
      * @param {Object} manifest - Manifest as parsed by DashParser.
      * @param {string} [url] - Original request URL, for the error message.
@@ -680,25 +643,20 @@ function createManifestGates({ settings, logger, getStrictMode, dashManifestMode
     }
 
     /**
-     * Report tracks and references that fetch bytes outside the cycle plan, and
-     * reject them under strict mode 'manifest' and 'max'.
+     * Report tracks and references that fetch bytes outside the cycle plan, and reject them under strict mode
+     * 'manifest' and 'max'.
      *
-     * Thumbnail tracks are fetched by ThumbnailTracks through its own loader,
-     * XLink resolution fetches external XML before playback starts, callback or
-     * reload event streams fire a request at a content-relative time chosen by
-     * the manifest author, and a DVB font is fetched by the browser. None of
-     * them passes through DashHandler, so no cycle describes them, and their
-     * existence and timing are the title's.
+     * Thumbnail tracks are fetched by ThumbnailTracks through its own loader, XLink resolution fetches external XML
+     * before playback starts, callback or reload event streams fire a request at a content-relative time chosen by the
+     * manifest author, and a DVB font is fetched by the browser. None of them passes through DashHandler, so no cycle
+     * describes them, and their existence and timing are the title's.
      *
-     * Called after DashParser has run. These are nested elements and namespaced
-     * attributes; reading the parsed tree is the only way to tell an xlink:href
-     * attribute from the same characters sitting in an element's text.
+     * Called after DashParser has run. These are nested elements and namespaced attributes; reading the parsed tree is
+     * the only way to tell an xlink:href attribute from the same characters sitting in an element's text.
      *
-     * Detecting XLink here is still early enough to stop the fetch. ManifestLoader
-     * parses, then runs this gate, and only afterwards calls
-     * xlinkController.resolveManifestOnLoad() - the one entry point to xlink
-     * fetching, with a single call site. A rejection returns before it, so
-     * no external XML is requested.
+     * Detecting XLink here is still early enough to stop the fetch. ManifestLoader parses, then runs this gate, and
+     * only afterwards calls xlinkController.resolveManifestOnLoad() - the one entry point to xlink fetching, with a
+     * single call site. A rejection returns before it, so no external XML is requested.
      *
      * @param {Object} manifest - Manifest as parsed by DashParser.
      * @param {string} [url] - Original request URL, for the error message.
@@ -747,20 +705,17 @@ function createManifestGates({ settings, logger, getStrictMode, dashManifestMode
     /**
      * Verify that the extended manifest's references into the MPD resolve.
      *
-     * Only *references* are checkable. Cycle byte ranges are built from measured
-     * segment sizes, which the MPD does not carry, so nothing here can confirm
-     * them; they remain the defense designer's responsibility.
+     * Only *references* are checkable. Cycle byte ranges are built from measured segment sizes, which the MPD does not
+     * carry, so nothing here can confirm them; they remain the defense designer's responsibility.
      *
-     * Unlike the side channel gates, a mismatch is a playback failure rather than
-     * a leak, so it is fatal in every mode that enforces anything. Under
-     * strictMode false, a defended representation still plays its plan, so a
-     * mismatch would still stall it partway through: the check runs and warns.
+     * Unlike the side channel gates, a mismatch is a playback failure rather than a leak, so it is fatal in every mode
+     * that enforces anything. Under strictMode false, a defended representation still plays its plan, so a mismatch
+     * would still stall it partway through: the check runs and warns.
      *
-     * The representation lists read here are the ones DashParser produced.
-     * CapabilitiesFilter later removes representations this device cannot decode,
-     * mutating the same manifest, but it runs from StreamController well after
-     * this gate. Checking before it is deliberate: the verdict is a property
-     * of the manifest rather than of the device it was opened on.
+     * The representation lists read here are the ones DashParser produced. CapabilitiesFilter later removes
+     * representations this device cannot decode, mutating the same manifest, but it runs from StreamController well
+     * after this gate. Checking before it is deliberate: the verdict is a property of the manifest rather than of the
+     * device it was opened on.
      *
      * @param {Object} manifest - Manifest as parsed by DashParser.
      * @param {string} [url] - Original request URL, for the error message.
@@ -770,12 +725,9 @@ function createManifestGates({ settings, logger, getStrictMode, dashManifestMode
         const periods = (manifest && manifest[DashConstants.PERIOD]) || [];
         const problems = [];
 
-        // Representation id -> its sibling ids, per period, for the label and
-        // quality checks. Thumbnail tracks never reach DashHandler and carry
-        // no cycles by design. A sidecar text track does reach it, as an init
-        // request its stream's init cycles shape, so it needs an entry like any
-        // other: without one it would be blocked at request time, a subtitle
-        // missing with no error.
+        // Representation id -> its sibling ids, per period, for the label and quality checks. Thumbnail tracks never
+        // reach DashHandler and carry no cycles by design. A sidecar text track does reach it, as an init request its
+        // stream's init cycles shape, so it needs an entry like any other.
         let voPeriods = [];
         try {
             voPeriods = dashManifestModel.getRegularPeriods(dashManifestModel.getMpd(manifest)) || [];
@@ -815,15 +767,15 @@ function createManifestGates({ settings, logger, getStrictMode, dashManifestMode
 
         parsedSiblingsByPeriod = byPeriod.map(entry => entry.siblingsById);
 
-        // Every stream entry resolves, and its cycle qualities resolve
-        // against the siblings of the representation it names.
+        // Every stream entry resolves, and its cycle qualities resolve against the siblings of the representation it
+        // names.
         const streams = defenseRegistry.getAllStreams();
         for (let s = 0; s < streams.length; s++) {
             const stream = streams[s];
             const scoped = stream['period'];
 
-            // An entry with no period matches its label in every period: in an MPD of more than one,
-            // it would serve its one plan to each of them.
+            // An entry with no period matches its label in every period: in an MPD of more than one, it would serve its
+            // one plan to each of them.
             if ((scoped === undefined || scoped === null) && periods.length > 1) {
                 problems.push('stream "' + stream['label'] + '" names no period, and the MPD has ' + periods.length);
                 continue;
@@ -846,10 +798,9 @@ function createManifestGates({ settings, logger, getStrictMode, dashManifestMode
                 continue;
             }
 
-            // Cycle segment indices have to be ones the representation can
-            // actually supply. A cycle naming an index past the end resolves to
-            // no segment, so no request is ever built for it: the scheduler asks
-            // again on every tick and nothing reaches the wire.
+            // Cycle segment indices have to be ones the representation can actually supply. A cycle naming an index
+            // past the end resolves to no segment, so no request is ever built for it: the scheduler asks again on
+            // every tick and nothing reaches the wire.
             const segmentCount = match.segmentCountById[stream['label']];
             if (segmentCount !== null && segmentCount !== undefined) {
                 const beyond = stream['data']
@@ -880,8 +831,8 @@ function createManifestGates({ settings, logger, getStrictMode, dashManifestMode
             }
         }
 
-        // The converse: every representation that goes through DashHandler
-        // needs an entry, or it is blocked at request time.
+        // The converse: every representation that goes through DashHandler needs an entry, or it is blocked at request
+        // time.
         for (let p = 0; p < byPeriod.length; p++) {
             const shaped = byPeriod[p].shaped;
             for (let r = 0; r < shaped.length; r++) {
@@ -909,21 +860,17 @@ function createManifestGates({ settings, logger, getStrictMode, dashManifestMode
     }
 
     /**
-     * Refuse a defended source whose media is on the page's own origin under
-     * 'max', and warn under the other strict modes.
+     * Refuse a defended source whose media is on the page's own origin under 'max', and warn under the other strict
+     * modes.
      *
-     * The browser adds headers of its own to a request after the padding has
-     * measured it. To a request on the page's origin it adds the
-     * page's whole URL as Referer, under the default referrer policy
-     * (strict-origin-when-cross-origin), and the page's cookies, so a page whose
-     * URL or cookies name the title puts that on every request, at its own length.
-     * A cross-origin request made through XHR carries the page's origin alone
-     * and no cookie. The gate runs last, so a source the gates above
-     * refuse is refused for their reason.
+     * The browser adds headers of its own to a request after the padding has measured it. To a request on the page's
+     * origin it adds the page's whole URL as Referer, under the default referrer policy
+     * (strict-origin-when-cross-origin), and the page's cookies, so a page whose URL or cookies name the title puts
+     * that on every request, at its own length. A cross-origin request made through XHR carries the page's origin alone
+     * and no cookie. The gate runs last, so a source the gates above refuse is refused for their reason.
      *
-     * Where the media requests go is read as dash.js resolves them
-     * (getMediaOrigins), and only a page served over HTTP or HTTPS is checked
-     * (isOnPageOrigin).
+     * Where the media requests go is read as dash.js resolves them (getMediaOrigins), and only a page served over HTTP
+     * or HTTPS is checked (isOnPageOrigin).
      *
      * @param {Object} manifest - Manifest as parsed by DashParser.
      * @param {string} [url] - The extended manifest's URL, for its base URI and the message.
@@ -953,18 +900,15 @@ function createManifestGates({ settings, logger, getStrictMode, dashManifestMode
     }
 
     /**
-     * Refuse a defended source once the device's capability check has removed a
-     * representation its plan defends or fetches from.
+     * Refuse a defended source once the device's capability check has removed a representation its plan defends or
+     * fetches from.
      *
-     * CapabilitiesFilter removes what this device cannot decode, by codec,
-     * resolution, frame rate, and HDR, after the post-parse gates have run
-     * (rejectIfManifestMismatch reads the MPD as parsed). A title's codec
-     * and resolution are its own, so on some devices one member of a set
-     * loses a rung its set-mates keep: ABR then plays another ladder, and a
-     * quality override naming the removed representation, or an index the
-     * removal moved to another one, fetches what the plan did not measure.
-     * StreamController calls this once the filter has run and composes no
-     * streams when it refuses.
+     * CapabilitiesFilter removes what this device cannot decode, by codec, resolution, frame rate, and HDR, after the
+     * post-parse gates have run (rejectIfManifestMismatch reads the MPD as parsed). A title's codec and resolution are
+     * its own, so on some devices one member of a set loses a rung its set-mates keep: ABR then plays another ladder,
+     * and a quality override naming the removed representation, or an index the removal moved to another one, fetches
+     * what the plan did not measure. StreamController calls this once the filter has run and composes no streams when
+     * it refuses.
      *
      * @param {Object} manifest - The manifest as CapabilitiesFilter left it.
      * @returns {boolean} True when refused.
@@ -1037,10 +981,9 @@ function createManifestGates({ settings, logger, getStrictMode, dashManifestMode
     }
 
     /**
-     * A source handed to the player as a parsed manifest object, not a URL,
-     * reaches neither tryProcessExtendedManifest nor the gates that run on the
-     * parsed manifest, so to Dodge it is a plain MPD. Under 'manifest' and
-     * 'max', which play nothing but extended manifests, it is refused.
+     * A source handed to the player as a parsed manifest object, not a URL, reaches neither tryProcessExtendedManifest
+     * nor the gates that run on the parsed manifest, so to Dodge it is a plain MPD. Under 'manifest' and 'max', which
+     * play nothing but extended manifests, it is refused.
      *
      * @returns {boolean} True when refused and the source must not be loaded.
      */
@@ -1054,9 +997,8 @@ function createManifestGates({ settings, logger, getStrictMode, dashManifestMode
     }
 
     /**
-     * The URL dash.js resolves a defended source's MPD against: the extended
-     * manifest's base URI (ManifestLoader), resolved against the extended
-     * manifest's own URL where it is relative.
+     * The URL dash.js resolves a defended source's MPD against: the extended manifest's base URI (ManifestLoader),
+     * resolved against the extended manifest's own URL where it is relative.
      *
      * @param {string} [url] - The extended manifest's URL.
      * @returns {string|null}
@@ -1071,13 +1013,11 @@ function createManifestGates({ settings, logger, getStrictMode, dashManifestMode
     }
 
     /**
-     * Whether dash.js sets an adaptation set's representations up through
-     * SegmentsController, where SegmentBaseLoader probes for ranges the MPD does
-     * not pin. Stream gives a StreamProcessor to video, audio and text alone (an
-     * image adaptation set goes to its thumbnail controller, a muxed one is
-     * refused, one of another type is not played), and
-     * `RepresentationController.updateData` sets text up only where it is
-     * fragmented. A thumbnail track is told apart first, as dash.js does.
+     * Whether dash.js sets an adaptation set's representations up through SegmentsController, where SegmentBaseLoader
+     * probes for ranges the MPD does not pin. Stream gives a StreamProcessor to video, audio and text alone (an image
+     * adaptation set goes to its thumbnail controller, a muxed one is refused, one of another type is not played), and
+     * `RepresentationController.updateData` sets text up only where it is fragmented. A thumbnail track is told apart
+     * first, as dash.js does.
      *
      * @param {Object} adaptation - Parsed AdaptationSet node.
      * @returns {boolean}
@@ -1093,12 +1033,11 @@ function createManifestGates({ settings, logger, getStrictMode, dashManifestMode
     }
 
     /**
-     * Thumbnail tracks, which ThumbnailTracks fetches through its own loader,
-     * outside DashHandler and outside the cycle plan.
+     * Thumbnail tracks, which ThumbnailTracks fetches through its own loader, outside DashHandler and outside the cycle
+     * plan.
      *
-     * Uses dash.js's own image classification rather than scanning for the
-     * scheme URI, so what is flagged is exactly what the player would treat as
-     * a thumbnail track.
+     * Uses dash.js's own image classification rather than scanning for the scheme URI, so what is flagged is exactly
+     * what the player would treat as a thumbnail track.
      */
     function _findThumbnailTracks(manifest) {
         const found = [];

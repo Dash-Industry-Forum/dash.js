@@ -1424,6 +1424,86 @@
             }
         },
         {
+            "name": "Holes in the video or the audio, and a shorter member that trails, at 100 Mbit/s, with two pauses of the viewer's, one in the content and one while the shorter member trails",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "base",
+                "rate": "c100",
+                "durationS": 64,
+                "playS": 75,
+                "reference": "reference",
+                "members": [
+                    "video-holes",
+                    "audio-holes",
+                    "short"
+                ],
+                "repetitions": 2,
+                "plainControl": "video-holes",
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20
+                        }
+                    }
+                },
+                "pauses": [
+                    {
+                        "afterS": 14,
+                        "forS": 5
+                    },
+                    {
+                        "afterS": 58,
+                        "forS": 5
+                    }
+                ]
+            }
+        },
+        {
+            "name": "Holes in the video or the audio, and a shorter member that trails, at 100 Mbit/s, with the same two pauses and dash.js's scheduling while paused off",
+            "type": "vod",
+            "url": "/dodge-timing/",
+            "includedTestfiles": [
+                "dodge/defense-timing"
+            ],
+            "timing": {
+                "set": "base",
+                "rate": "c100",
+                "durationS": 64,
+                "playS": 75,
+                "reference": "reference",
+                "members": [
+                    "video-holes",
+                    "audio-holes",
+                    "short"
+                ],
+                "repetitions": 2,
+                "compareSendTimes": true,
+                "settings": {
+                    "streaming": {
+                        "scheduling": {
+                            "defaultTimeout": 20,
+                            "scheduleWhilePaused": false
+                        }
+                    }
+                },
+                "pauses": [
+                    {
+                        "afterS": 14,
+                        "forS": 5
+                    },
+                    {
+                        "afterS": 58,
+                        "forS": 5
+                    }
+                ]
+            }
+        },
+        {
             "name": "A member whose content ends eight segments early, at 100 Mbit/s, with a seek of the viewer's back from the end of its content once its trailing padding has gone out",
             "type": "vod",
             "url": "/dodge-timing/",

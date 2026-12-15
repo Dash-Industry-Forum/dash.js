@@ -45,10 +45,9 @@ function isBufferActive(buffer) {
     return !!buffer;
 }
 
-// Orders a flush set for release. Init events carry index NaN and always
-// lead, since the SourceBuffer needs the init segment before any media that
-// depends on it. Array.prototype.sort is stable, so entries that tie keep
-// completion order.
+// Orders a flush set for release. Init events carry index NaN and always lead, since the SourceBuffer needs the init
+// segment before any media that depends on it. Array.prototype.sort is stable, so entries that tie keep completion
+// order.
 function releaseOrder(a, b) {
     const aInit = isNaN(a.index);
     const bInit = isNaN(b.index);
@@ -59,14 +58,12 @@ function releaseOrder(a, b) {
 }
 
 /**
- * Byte range a request asked for, using the same precedence the assembler
- * uses: `originalRange` from the MPD first, then the cycle's `range`,
- * which overrides it. An omitted end bound means "not pinned" ("44-" runs to
- * the end, as manifest/ExtendedManifestValidator.js reads a cycle's range).
+ * Byte range a request asked for, using the same precedence the assembler uses: `originalRange` from the MPD first,
+ * then the cycle's `range`, which overrides it. An omitted end bound means "not pinned" ("44-" runs to the end, as
+ * manifest/ExtendedManifestValidator.js reads a cycle's range).
  *
  * @param {Object} request - The FragmentRequest to read.
- * @returns {{start: number, end: number}} Bounds, with `end` of -1 when
- *          the request did not pin one.
+ * @returns {{start: number, end: number}} Bounds, with `end` of -1 when the request did not pin one.
  */
 function parseRequestRange(request) {
     let start = 0;
@@ -137,9 +134,8 @@ function concatPartialSegments(partialSegments, index, representationId, mediaTy
         result.set(piece.response, rangeStart - minRangeStart);
     }
 
-    // Hand back the buffer, not the view. FragmentController sets chunk.bytes
-    // to the loader's response, which is an ArrayBuffer, and TextSourceBuffer
-    // and the ISOBoxer paths in StreamProcessor accept nothing else.
+    // Hand back the buffer, not the view. FragmentController sets chunk.bytes to the loader's response, which is an
+    // ArrayBuffer, and TextSourceBuffer and the ISOBoxer paths in StreamProcessor accept nothing else.
     return result.buffer;
 }
 

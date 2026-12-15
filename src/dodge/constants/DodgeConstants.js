@@ -33,8 +33,8 @@
 /**
  * Dodge-specific constants.
  *
- * `STRICT_MODE` enumerates the accepted values of the `dodge.strictMode`
- * setting. `NONE` is the boolean `false` rather than a string.
+ * `STRICT_MODE` enumerates the accepted values of the `dodge.strictMode` setting. `NONE` is the boolean `false` rather
+ * than a string.
  */
 const DodgeConstants = {
     STRICT_MODE: {

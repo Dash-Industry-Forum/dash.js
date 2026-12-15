@@ -50,9 +50,8 @@ export function isBufferDirective(cycle) {
 }
 
 /**
- * Byte bounds of a cycle range, or null when the cycle has no range and so
- * fetches the whole segment. Ranges reaching this point are already known to be
- * well formed; an omitted end runs to the end of the resource.
+ * Byte bounds of a cycle range, or null when the cycle has no range and so fetches the whole segment. Ranges reaching
+ * this point are already known to be well formed; an omitted end runs to the end of the resource.
  *
  * @param {string|undefined|null} range - The cycle's range.
  * @returns {{start: number, end: number}|null} Bounds, or null for "everything".
@@ -84,9 +83,8 @@ export function computeMaxNoPad(data) {
 }
 
 /**
- * The buffer directives of a run of data cycles: the position of each in order,
- * for each segment index the ordinal of the buffer directive that releases it,
- * and for each buffer directive whether it releases a real segment.
+ * The buffer directives of a run of data cycles: the position of each in order, for each segment index the ordinal of
+ * the buffer directive that releases it, and for each buffer directive whether it releases a real segment.
  * @param {Array} data - Data cycles.
  * @returns {{buffDirectives: number[], releasedBy: Map<number, number>, isRealRelease: boolean[]}}
  */
@@ -134,17 +132,14 @@ function _computeFirstTrailingIndex(data) {
 }
 
 /**
- * releaseBursts with a stream's trailing buffer directives counted in. Past the last
- * real cycle, a buffer directive that releases no real segment is a trailing buffer
- * directive: where a longer member of an anonymity set releases a segment, a shorter
- * member releases no real one. Each trailing buffer directive releases a trailing
- * index instead, counted on from one past the last real segment, so that the
- * functions below read a member in its trailing padding as they read a longer
- * member at the same cursor: what a switch resumes for, where it resumes, and
- * what the switch guard prices.
+ * releaseBursts with a stream's trailing buffer directives counted in. Past the last real cycle, a buffer directive
+ * that releases no real segment is a trailing buffer directive: where a longer member of an anonymity set releases a
+ * segment, a shorter member releases no real one. Each trailing buffer directive releases a trailing index instead,
+ * counted on from one past the last real segment, so that the functions below read a member in its trailing padding as
+ * they read a longer member at the same cursor: what a switch resumes for, where it resumes, and what the switch guard
+ * prices.
  *
- * A progressive stream has none until it is finalized, since its last real cycle
- * is not known before.
+ * A progressive stream has none until it is finalized, since its last real cycle is not known before.
  *
  * @param {Object} stream - A defended stream with a `data` array.
  * @returns {{buffDirectives: number[], releasedBy: Map<number, number>, firstTrailingIndex: number,
@@ -172,8 +167,8 @@ function _computeReleasesWithTrailing(stream) {
 }
 
 /**
- * Return the index of the first non-padding data cycle for the given segment
- * index in the given stream entry, or -1 if no such cycle is found.
+ * Return the index of the first non-padding data cycle for the given segment index in the given stream entry, or -1 if
+ * no such cycle is found.
  * @param {Object} stream - The stream entry from an extended manifest.
  * @param {number} segmentIndex - The segment index to look up.
  * @returns {number}
@@ -191,11 +186,10 @@ export function getCycleIndexBySegmentIndex(stream, segmentIndex) {
 }
 
 /**
- * Position a resume should start from to obtain `segmentIndex`: the start of
- * the burst (group of cycles that share a buffer directive) containing the
- * segment's first piece, or as specified by prefetchBursts. A trailing index
- * (_computeReleasesWithTrailing) has no piece, so without prefetchBursts it
- * resumes at the start of the burst that releases it.
+ * Position a resume should start from to obtain `segmentIndex`: the start of the burst (group of cycles that share a
+ * buffer directive) containing the segment's first piece, or as specified by prefetchBursts. A trailing index
+ * (_computeReleasesWithTrailing) has no piece, so without prefetchBursts it resumes at the start of the burst that
+ * releases it.
  *
  * @param {Object} stream - A defended stream with a `data` array.
  * @param {number} segmentIndex
@@ -230,10 +224,9 @@ export function getResumeCycleIndex(stream, segmentIndex) {
 }
 
 /**
- * Position of the buffer directive that releases `segmentIndex`, a segment or a
- * trailing index (_computeReleasesWithTrailing), or -1 when no directive does. Read off
- * buffer directives only, so the same for every member of an anonymity set
- * (getResumeCycleIndex).
+ * Position of the buffer directive that releases `segmentIndex`, a segment or a trailing index
+ * (_computeReleasesWithTrailing), or -1 when no directive does. Read off buffer directives only, so the same for every
+ * member of an anonymity set (getResumeCycleIndex).
  *
  * @param {Object} stream - A defended stream with a `data` array.
  * @param {number} segmentIndex
@@ -247,8 +240,8 @@ export function getReleaseCycleIndex(stream, segmentIndex) {
 }
 
 /**
- * One past the last real segment: the index a stream's first trailing buffer directive
- * releases (_computeReleasesWithTrailing). An index at or past it is not a segment.
+ * One past the last real segment: the index a stream's first trailing buffer directive releases
+ * (_computeReleasesWithTrailing). An index at or past it is not a segment.
  *
  * @param {Object} stream - A defended stream with a `data` array.
  * @returns {number}
@@ -258,11 +251,11 @@ export function getFirstTrailingIndex(stream) {
 }
 
 /**
- * How many indices a plan releases: one past its last real segment, and a trailing index for each trailing
- * buffer directive (_computeReleasesWithTrailing). Trailing padding makes it the same in every member of an
- * anonymity set, whose segment counts differ. NaN for a stream generated during playback, finalized or not,
- * whose length was not known where playback started: what follows the length (the long-form buffer target)
- * does not change in the middle of a session.
+ * How many indices a plan releases: one past its last real segment, and a trailing index for each trailing buffer
+ * directive (_computeReleasesWithTrailing). Trailing padding makes it the same in every member of an anonymity set,
+ * whose segment counts differ. NaN for a stream generated during playback, finalized or not, whose length was not known
+ * where playback started: what follows the length (the long-form buffer target) does not change in the middle of a
+ * session.
  *
  * @param {Object} stream - A defended stream with a `data` array.
  * @returns {number}
@@ -275,8 +268,8 @@ export function getPlanIndexCount(stream) {
 }
 
 /**
- * getPlanIndexCount for any finalized stream, one generated during playback included once finalizeStream has
- * settled its length; NaN until then.
+ * getPlanIndexCount for any finalized stream, one generated during playback included once finalizeStream has settled
+ * its length; NaN until then.
  *
  * @param {Object} stream - A defended stream with a `data` array.
  * @returns {number}
@@ -291,8 +284,8 @@ export function getFinalizedPlanIndexCount(stream) {
 }
 
 /**
- * The trailing index the buffer directive at `position` releases, or -1 when it
- * is not a trailing buffer directive (_computeReleasesWithTrailing).
+ * The trailing index the buffer directive at `position` releases, or -1 when it is not a trailing buffer directive
+ * (_computeReleasesWithTrailing).
  *
  * @param {Object} stream - A defended stream with a `data` array.
  * @param {number} position
@@ -313,13 +306,11 @@ function _getCycleBytes(cycle) {
 }
 
 /**
- * The lowest segment or trailing index (_computeReleasesWithTrailing) whose buffer
- * directive has not gone out before `position`: what a representation switch
- * with the cursor at `position` resumes for. The cursor's own request may still
- * be in flight, so a buffer directive at `position` counts as not gone out. Read
- * off buffer directives only, so the same for every member of an anonymity set
- * at the same cursor (getResumeCycleIndex), in its trailing padding or not.
- * Past every buffer directive, one past the last trailing index.
+ * The lowest segment or trailing index (_computeReleasesWithTrailing) whose buffer directive has not gone out before
+ * `position`: what a representation switch with the cursor at `position` resumes for. The cursor's own request may
+ * still be in flight, so a buffer directive at `position` counts as not gone out. Read off buffer directives only, so
+ * the same for every member of an anonymity set at the same cursor (getResumeCycleIndex), in its trailing padding or
+ * not. Past every buffer directive, one past the last trailing index.
  *
  * @param {Object} stream - A defended stream with a `data` array.
  * @param {number} position
@@ -349,8 +340,8 @@ export function getReleasedFloor(stream, position) {
 }
 
 /**
- * How many bursts end before `position`. Read off buffer directives only, so
- * the same for every member of an anonymity set.
+ * How many bursts end before `position`. Read off buffer directives only, so the same for every member of an anonymity
+ * set.
  * @param {Object} stream - A defended stream with a `data` array.
  * @param {number} position
  * @returns {number}
@@ -383,9 +374,8 @@ export function getBurstStart(stream, burst) {
 }
 
 /**
- * The lowest segment with a real cycle at or after `position`: a representation
- * switch made with the cursor at `position` resumes with padding cycles until
- * this floor. The first trailing index where no real cycle follows.
+ * The lowest segment with a real cycle at or after `position`: a representation switch made with the cursor at
+ * `position` resumes with padding cycles until this floor. The first trailing index where no real cycle follows.
  *
  * @param {Object} stream - A defended stream with a `data` array.
  * @param {number} position
@@ -409,22 +399,19 @@ export function getIncompleteFloor(stream, position) {
 /**
  * How long a representation switch leaves a defended stream without new content.
  *
- * A switch restarts the new representation's init sequence and resumes its data at
- * a burst boundary every member of an anonymity set shares (getResumeCycleIndex):
- * for a stream that declares prefetchBursts, that many bursts before the burst that
- * releases the first segment or trailing index not yet released (getReleasedFloor).
- * Until that burst's buffer directive has gone out, nothing new reaches the buffer:
- * every init cycle, then every data cycle from the resume point to it, is fetched
- * first, one request at a time, each after the runtime's wait. The time that
- * takes is the switch's dry time, during which the buffer only drains.
+ * A switch restarts the new representation's init sequence and resumes its data at a burst boundary every member of an
+ * anonymity set shares (getResumeCycleIndex):
+ * for a stream that declares prefetchBursts, that many bursts before the burst that releases the first segment or
+ * trailing index not yet released (getReleasedFloor). Until that burst's buffer directive has gone out, nothing new
+ * reaches the buffer:
+ * every init cycle, then every data cycle from the resume point to it, is fetched first, one request at a time, each
+ * after the runtime's wait. The time that takes is the switch's dry time, during which the buffer only drains.
  *
- * It is read off the defended streams' positions and sizes, the cursor's buffer
- * directives and the network, so it is the same for every member of a set, up to
- * the few bytes by which members' content lengths differ under one wire size
+ * It is read off the defended streams' positions and sizes, the cursor's buffer directives and the network, so it is
+ * the same for every member of a set, up to the few bytes by which members' content lengths differ under one wire size
  * (header accounting), which is below the noise of a throughput estimate.
  *
- * Used only by DodgeHandler.shouldHoldSwitch: a switch up is held while the
- * buffer level < this + a segment.
+ * Used only by DodgeHandler.shouldHoldSwitch: a switch up is held while the buffer level < this + a segment.
  *
  * @param {Object} fromStream - The defended stream switched away from.
  * @param {Object} toStream - The defended stream switched to.
