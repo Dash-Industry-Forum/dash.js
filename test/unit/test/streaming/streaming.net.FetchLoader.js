@@ -392,6 +392,23 @@ describe('FetchLoader', () => {
                 expect(request.customData.onloadend).toHaveBeenCalledOnce();
             });
 
+            it('ends the request once when fetch() rejects after the timeout and the browser has no abort controller', async () => {
+                vi.useFakeTimers();
+                vi.stubGlobal('AbortController', undefined);
+                vi.stubGlobal('fetch', vi.fn(() => new Promise((resolve, reject) => {
+                    setTimeout(() => reject(new TypeError('Failed to fetch')), 150);
+                })));
+                const fetchLoader = createUnderTest();
+                const request = createRequest({ timeout: 100 });
+
+                fetchLoader.load(request, {});
+                await vi.advanceTimersByTimeAsync(100);
+                expect(request.customData.onloadend).toHaveBeenCalledOnce();
+                await vi.advanceTimersByTimeAsync(100);
+
+                expect(request.customData.onloadend).toHaveBeenCalledOnce();
+            });
+
             it('does not fire after the request completed', async () => {
                 vi.useFakeTimers();
                 stubFetch(createFetchResponse({ reader: createReader([{ bytes: new Uint8Array(4) }]) }));
@@ -860,6 +877,23 @@ describe('FetchLoader', () => {
 
             expect(request.customData.abortController.signal.aborted).toBe(false);
             expect(request.customData.onabort).not.toHaveBeenCalled();
+        });
+
+        it('does not call onloadend when fetch() rejects after an abort and the browser has no abort controller', async () => {
+            vi.stubGlobal('AbortController', undefined);
+            let rejectFetch;
+            vi.stubGlobal('fetch', vi.fn(() => new Promise((resolve, reject) => {
+                rejectFetch = reject;
+            })));
+            const fetchLoader = createUnderTest();
+            const request = createRequest();
+            fetchLoader.load(request, {});
+
+            request.customData.abort();
+            rejectFetch(new TypeError('Failed to fetch'));
+            await new Promise((resolve) => setTimeout(resolve, 0));
+
+            expect(request.customData.onloadend).not.toHaveBeenCalled();
         });
 
         it('does nothing after the request failed', async () => {

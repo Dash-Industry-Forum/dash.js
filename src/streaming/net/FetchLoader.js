@@ -322,6 +322,10 @@ function FetchLoader() {
     }
 
     function _handleFetchError(commonMediaRequest) {
+        // Without an AbortController, fetch() can still reject after the request was aborted or timed out
+        if (commonMediaRequest.customData.cancelled) {
+            return;
+        }
         _clearRequestTimeout(commonMediaRequest);
         commonMediaRequest.customData.ended = true;
         if (commonMediaRequest.customData.onloadend) {
