@@ -726,6 +726,30 @@ function DashAdapter() {
     }
 
     /**
+     * Checks if the AdaptationSet of a MediaInfo lists content, e.g. a live AdaptationSet whose SegmentTimelines have
+     * no S element yet does not. See DashManifestModel.getIsContentPending for the rule. A MediaInfo that does not map
+     * to one AdaptationSet of the current MPD, e.g. an embedded text track or a Preselection, counts as listing
+     * content.
+     * @param {object} mediaInfo
+     * @returns {boolean}
+     * @memberOf module:DashAdapter
+     * @instance
+     * @ignore
+     */
+    function getMediaInfoListsContent(mediaInfo) {
+        if (!mediaInfo || mediaInfo.isEmbedded || mediaInfo.isPreselection || voPeriods.length === 0) {
+            return true;
+        }
+        const voPeriod = getPeriodForStreamInfo(mediaInfo.streamInfo, voPeriods);
+        if (!voPeriod) {
+            return true;
+        }
+        const realPeriod = voPeriods[0].mpd.manifest.Period[voPeriod.index];
+        const realAdaptation = getRealAdaptation(mediaInfo.streamInfo, mediaInfo);
+        return dashManifestModel.getAdaptationSetListsContent(realAdaptation, realPeriod);
+    }
+
+    /**
      * Checks if an MPD has a media AdaptationSet with a Representation.
      * See DashManifestModel.getHasMediaRepresentations.
      * @param {object} externalManifest Optional manifest, the current one is used if omitted
@@ -1497,6 +1521,7 @@ function DashAdapter() {
         getIsContentPending,
         getIsDynamic,
         getListsContent,
+        getMediaInfoListsContent,
         getIsPatch,
         getIsTextTrack,
         getIsTypeOf,

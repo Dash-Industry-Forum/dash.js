@@ -147,6 +147,10 @@ function AdapterMock() {
         return true;
     };
 
+    this.getMediaInfoListsContent = function () {
+        return true;
+    };
+
     this.getIsDVB = function () {
         return false;
     };

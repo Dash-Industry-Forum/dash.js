@@ -343,6 +343,35 @@ describe('MediaController', () => {
             expect(currentTrack).toBe(qtzTrack);
         });
 
+        describe('tracks without segments yet', () => {
+            function setTracksWithContent(...tracksWithContent) {
+                mediaController.setConfig({
+                    adapter: { getMediaInfoListsContent: (track) => tracksWithContent.includes(track) }
+                });
+            }
+
+            it('skips a track of the preferred language that has no segments yet if another track has segments', () => {
+                setTracksWithContent(frTrack);
+                addTracks(frTrack, esTrack);
+
+                expect(applyInitialSettings({ lang: 'es' })).toBe(frTrack);
+            });
+
+            it('selects the track of the preferred language if no track has segments yet', () => {
+                setTracksWithContent();
+                addTracks(frTrack, esTrack);
+
+                expect(applyInitialSettings({ lang: 'es' })).toBe(esTrack);
+            });
+
+            it('chooses among the tracks with segments by the other settings', () => {
+                setTracksWithContent(frTrack, enTrack);
+                addTracks(esTrack, frTrack, enTrack);
+
+                expect(applyInitialSettings({ lang: 'en' })).toBe(enTrack);
+            });
+        });
+
         it('selects the track with the integer id of the settings before the language', () => {
             addTracks(qtzTrack, esTrack, frTrack, enTrack, enADTrack);
 

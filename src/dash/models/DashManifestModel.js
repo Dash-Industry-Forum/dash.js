@@ -580,6 +580,17 @@ function DashManifestModel() {
         });
     }
 
+    /**
+     * Checks if an AdaptationSet lists content: at least one of its Representations has content, see
+     * getIsContentPending for the rule.
+     * @param {object} adaptationSet
+     * @param {object} period The Period of the AdaptationSet
+     * @returns {boolean}
+     */
+    function getAdaptationSetListsContent(adaptationSet, period) {
+        return !adaptationSet || _adaptationSetHasContent(period || {}, adaptationSet);
+    }
+
     function _hasContentForEachMediaType(period) {
         const adaptationSets = period[DashConstants.ADAPTATION_SET] || [];
         const hasContent = (adaptationSet) => _adaptationSetHasContent(period, adaptationSet);
@@ -1876,6 +1887,7 @@ function DashManifestModel() {
 
     instance = {
         getAccessibilityForAdaptation,
+        getAdaptationSetListsContent,
         getAdaptationForId,
         getAdaptationForIndex,
         getAdaptationsForPeriod,

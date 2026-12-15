@@ -535,6 +535,56 @@ describe('DashAdapter', () => {
         });
     });
 
+    describe('getMediaInfoListsContent', () => {
+        function audioAdaptationSet(id, segments) {
+            return {
+                id,
+                mimeType: 'audio/mp4',
+                Representation: [{ id: `${id}r`, SegmentTemplate: { SegmentTimeline: { S: segments } } }]
+            };
+        }
+
+        function createLoadedAudioAdapter() {
+            const dashAdapter = createUnderTest();
+            dashAdapter.updatePeriods(createManifest([
+                audioAdaptationSet('withSegments', [{ t: 0, d: 2000 }]),
+                audioAdaptationSet('empty', [])
+            ]));
+            return dashAdapter;
+        }
+
+        it('returns true for an AdaptationSet with segments', () => {
+            const dashAdapter = createLoadedAudioAdapter();
+            const streamInfo = dashAdapter.getStreamsInfo()[0];
+
+            expect(dashAdapter.getMediaInfoListsContent({ id: 'withSegments', streamInfo })).toBe(true);
+        });
+
+        it('returns false for an AdaptationSet whose SegmentTimeline has no S element', () => {
+            const dashAdapter = createLoadedAudioAdapter();
+            const streamInfo = dashAdapter.getStreamsInfo()[0];
+
+            expect(dashAdapter.getMediaInfoListsContent({ id: 'empty', streamInfo })).toBe(false);
+        });
+
+        it('returns true for a MediaInfo that does not map to one AdaptationSet', () => {
+            const dashAdapter = createLoadedAudioAdapter();
+            const streamInfo = dashAdapter.getStreamsInfo()[0];
+
+            expect(dashAdapter.getMediaInfoListsContent(null)).toBe(true);
+            expect(dashAdapter.getMediaInfoListsContent({ id: 'empty', streamInfo, isEmbedded: true })).toBe(true);
+            expect(dashAdapter.getMediaInfoListsContent({ id: 'empty', streamInfo, isPreselection: true })).toBe(true);
+            expect(dashAdapter.getMediaInfoListsContent({ id: 'empty', streamInfo: { id: 'unknown' } })).toBe(true);
+            expect(dashAdapter.getMediaInfoListsContent({ id: 'unknown', streamInfo })).toBe(true);
+        });
+
+        it('returns true when no periods are loaded', () => {
+            const dashAdapter = createUnderTest();
+
+            expect(dashAdapter.getMediaInfoListsContent({ id: 'empty', streamInfo: STREAM_INFO })).toBe(true);
+        });
+    });
+
     describe('getProducerReferenceTimes', () => {
         it('returns an empty array when no periods are loaded and no streamInfo is given', () => {
             const dashAdapter = createUnderTest(null);
