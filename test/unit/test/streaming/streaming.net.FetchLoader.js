@@ -191,7 +191,7 @@ describe('FetchLoader', () => {
             expect(downloadTime).toBeLessThan(200);
         });
 
-        it('sums only the gaps between chunks that are shorter than the average gap', () => {
+        it('leaves out gaps that are clearly longer than the average gap', () => {
             const fetchLoader = createUnderTest();
             const downloadedData = toDownloadedData([[100, 100], [110, 100], [120, 100], [200, 100]]);
 
@@ -211,6 +211,27 @@ describe('FetchLoader', () => {
             expect(downloadTime).toBe(30);
         });
 
+        it('counts gaps that are only slightly longer than the average gap', () => {
+            const fetchLoader = createUnderTest();
+            const downloadedData = toDownloadedData([[100, 100], [110, 100], [121, 100], [131, 100], [142, 100]]);
+
+            const downloadTime = fetchLoader.calculateDownloadedTime(downloadedData, 500);
+
+            // Average gap: 42 / 4 = 10.5. The gaps of 11 are jitter, not idle time
+            expect(downloadTime).toBe(42);
+        });
+
+        it('leaves out the idle gaps when they outnumber the download gaps', () => {
+            const fetchLoader = createUnderTest();
+            const downloadedData = toDownloadedData(
+                [[0, 100], [2, 100], [502, 100], [1002, 100], [1004, 100], [1504, 100], [2004, 100]]
+            );
+
+            const downloadTime = fetchLoader.calculateDownloadedTime(downloadedData, 700);
+
+            expect(downloadTime).toBe(4);
+        });
+
         it('ignores chunks that carry less than a quarter of the average chunk size', () => {
             const fetchLoader = createUnderTest();
             const downloadedData = toDownloadedData([[100, 100], [105, 1], [110, 100], [120, 100], [200, 100]]);
@@ -223,6 +244,8 @@ describe('FetchLoader', () => {
         [
             { title: 'no chunks', downloadedData: [] },
             { title: 'a single chunk', downloadedData: toDownloadedData([[100, 100]]) },
+            { title: 'two chunks', downloadedData: toDownloadedData([[100, 50], [102, 51]]) },
+            { title: 'three chunks', downloadedData: toDownloadedData([[100, 33], [102, 34], [104, 34]]) },
             { title: 'a single chunk above the size threshold', downloadedData: toDownloadedData([[100, 100], [110, 1]]) }
         ].forEach(({ title, downloadedData }) => {
             it(`returns null for ${title}`, () => {
@@ -816,10 +839,11 @@ describe('FetchLoader', () => {
             const reader = createReader([
                 { bytes: createBox('mdat', 100) },
                 { bytes: createBox('mdat', 100) },
+                { bytes: createBox('mdat', 100) },
                 { bytes: createBox('mdat', 100) }
             ]);
             const read = reader.read.getMockImplementation();
-            const times = [100, 110, 200];
+            const times = [100, 110, 120, 200];
             reader.read.mockImplementation(() => {
                 now = times.shift() ?? now;
                 return read();
@@ -832,8 +856,8 @@ describe('FetchLoader', () => {
             await loadUntilEnd(fetchLoader, request);
             vi.unstubAllGlobals();
 
-            // Average gap: (200 - 100) / 2 gaps = 50. Only the gap of 10 counts, the gap of 90 does not
-            expect(finalProgressEvent(request).time).toBe(10);
+            // Average gap: (200 - 100) / 3 gaps = 33.3. The gaps of 10 count, the gap of 80 does not
+            expect(finalProgressEvent(request).time).toBe(20);
         });
     });
 

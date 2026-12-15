@@ -34,6 +34,11 @@ import Settings from '../../core/Settings.js';
 import Constants from '../constants/Constants.js';
 import Debug from '../../core/Debug.js';
 
+// Fewer gaps between the chunks do not show which of them are idle time
+const MIN_GAPS_FOR_DOWNLOAD_TIME = 3;
+// Gaps up to this multiple of the average gap are download time. The tolerance keeps jitter from counting as idle time
+const GAP_TOLERANCE = 1.25;
+
 /**
  * @module FetchLoader
  * @ignore
@@ -515,7 +520,8 @@ function FetchLoader() {
     }
 
     /**
-     * Default throughput calculation
+     * Sums the time between the chunks and leaves out the gaps in which the server had no data to send. Returns null
+     * when there are too few gaps to tell the two apart; the total request time is used then.
      * @param downloadedData
      * @param bytesReceived
      * @returns {number|null}
@@ -524,17 +530,19 @@ function FetchLoader() {
     function calculateDownloadedTime(downloadedData, bytesReceived) {
         try {
             downloadedData = downloadedData.filter(data => data.bytes > ((bytesReceived / 4) / downloadedData.length));
-            if (downloadedData.length > 1) {
+            // n chunks have n - 1 gaps between them
+            const numberOfGaps = downloadedData.length - 1;
+            if (numberOfGaps >= MIN_GAPS_FOR_DOWNLOAD_TIME) {
                 let time = 0;
-                // n chunks have n - 1 gaps between them
                 const avgTimeDistance = (downloadedData[downloadedData.length - 1].timestamp -
-                    downloadedData[0].timestamp) / (downloadedData.length - 1);
+                    downloadedData[0].timestamp) / numberOfGaps;
+                const maxDownloadGap = avgTimeDistance * GAP_TOLERANCE;
                 downloadedData.forEach((data, index) => {
-                    // Gaps up to the average count as download time, longer gaps as idle time
+                    // Longer gaps are idle time
                     const next = downloadedData[index + 1];
                     if (next) {
                         const distance = next.timestamp - data.timestamp;
-                        time += distance <= avgTimeDistance ? distance : 0;
+                        time += distance <= maxDownloadGap ? distance : 0;
                     }
                 });
                 return time;
