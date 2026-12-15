@@ -146,6 +146,17 @@ describe('DashHandler repeatSegmentRequest', () => {
             expect(repeated.startTime).toBe(abandoned.startTime);
             expect(repeated.url).toBe(expectedUrl);
         });
+
+        it(`finds the start of the segment by its repeat time when the target has shorter ${title}`, () => {
+            const [high] = createTimelineRepresentations(highTimeline, media);
+            const [, low] = createTimelineRepresentations(lowTimeline, media);
+            const dashHandler = createUnderTest();
+            const abandoned = dashHandler.getSegmentRequestForTime(MEDIA_INFO, high, 14);
+
+            const time = dashHandler.getTimeToRepeatRequest(abandoned);
+
+            expect(dashHandler.getSegmentRequestForTime(MEDIA_INFO, low, time).url).toBe(expectedUrl);
+        });
     });
 
     it('requests every segment of a live SegmentTimeline with epoch based times again', () => {
@@ -229,6 +240,14 @@ describe('DashHandler repeatSegmentRequest', () => {
                 const repeatedAgain = dashHandler.repeatSegmentRequest(MEDIA_INFO, representations[LOW]);
 
                 expect(repeatedAgain.startTime).toBe(4);
+            });
+
+            it('finds the same segment again by its repeat time', () => {
+                const time = dashHandler.getTimeToRepeatRequest(abandoned);
+
+                const repeated = dashHandler.getSegmentRequestForTime(MEDIA_INFO, representations[LOW], time);
+
+                expect(repeated.startTime).toBe(4);
             });
 
             it('continues with the following segment after the repeated one', () => {

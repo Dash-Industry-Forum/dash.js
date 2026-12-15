@@ -367,6 +367,22 @@ function DashHandler(config) {
     }
 
     /**
+     * Returns the time for which getSegmentRequestForTime() finds the segment of the given request again.
+     * @param {FragmentRequest} request
+     * @return {number}
+     */
+    function getTimeToRepeatRequest(request) {
+        // The lookup for SegmentBase tolerates half a segment in both directions. The start would return the previous
+        // segment.
+        if (request.representation.segments) {
+            return request.startTime + request.duration / 2;
+        }
+
+        // Use the start, as the new Representation can have shorter segments. The delta gets around rounding issues.
+        return request.startTime + SEGMENT_START_TIME_DELTA;
+    }
+
+    /**
      * Requests the last segment again, for instance in a different quality after its download was abandoned.
      * @param {object} mediaInfo
      * @param {object} representation
@@ -528,6 +544,7 @@ function DashHandler(config) {
         getSegmentRequestForTime,
         getStreamId,
         getStreamInfo,
+        getTimeToRepeatRequest,
         getType,
         getValidTimeAheadOfTargetTime,
         initialize,
