@@ -415,6 +415,37 @@ describe('HTTPLoader', function () {
         sinon.assert.notCalled(secondCallbacks.error);
     });
 
+    [
+        { status: 200, expectedCallback: 'success' },
+        { status: 404, expectedCallback: 'error' }
+    ].forEach(({ status, expectedCallback }) => {
+        it(`should call ${expectedCallback} for status ${status} when an interceptor returns a new request without customData.request`, async () => {
+            const customParametersModel = CustomParametersModel(context).getInstance();
+            const requestInterceptor = ({ url, method, headers }) => {
+                return Promise.resolve({ url, method, headers, customData: {} });
+            };
+            customParametersModel.addRequestInterceptor(requestInterceptor);
+            mediaPlayerModelMock.setRetryAttemptsForType(HTTPRequest.MEDIA_SEGMENT_TYPE, 0);
+            const addHttpRequest = sinon.spy(dashMetrics, 'addHttpRequest');
+            const request = { url: 'https://example.com/segment.m4s', type: HTTPRequest.MEDIA_SEGMENT_TYPE };
+
+            try {
+                httpLoader = _createHttpLoader();
+                const callbacks = _createCallbacks();
+                await httpLoader.load({ request, ...callbacks });
+
+                requests[0].respond(status, {}, 'body');
+
+                await vi.waitFor(() => sinon.assert.calledOnce(callbacks[expectedCallback]));
+                sinon.assert.calledOnce(addHttpRequest);
+                expect(addHttpRequest.firstCall.args[0]).to.equal(request);
+            } finally {
+                addHttpRequest.restore();
+                customParametersModel.removeRequestInterceptor(requestInterceptor);
+            }
+        });
+    });
+
     describe('abort() with several active requests', () => {
         it('should abort every XHR request', async () => {
             httpLoader = _createHttpLoader();

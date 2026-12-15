@@ -348,6 +348,8 @@ function HTTPLoader(cfg) {
                         httpRequests[index] = httpRequest;
                     }
                     httpResponse.request = httpRequest;
+                    // A replacement request may lack the request object that metrics, resource timing and abort() read
+                    httpRequest.customData.request = requestObject;
                     httpRequest.customData.onloadend = _onloadend;
                     httpRequest.customData.onprogress = _onprogress;
                     httpRequest.customData.onabort = _onabort;
