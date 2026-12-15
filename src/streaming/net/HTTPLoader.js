@@ -709,7 +709,8 @@ function HTTPLoader(cfg) {
         delayedRequests.forEach(x => clearTimeout(x.delayTimeout));
         delayedRequests = [];
 
-        httpRequests.forEach(req => {
+        // Iterate over a copy: aborting a request calls onabort synchronously, which removes it from httpRequests
+        httpRequests.slice().forEach(req => {
             const reqData = req.customData
             if (!reqData) {
                 return

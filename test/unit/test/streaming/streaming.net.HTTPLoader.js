@@ -10,6 +10,7 @@ import Settings from '../../../../src/core/Settings.js';
 import CmcdController from '../../../../src/streaming/controllers/CmcdController.js';
 import ClientDataReportingController from '../../../../src/streaming/controllers/ClientDataReportingController.js';
 
+import {vi} from 'vite-plus/test';
 import {expect} from 'chai';
 import {fakeXhr} from 'nise';
 import sinon from 'sinon';
@@ -412,6 +413,84 @@ describe('HTTPLoader', function () {
         expect(!!requests[1].aborted).to.equal(false);
         sinon.assert.notCalled(secondAbort);
         sinon.assert.notCalled(secondCallbacks.error);
+    });
+
+    describe('abort() with several active requests', () => {
+        it('should abort every XHR request', async () => {
+            httpLoader = _createHttpLoader();
+            const abortCallbacks = [sinon.spy(), sinon.spy(), sinon.spy()];
+            for (const abort of abortCallbacks) {
+                await httpLoader.load({
+                    request: { type: HTTPRequest.MEDIA_SEGMENT_TYPE },
+                    ..._createCallbacks(),
+                    abort
+                });
+            }
+
+            httpLoader.abort();
+
+            expect(requests.map((request) => !!request.aborted)).to.deep.equal([true, true, true]);
+            await vi.waitFor(() => abortCallbacks.forEach((abort) => sinon.assert.calledOnce(abort)));
+        });
+
+        [
+            { title: 'with AbortController', disableAbortController: false },
+            { title: 'without AbortController', disableAbortController: true }
+        ].forEach(({ title, disableAbortController }) => {
+            it(`should abort every Fetch request ${title}`, async () => {
+                const sandbox = sinon.createSandbox();
+                if (disableAbortController) {
+                    sandbox.stub(window, 'AbortController').value(undefined);
+                }
+                const signals = [];
+                const cancelSpies = [];
+                sandbox.stub(window, 'fetch').callsFake((request) => {
+                    const cancel = sinon.spy();
+                    signals.push(request.signal);
+                    cancelSpies.push(cancel);
+                    return Promise.resolve(new Response(new ReadableStream({
+                        start(controller) {
+                            controller.enqueue(new Uint8Array([1, 2, 3]));
+                        },
+                        cancel
+                    })));
+                });
+
+                try {
+                    httpLoader = _createHttpLoader({
+                        findLastTopIsoBoxCompleted: sinon.stub().returns({
+                            found: false,
+                            startOffsetOfLastCompletedBox: 0,
+                            sizeOfLastCompletedBox: 0
+                        })
+                    });
+                    const progressSpies = [sinon.spy(), sinon.spy(), sinon.spy()];
+                    for (const progress of progressSpies) {
+                        await httpLoader.load({
+                            request: {
+                                url: 'https://example.com/segment.m4s',
+                                method: 'GET',
+                                responseType: 'arraybuffer',
+                                type: HTTPRequest.MEDIA_SEGMENT_TYPE,
+                                availabilityTimeComplete: false
+                            },
+                            ..._createCallbacks(),
+                            progress
+                        });
+                    }
+                    await vi.waitFor(() => progressSpies.forEach((progress) => sinon.assert.called(progress)));
+
+                    httpLoader.abort();
+
+                    const cancelled = disableAbortController ?
+                        cancelSpies.map((cancel) => cancel.called) :
+                        signals.map((signal) => signal.aborted);
+                    expect(cancelled).to.deep.equal([true, true, true]);
+                } finally {
+                    sandbox.restore();
+                }
+            });
+        });
     });
 
     it('should abort the intercepted replacement request when abort() is called', async () => {
