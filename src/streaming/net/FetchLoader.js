@@ -91,13 +91,8 @@ function FetchLoader() {
             .then((fetchResponse) => {
                 _handleFetchResponse(fetchResponse, commonMediaRequest, commonMediaResponse);
             })
-            .catch((e) => {
-                // A deliberate abort() rejects fetch() with an AbortError; that is not a load failure
-                if (e?.name === 'AbortError') {
-                    logger.warn('fetch() caught AbortError: Request ' + commonMediaRequest.url + ' aborted', e);
-                } else {
-                    _handleFetchError(commonMediaRequest);
-                }
+            .catch(() => {
+                _handleFetchError(commonMediaRequest);
             })
     }
 
@@ -315,18 +310,14 @@ function FetchLoader() {
     function _readResponseBody(commonMediaRequest, commonMediaResponse, processResult) {
         commonMediaRequest.customData.reader.read()
             .then(processResult)
-            .catch(function (e) {
-                // A deliberate abort() rejects reader.read() with an AbortError; that is not a load failure
-                if (e?.name === 'AbortError') {
-                    logger.warn('Reader caught AbortError: Request ' + commonMediaRequest.url + ' aborted', e);
-                } else {
-                    _handleFetchError(commonMediaRequest);
-                }
+            .catch(() => {
+                _handleFetchError(commonMediaRequest);
             });
     }
 
     function _handleFetchError(commonMediaRequest) {
-        // Without an AbortController, fetch() can still reject after the request was aborted or timed out
+        // A deliberate abort or a timeout rejects fetch() or reader.read() as well; that is not a load failure. The
+        // name of the error does not tell them apart: an AbortError can also come from an application's fetch() wrapper
         if (commonMediaRequest.customData.cancelled) {
             return;
         }

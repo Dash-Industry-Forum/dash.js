@@ -623,6 +623,32 @@ describe('FetchLoader', () => {
         });
     });
 
+    describe('AbortError without a call to abort()', () => {
+        const createAbortError = () => new DOMException('External cancellation', 'AbortError');
+
+        it('calls onloadend when fetch() rejects', async () => {
+            vi.stubGlobal('fetch', vi.fn(() => Promise.reject(createAbortError())));
+            const request = createRequest({ timeout: 0 });
+
+            createUnderTest().load(request, {});
+
+            await vi.waitFor(() => expect(request.customData.onloadend).toHaveBeenCalledOnce());
+            expect(request.customData.onabort).not.toHaveBeenCalled();
+        });
+
+        it('calls onloadend when the response stream fails', async () => {
+            stubFetch(new Response(new ReadableStream({
+                start: (controller) => controller.error(createAbortError())
+            })));
+            const request = createRequest({ timeout: 0 });
+
+            createUnderTest().load(request, {});
+
+            await vi.waitFor(() => expect(request.customData.onloadend).toHaveBeenCalledOnce());
+            expect(request.customData.onabort).not.toHaveBeenCalled();
+        });
+    });
+
     describe('errors without a reason', () => {
         it('calls onloadend when fetch() rejects without a reason', async () => {
             vi.stubGlobal('fetch', vi.fn(() => Promise.reject()));
