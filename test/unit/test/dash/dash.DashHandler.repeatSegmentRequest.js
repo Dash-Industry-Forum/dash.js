@@ -13,6 +13,7 @@ describe('DashHandler repeatSegmentRequest', () => {
     const MEDIA_INFO = {};
     const HIGH = 0;
     const LOW = 1;
+    const SEGMENT_DURATION = 2;
     let context;
 
     function createUnderTest() {
@@ -39,13 +40,10 @@ describe('DashHandler repeatSegmentRequest', () => {
     }
 
     // Two AdaptationSets with one Representation each, as in a stream that uses AdaptationSet switching.
-    function createRepresentations(segmentTemplate, segmentInfoType = DashConstants.SEGMENT_TIMELINE) {
+    function createRepresentations(addressing, segmentInfoType = DashConstants.SEGMENT_TIMELINE) {
         const manifest = {
             Period: [{
-                AdaptationSet: [
-                    { Representation: [{ SegmentTemplate: { media: 'high-$Time$.m4s', ...segmentTemplate } }] },
-                    { Representation: [{ SegmentTemplate: { media: 'low-$Time$.m4s', ...segmentTemplate } }] }
-                ]
+                AdaptationSet: ['high', 'low'].map((name) => ({ Representation: [addressing(name)] }))
             }]
         };
         const mpd = { availabilityStartTime: new Date(0), manifest };
@@ -57,11 +55,31 @@ describe('DashHandler repeatSegmentRequest', () => {
             id: `representation-${adaptationIndex}`,
             index: 0,
             presentationTimeOffset: 0,
-            segmentDuration: 2,
+            segmentDuration: SEGMENT_DURATION,
             segmentInfoType,
             startNumber: 1,
             timescale: 1
         }));
+    }
+
+    function createTimelineRepresentations(S, media = '$Time$.m4s') {
+        return createRepresentations((name) => ({ SegmentTemplate: { media: `${name}-${media}`, SegmentTimeline: { S } } }));
+    }
+
+    // SegmentBase takes its segments from the sidx box instead of the manifest
+    function createSegmentBaseRepresentations() {
+        const representations = createRepresentations(() => ({}), DashConstants.SEGMENT_BASE);
+        representations.forEach((representation) => {
+            representation.segments = [0, 1, 2, 3, 4].map((index) => ({
+                duration: SEGMENT_DURATION,
+                index,
+                media: 'video.mp4',
+                mediaRange: `${index * 100}-${index * 100 + 99}`,
+                presentationStartTime: index * SEGMENT_DURATION,
+                representation
+            }));
+        });
+        return representations;
     }
 
     beforeEach(() => {
@@ -69,7 +87,7 @@ describe('DashHandler repeatSegmentRequest', () => {
     });
 
     it('requests the same SegmentTimeline segment again after a switch to another AdaptationSet', () => {
-        const representations = createRepresentations({ SegmentTimeline: { S: [{ t: 10, d: 2, r: 4 }] } });
+        const representations = createTimelineRepresentations([{ t: 10, d: 2, r: 4 }]);
         const dashHandler = createUnderTest();
         const abandoned = dashHandler.getSegmentRequestForTime(MEDIA_INFO, representations[HIGH], 14);
 
@@ -80,7 +98,7 @@ describe('DashHandler repeatSegmentRequest', () => {
     });
 
     it('requests the last segment of a SegmentTimeline again at the live edge', () => {
-        const representations = createRepresentations({ SegmentTimeline: { S: [{ t: 10, d: 2, r: 4 }] } });
+        const representations = createTimelineRepresentations([{ t: 10, d: 2, r: 4 }]);
         const dashHandler = createUnderTest();
         dashHandler.getSegmentRequestForTime(MEDIA_INFO, representations[HIGH], 18);
 
@@ -89,35 +107,19 @@ describe('DashHandler repeatSegmentRequest', () => {
         expect(repeated.startTime).toBe(18);
     });
 
-    it('continues with the following segment after a repeated request', () => {
-        const representations = createRepresentations({ SegmentTimeline: { S: [{ t: 10, d: 2, r: 4 }] } });
-        const dashHandler = createUnderTest();
-        dashHandler.getSegmentRequestForTime(MEDIA_INFO, representations[HIGH], 14);
-        dashHandler.repeatSegmentRequest(MEDIA_INFO, representations[LOW]);
-
-        const next = dashHandler.getNextSegmentRequest(MEDIA_INFO, representations[LOW]);
-
-        expect(next.startTime).toBe(16);
-    });
-
     it('requests the same partial segment of a SegmentTimeline again', () => {
-        const representations = createRepresentations({
-            media: 'segment-$Time$-$SubNumber$.m4s',
-            SegmentTimeline: { S: [{ t: 10, d: 2, r: 4, k: 4 }] }
-        });
+        const representations = createTimelineRepresentations([{ t: 10, d: 2, r: 4, k: 4 }], '$Time$-$SubNumber$.m4s');
         const dashHandler = createUnderTest();
         dashHandler.getSegmentRequestForTime(MEDIA_INFO, representations[HIGH], 14.6);
 
         const repeated = dashHandler.repeatSegmentRequest(MEDIA_INFO, representations[LOW]);
 
-        expect(repeated.url).toBe('https://cdn.example.com/segment-14-1.m4s');
+        expect(repeated.url).toBe('https://cdn.example.com/low-14-1.m4s');
     });
 
     it('requests the following segment when the target SegmentTimeline does not contain the last one', () => {
-        const [high] = createRepresentations({ SegmentTimeline: { S: [{ t: 10, d: 2, r: 4 }] } });
-        const [, lowWithGap] = createRepresentations({
-            SegmentTimeline: { S: [{ t: 10, d: 2, r: 1 }, { t: 16, d: 2 }] }
-        });
+        const [high] = createTimelineRepresentations([{ t: 10, d: 2, r: 4 }]);
+        const [, lowWithGap] = createTimelineRepresentations([{ t: 10, d: 2, r: 1 }, { t: 16, d: 2 }]);
         const dashHandler = createUnderTest();
         dashHandler.getSegmentRequestForTime(MEDIA_INFO, high, 14);
 
@@ -126,15 +128,65 @@ describe('DashHandler repeatSegmentRequest', () => {
         expect(repeated.startTime).toBe(16);
     });
 
-    it('requests the same SegmentTemplate@duration segment again', () => {
-        const representations = createRepresentations(
-            { media: 'segment-$Number$.m4s', duration: 2 }, DashConstants.SEGMENT_TEMPLATE
-        );
-        const dashHandler = createUnderTest();
-        const abandoned = dashHandler.getSegmentRequestForTime(MEDIA_INFO, representations[HIGH], 14);
+    // Every addressing type has its own segment lookup. They all have to keep the same contract.
+    [
+        {
+            addressing: 'SegmentTimeline',
+            createTestRepresentations: () => createTimelineRepresentations([{ t: 0, d: SEGMENT_DURATION, r: 4 }])
+        },
+        {
+            addressing: 'SegmentTemplate with @duration',
+            createTestRepresentations: () => createRepresentations(
+                (name) => ({ SegmentTemplate: { media: `${name}-$Number$.m4s`, duration: SEGMENT_DURATION } }),
+                DashConstants.SEGMENT_TEMPLATE
+            )
+        },
+        {
+            addressing: 'SegmentList',
+            createTestRepresentations: () => createRepresentations(
+                (name) => ({
+                    SegmentList: { SegmentURL: [0, 1, 2, 3, 4].map((index) => ({ media: `${name}-${index}.m4s` })) }
+                }),
+                DashConstants.SEGMENT_LIST
+            )
+        },
+        {
+            addressing: 'SegmentBase',
+            createTestRepresentations: createSegmentBaseRepresentations
+        }
+    ].forEach(({ addressing, createTestRepresentations }) => {
+        describe(`with ${addressing}`, () => {
+            let dashHandler, representations, abandoned;
 
-        const repeated = dashHandler.repeatSegmentRequest(MEDIA_INFO, representations[LOW]);
+            beforeEach(() => {
+                representations = createTestRepresentations();
+                dashHandler = createUnderTest();
+                abandoned = dashHandler.getSegmentRequestForTime(MEDIA_INFO, representations[HIGH], 5);
+            });
 
-        expect(repeated.url).toBe(abandoned.url);
+            it('requests the abandoned segment again in the new Representation', () => {
+                const repeated = dashHandler.repeatSegmentRequest(MEDIA_INFO, representations[LOW]);
+
+                expect(abandoned.startTime).toBe(4);
+                expect(repeated.startTime).toBe(4);
+                expect(repeated.index).toBe(abandoned.index);
+            });
+
+            it('requests the same segment when it is repeated more than once', () => {
+                dashHandler.repeatSegmentRequest(MEDIA_INFO, representations[LOW]);
+
+                const repeatedAgain = dashHandler.repeatSegmentRequest(MEDIA_INFO, representations[LOW]);
+
+                expect(repeatedAgain.startTime).toBe(4);
+            });
+
+            it('continues with the following segment after the repeated one', () => {
+                dashHandler.repeatSegmentRequest(MEDIA_INFO, representations[LOW]);
+
+                const next = dashHandler.getNextSegmentRequest(MEDIA_INFO, representations[LOW]);
+
+                expect(next.startTime).toBe(6);
+            });
+        });
     });
 });
