@@ -93,7 +93,7 @@ function FetchLoader() {
             })
             .catch((e) => {
                 // A deliberate abort() rejects fetch() with an AbortError; that is not a load failure
-                if (e.name === 'AbortError') {
+                if (e?.name === 'AbortError') {
                     logger.warn('fetch() caught AbortError: Request ' + commonMediaRequest.url + ' aborted', e);
                 } else {
                     _handleFetchError(commonMediaRequest);
@@ -315,7 +315,7 @@ function FetchLoader() {
             .then(processResult)
             .catch(function (e) {
                 // A deliberate abort() rejects reader.read() with an AbortError; that is not a load failure
-                if (e.name === 'AbortError') {
+                if (e?.name === 'AbortError') {
                     logger.warn('Reader caught AbortError: Request ' + commonMediaRequest.url + ' aborted', e);
                 } else {
                     _handleFetchError(commonMediaRequest);

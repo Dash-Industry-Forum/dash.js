@@ -622,6 +622,26 @@ describe('FetchLoader', () => {
         });
     });
 
+    describe('errors without a reason', () => {
+        it('calls onloadend when fetch() rejects without a reason', async () => {
+            vi.stubGlobal('fetch', vi.fn(() => Promise.reject()));
+            const request = createRequest();
+
+            createUnderTest().load(request, {});
+
+            await vi.waitFor(() => expect(request.customData.onloadend).toHaveBeenCalledOnce());
+        });
+
+        it('calls onloadend when the response stream errors without a reason', async () => {
+            stubFetch(new Response(new ReadableStream({ start: (controller) => controller.error() })));
+            const request = createRequest();
+
+            createUnderTest().load(request, {});
+
+            await vi.waitFor(() => expect(request.customData.onloadend).toHaveBeenCalledOnce());
+        });
+    });
+
     describe('reading the response body', () => {
         beforeEach(() => {
             setCalculationMode(DOWNLOADED_DATA);
