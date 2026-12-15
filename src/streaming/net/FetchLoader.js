@@ -102,8 +102,10 @@ function FetchLoader() {
     }
 
     function _handleFetchResponse(fetchResponse, commonMediaRequest, commonMediaResponse) {
-        // Without an AbortController, fetch() still resolves after the request was aborted or timed out
+        // Without an AbortController, fetch() still resolves after the request was aborted or timed out. Cancel the
+        // body, otherwise it keeps downloading next to the retry
         if (commonMediaRequest.customData.cancelled) {
+            fetchResponse.body.cancel().catch(() => {});
             return;
         }
 
@@ -488,8 +490,8 @@ function FetchLoader() {
             return;
         }
         const customData = commonMediaRequest.customData;
-        // Like XHR, aborting a request that already ended (completed, failed or timed out) fires no events
-        if (customData.ended) {
+        // Like XHR, aborting a request that already ended (completed, failed, timed out or aborted) fires no events
+        if (customData.ended || customData.cancelled) {
             return;
         }
         customData.cancelled = true;
@@ -497,17 +499,19 @@ function FetchLoader() {
         if (customData.abortController) {
             // For devices supporting AbortController
             customData.abortController.abort();
-        } else if (customData.reader) {
+        } else {
             // For those devices that do not support AbortController but have implemented the Streams API
             // E.g Chrome-v65 and earlier
-            try {
-                customData.reader.cancel();
-                if (customData.onabort) {
-                    customData.onabort();
+            if (customData.reader) {
+                try {
+                    customData.reader.cancel();
+                } catch (e) {
+                    // throw exceptions (TypeError) when reader was previously closed,
+                    // for example, because a network issue
                 }
-            } catch (e) {
-                // throw exceptions (TypeError) when reader was previously closed,
-                // for example, because a network issue
+            }
+            if (customData.onabort) {
+                customData.onabort();
             }
         }
     }

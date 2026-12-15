@@ -133,7 +133,7 @@ describe('FetchLoader', () => {
             statusText: 'OK',
             url: SEGMENT_URL,
             headers: new Headers(headers),
-            body: { getReader: vi.fn(() => reader) },
+            body: { getReader: vi.fn(() => reader), cancel: vi.fn(() => Promise.resolve()) },
             ...overrides
         };
     }
@@ -439,7 +439,7 @@ describe('FetchLoader', () => {
                 expect(request.customData.onabort).not.toHaveBeenCalled();
             });
 
-            it('does not read a response that arrives after the timeout when the browser has no abort controller', async () => {
+            it('cancels a response that arrives after the timeout when the browser has no abort controller', async () => {
                 vi.useFakeTimers();
                 vi.stubGlobal('AbortController', undefined);
                 let resolveFetch;
@@ -457,6 +457,7 @@ describe('FetchLoader', () => {
                 await vi.advanceTimersByTimeAsync(0);
 
                 expect(fetchResponse.body.getReader).not.toHaveBeenCalled();
+                expect(fetchResponse.body.cancel).toHaveBeenCalledOnce();
                 expect(response.status).toBe(0);
                 expect(request.customData.onloadend).toHaveBeenCalledOnce();
             });
@@ -1070,17 +1071,40 @@ describe('FetchLoader', () => {
             expect(request.onabort).not.toHaveBeenCalled();
         });
 
-        it('does nothing when the browser has no abort controller and the body is not being read yet', () => {
+        it('calls onabort and cancels the late response when the browser has no abort controller and no headers arrived', async () => {
             vi.stubGlobal('AbortController', undefined);
-            vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})));
+            let resolveFetch;
+            vi.stubGlobal('fetch', vi.fn(() => new Promise((resolve) => {
+                resolveFetch = resolve;
+            })));
+            const fetchResponse = createFetchResponse();
             const fetchLoader = createUnderTest();
-            const request = createRequest({ onabort: vi.fn() });
+            const request = createRequest();
             fetchLoader.load(request, {});
 
             request.customData.abort();
 
-            expect(request.onabort).not.toHaveBeenCalled();
-            expect(request.customData.onabort).not.toHaveBeenCalled();
+            expect(request.customData.onabort).toHaveBeenCalledOnce();
+            resolveFetch(fetchResponse);
+            await vi.waitFor(() => expect(fetchResponse.body.cancel).toHaveBeenCalledOnce());
+            expect(fetchResponse.body.getReader).not.toHaveBeenCalled();
+            expect(request.customData.onloadend).not.toHaveBeenCalled();
+        });
+
+        it('calls onabort once when a request is aborted twice and the browser has no abort controller', async () => {
+            vi.stubGlobal('AbortController', undefined);
+            const reader = { read: vi.fn(() => new Promise(() => {})), cancel: vi.fn() };
+            stubFetch(createFetchResponse({ reader }));
+            const fetchLoader = createUnderTest();
+            const request = createRequest();
+            fetchLoader.load(request, {});
+            await vi.waitFor(() => expect(request.customData.reader).toBe(reader));
+
+            request.customData.abort();
+            request.customData.abort();
+
+            expect(reader.cancel).toHaveBeenCalledOnce();
+            expect(request.customData.onabort).toHaveBeenCalledOnce();
         });
 
         it('aborts the request when called on the loader with the request as argument', () => {
