@@ -34,92 +34,6 @@ import MssFragmentMoovProcessor from './MssFragmentMoovProcessor.js';
 import {HTTPRequest} from '../streaming/vo/metrics/HTTPRequest.js';
 import FactoryMaker from '../core/FactoryMaker.js';
 
-
-// Add specific box processors not provided by codem-isoboxer library
-
-function arrayEqual(arr1, arr2) {
-    return (arr1.length === arr2.length) && arr1.every(function (element, index) {
-        return element === arr2[index];
-    });
-}
-
-function saioProcessor() {
-    this._procFullBox();
-    if (this.flags & 1) {
-        this._procField('aux_info_type', 'uint', 32);
-        this._procField('aux_info_type_parameter', 'uint', 32);
-    }
-    this._procField('entry_count', 'uint', 32);
-    this._procFieldArray('offset', this.entry_count, 'uint', (this.version === 1) ? 64 : 32);
-}
-
-function saizProcessor() {
-    this._procFullBox();
-    if (this.flags & 1) {
-        this._procField('aux_info_type', 'uint', 32);
-        this._procField('aux_info_type_parameter', 'uint', 32);
-    }
-    this._procField('default_sample_info_size', 'uint', 8);
-    this._procField('sample_count', 'uint', 32);
-    if (this.default_sample_info_size === 0) {
-        this._procFieldArray('sample_info_size', this.sample_count, 'uint', 8);
-    }
-}
-
-function sencProcessor() {
-    this._procFullBox();
-    this._procField('sample_count', 'uint', 32);
-    if (this.flags & 1) {
-        this._procField('IV_size', 'uint', 8);
-    }
-    this._procEntries('entry', this.sample_count, function (entry) {
-        this._procEntryField(entry, 'InitializationVector', 'data', 8);
-        if (this.flags & 2) {
-            this._procEntryField(entry, 'NumberOfEntries', 'uint', 16);
-            this._procSubEntries(entry, 'clearAndCryptedData', entry.NumberOfEntries, function (clearAndCryptedData) {
-                this._procEntryField(clearAndCryptedData, 'BytesOfClearData', 'uint', 16);
-                this._procEntryField(clearAndCryptedData, 'BytesOfEncryptedData', 'uint', 32);
-            });
-        }
-    });
-}
-
-function uuidProcessor() {
-    let tfxdUserType = [0x6D, 0x1D, 0x9B, 0x05, 0x42, 0xD5, 0x44, 0xE6, 0x80, 0xE2, 0x14, 0x1D, 0xAF, 0xF7, 0x57, 0xB2];
-    let tfrfUserType = [0xD4, 0x80, 0x7E, 0xF2, 0xCA, 0x39, 0x46, 0x95, 0x8E, 0x54, 0x26, 0xCB, 0x9E, 0x46, 0xA7, 0x9F];
-    let sepiffUserType = [
-        0xA2, 0x39, 0x4F, 0x52, 0x5A, 0x9B, 0x4f, 0x14, 0xA2, 0x44, 0x6C, 0x42, 0x7C, 0x64, 0x8D, 0xF4
-    ];
-
-    if (arrayEqual(this.usertype, tfxdUserType)) {
-        this._procFullBox();
-        if (this._parsing) {
-            this.type = 'tfxd';
-        }
-        this._procField('fragment_absolute_time', 'uint', (this.version === 1) ? 64 : 32);
-        this._procField('fragment_duration', 'uint', (this.version === 1) ? 64 : 32);
-    }
-
-    if (arrayEqual(this.usertype, tfrfUserType)) {
-        this._procFullBox();
-        if (this._parsing) {
-            this.type = 'tfrf';
-        }
-        this._procField('fragment_count', 'uint', 8);
-        this._procEntries('entry', this.fragment_count, function (entry) {
-            this._procEntryField(entry, 'fragment_absolute_time', 'uint', (this.version === 1) ? 64 : 32);
-            this._procEntryField(entry, 'fragment_duration', 'uint', (this.version === 1) ? 64 : 32);
-        });
-    }
-
-    if (arrayEqual(this.usertype, sepiffUserType)) {
-        if (this._parsing) {
-            this.type = 'sepiff';
-        }
-        sencProcessor.call(this);
-    }
-}
-
 function MssFragmentProcessor(config) {
 
     config = config || {};
@@ -128,27 +42,20 @@ function MssFragmentProcessor(config) {
     const playbackController = config.playbackController;
     const eventBus = config.eventBus;
     const protectionController = config.protectionController;
-    const ISOBoxer = config.ISOBoxer;
     const debug = config.debug;
     let mssFragmentMoovProcessor,
         mssFragmentMoofProcessor,
         instance;
 
     function setup() {
-        ISOBoxer.addBoxProcessor('uuid', uuidProcessor);
-        ISOBoxer.addBoxProcessor('saio', saioProcessor);
-        ISOBoxer.addBoxProcessor('saiz', saizProcessor);
-        ISOBoxer.addBoxProcessor('senc', sencProcessor);
-
         mssFragmentMoovProcessor = MssFragmentMoovProcessor(context).create({
             protectionController: protectionController,
-            constants: config.constants,
-            ISOBoxer: ISOBoxer});
+            constants: config.constants
+        });
 
         mssFragmentMoofProcessor = MssFragmentMoofProcessor(context).create({
             dashMetrics: dashMetrics,
             playbackController: playbackController,
-            ISOBoxer: ISOBoxer,
             eventBus: eventBus,
             debug: debug,
             errHandler: config.errHandler

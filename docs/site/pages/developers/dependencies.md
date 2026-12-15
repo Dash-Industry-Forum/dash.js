@@ -16,9 +16,9 @@ development. The dependencies are listed in `package.json` and are installed whe
 | `@svta/cml-cmsd`    | CMSD (Common Media Server Data) parsing                                                                                  |
 | `@svta/cml-dash`    | Common DASH utilities, e.g. for segment handling                                                                         |
 | `@svta/cml-id3`     | Parsing of ID3 timed metadata                                                                                            |
+| `@svta/cml-iso-bmff` | Parsing and writing of ISOBMFF boxes such as `emsg`, and of the boxes of Smooth Streaming segments                       |
 | `@svta/cml-request` | `CommonMediaRequest`/`CommonMediaResponse` types used by the HTTP loading stack and the network interceptor API          |
 | `@svta/cml-xml`     | XML parsing used by the manifest parser                                                                                  |
-| `codem-isoboxer`    | ISOBMFF box parser used to parse boxes such as `EMSG`                                                                    |
 | `fast-deep-equal`   | Used to deep compare two objects                                                                                         |
 | `html-entities`     | Used to decode HTML entities when playing in offline mode                                                                |
 | `imsc`              | Library for rendering IMSC 1.0.1 and IMSC 1.1 documents to HTML5                                                         |

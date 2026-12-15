@@ -1,90 +1,227 @@
-import ISOBoxer from 'codem-isoboxer';
+import {
+    beginIsoFullBox,
+    createDefaultReaderConfig,
+    createDefaultWriterConfig,
+    createUuidReader,
+    createUuidWriter,
+    endIsoBox,
+    findIsoBox,
+    readBytes,
+    readIsoBoxes,
+    readUint16,
+    readUint24,
+    readUint32,
+    readUint8,
+    readWideUint,
+    seekIsoBox,
+    writeBytes,
+    writeIsoBoxes,
+    writeUint16,
+    writeUint24,
+    writeUint32,
+    writeUint8,
+    writeWideUint
+} from '@svta/cml-iso-bmff';
 
-// Builds Smooth Streaming media fragments (moof + mdat) with codem-isoboxer.
-// The uuid, saio, saiz and senc box processors of MssFragmentProcessor must be registered before a fragment with
-// these boxes is written or parsed: create an MssFragmentProcessor first.
+// Builds and reads Smooth Streaming media fragments (moof + mdat) with @svta/cml-iso-bmff.
+// The library has no reader and no writer for the Smooth Streaming uuid boxes (tfxd, tfrf, sepiff) and for the saio,
+// saiz and senc boxes, so this helper has its own.
 
-export const TFXD_USER_TYPE = [
-    0x6D, 0x1D, 0x9B, 0x05, 0x42, 0xD5, 0x44, 0xE6, 0x80, 0xE2, 0x14, 0x1D, 0xAF, 0xF7, 0x57, 0xB2
-];
-export const TFRF_USER_TYPE = [
-    0xD4, 0x80, 0x7E, 0xF2, 0xCA, 0x39, 0x46, 0x95, 0x8E, 0x54, 0x26, 0xCB, 0x9E, 0x46, 0xA7, 0x9F
-];
-export const SEPIFF_USER_TYPE = [
-    0xA2, 0x39, 0x4F, 0x52, 0x5A, 0x9B, 0x4F, 0x14, 0xA2, 0x44, 0x6C, 0x42, 0x7C, 0x64, 0x8D, 0xF4
-];
+export const TFXD_USER_TYPE = '6d1d9b05-42d5-44e6-80e2-141daff757b2';
+export const TFRF_USER_TYPE = 'd4807ef2-ca39-4695-8e54-26cb9e46a79f';
+export const SEPIFF_USER_TYPE = 'a2394f52-5a9b-4f14-a244-6c427c648df4';
 
-export function createUuidBox(userType, parent) {
-    const box = ISOBoxer.createBox('uuid', parent);
-    box.usertype = userType;
+function writeFullBoxHeader(cursor, box) {
+    writeUint8(cursor, box.version);
+    writeUint24(cursor, box.flags);
+}
+
+function writeTfxd(cursor, box) {
+    const size = box.version === 1 ? 8 : 4;
+
+    writeFullBoxHeader(cursor, box);
+    writeWideUint(cursor, box.fragmentAbsoluteTime, size);
+    writeWideUint(cursor, box.fragmentDuration, size);
+}
+
+function writeTfrf(cursor, box) {
+    const size = box.version === 1 ? 8 : 4;
+
+    writeFullBoxHeader(cursor, box);
+    writeUint8(cursor, box.entries.length);
+    box.entries.forEach(([time, duration]) => {
+        writeWideUint(cursor, time, size);
+        writeWideUint(cursor, duration, size);
+    });
+}
+
+// The fields of a sepiff box and of a senc box after the version and the flags
+function writeSampleEncryption(cursor, box) {
+    writeUint32(cursor, box.entries.length);
+    if (box.flags & 1) {
+        writeUint8(cursor, box.ivSize);
+    }
+    box.entries.forEach(({ iv, subsamples = [] }) => {
+        writeBytes(cursor, iv);
+        if (box.flags & 2) {
+            writeUint16(cursor, subsamples.length);
+            subsamples.forEach(([clear, encrypted]) => {
+                writeUint16(cursor, clear);
+                writeUint32(cursor, encrypted);
+            });
+        }
+    });
+}
+
+function readSampleEncryption(cursor, flags) {
+    const sampleCount = readUint32(cursor);
+    const ivSize = flags & 1 ? readUint8(cursor) : undefined;
+    const entries = [];
+
+    for (let i = 0; i < sampleCount; i++) {
+        const entry = { iv: Array.from(readBytes(cursor, 8)) };
+        if (flags & 2) {
+            const subsampleCount = readUint16(cursor);
+            entry.subsamples = [];
+            for (let j = 0; j < subsampleCount; j++) {
+                entry.subsamples.push([readUint16(cursor), readUint32(cursor)]);
+            }
+        }
+        entries.push(entry);
+    }
+
+    return { ivSize, entries };
+}
+
+function writeSepiff(cursor, box) {
+    writeFullBoxHeader(cursor, box);
+    writeSampleEncryption(cursor, box);
+}
+
+function writeSenc(cursor, box) {
+    const start = beginIsoFullBox(cursor, 'senc', box.version, box.flags);
+
+    writeSampleEncryption(cursor, box);
+    endIsoBox(cursor, start);
+}
+
+function readSenc(cursor) {
+    const version = readUint8(cursor);
+    const flags = readUint24(cursor);
+
+    return { type: 'senc', version, flags, ...readSampleEncryption(cursor, flags) };
+}
+
+function writeSaio(cursor, box) {
+    const start = beginIsoFullBox(cursor, 'saio', box.version, box.flags);
+
+    if (box.flags & 1) {
+        writeUint32(cursor, box.auxInfoType);
+        writeUint32(cursor, box.auxInfoTypeParameter);
+    }
+    writeUint32(cursor, box.offsets.length);
+    box.offsets.forEach((offset) => writeWideUint(cursor, offset, box.version === 1 ? 8 : 4));
+    endIsoBox(cursor, start);
+}
+
+function readSaio(cursor) {
+    const version = readUint8(cursor);
+    const flags = readUint24(cursor);
+    const box = { type: 'saio', version, flags, offsets: [] };
+
+    if (flags & 1) {
+        box.auxInfoType = readUint32(cursor);
+        box.auxInfoTypeParameter = readUint32(cursor);
+    }
+    const entryCount = readUint32(cursor);
+    for (let i = 0; i < entryCount; i++) {
+        box.offsets.push(readWideUint(cursor, version === 1 ? 8 : 4));
+    }
+
     return box;
 }
 
-export function addTfxdBox(traf, { version = 1, fragmentAbsoluteTime, fragmentDuration }) {
-    const tfxd = createUuidBox(TFXD_USER_TYPE, traf);
-    tfxd.version = version;
-    tfxd.flags = 0;
-    tfxd.fragment_absolute_time = fragmentAbsoluteTime;
-    tfxd.fragment_duration = fragmentDuration;
-    return tfxd;
+function writeSaiz(cursor, box) {
+    const start = beginIsoFullBox(cursor, 'saiz', box.version, box.flags);
+
+    writeUint8(cursor, box.defaultSampleInfoSize);
+    writeUint32(cursor, box.sampleCount);
+    if (box.defaultSampleInfoSize === 0) {
+        writeBytes(cursor, box.sampleInfoSizes);
+    }
+    endIsoBox(cursor, start);
 }
 
+function readSaiz(cursor) {
+    const version = readUint8(cursor);
+    const flags = readUint24(cursor);
+    const defaultSampleInfoSize = readUint8(cursor);
+    const sampleCount = readUint32(cursor);
+    const sampleInfoSizes = defaultSampleInfoSize === 0 ? Array.from(readBytes(cursor, sampleCount)) : [];
+
+    return { type: 'saiz', version, flags, defaultSampleInfoSize, sampleCount, sampleInfoSizes };
+}
+
+const WRITE_CONFIG = {
+    writers: {
+        ...createDefaultWriterConfig().writers,
+        saio: writeSaio,
+        saiz: writeSaiz,
+        senc: writeSenc,
+        uuid: createUuidWriter({
+            [TFXD_USER_TYPE]: writeTfxd,
+            [TFRF_USER_TYPE]: writeTfrf,
+            [SEPIFF_USER_TYPE]: writeSepiff
+        })
+    }
+};
+
+// A uuid box of this configuration is only reported with its user type
+const READ_CONFIG = {
+    readers: {
+        ...createDefaultReaderConfig().readers,
+        saio: readSaio,
+        saiz: readSaiz,
+        senc: readSenc,
+        uuid: createUuidReader({
+            [TFXD_USER_TYPE]: (cursor, userType) => ({ type: 'uuid', userType }),
+            [TFRF_USER_TYPE]: (cursor, userType) => ({ type: 'uuid', userType }),
+            [SEPIFF_USER_TYPE]: (cursor, userType) => ({ type: 'uuid', userType })
+        })
+    }
+};
+
+export function addTfxdBox(traf, { version = 1, fragmentAbsoluteTime, fragmentDuration }) {
+    traf.boxes.push({ type: 'uuid', userType: TFXD_USER_TYPE, version, flags: 0, fragmentAbsoluteTime, fragmentDuration });
+}
+
+// entries: [[fragment_absolute_time, fragment_duration], ...]
 export function addTfrfBox(traf, { version = 1, entries }) {
-    const tfrf = createUuidBox(TFRF_USER_TYPE, traf);
-    tfrf.version = version;
-    tfrf.flags = 0;
-    tfrf.fragment_count = entries.length;
-    tfrf.entry = entries.map(([time, duration]) => ({ fragment_absolute_time: time, fragment_duration: duration }));
-    return tfrf;
+    traf.boxes.push({ type: 'uuid', userType: TFRF_USER_TYPE, version, flags: 0, entries });
 }
 
 // entries: [{ iv: [8 bytes], subsamples: [[clear, encrypted], ...] }]
-function fillSampleEncryptionBox(box, { flags = 0, ivSize, entries }) {
-    box.version = 0;
-    box.flags = flags;
-    box.sample_count = entries.length;
-    if (flags & 1) {
-        box.IV_size = ivSize;
-    }
-    box.entry = entries.map(({ iv, subsamples = [] }) => ({
-        InitializationVector: new Uint8Array(iv),
-        NumberOfEntries: subsamples.length,
-        clearAndCryptedData: subsamples.map(([clear, encrypted]) => ({
-            BytesOfClearData: clear,
-            BytesOfEncryptedData: encrypted
-        }))
-    }));
-    return box;
+export function addSepiffBox(traf, { flags = 0, ivSize, entries }) {
+    traf.boxes.push({ type: 'uuid', userType: SEPIFF_USER_TYPE, version: 0, flags, ivSize, entries });
 }
 
-export function addSepiffBox(traf, options) {
-    return fillSampleEncryptionBox(createUuidBox(SEPIFF_USER_TYPE, traf), options);
-}
-
-export function addSencBox(traf, options) {
-    return fillSampleEncryptionBox(ISOBoxer.createBox('senc', traf), options);
+export function addSencBox(traf, { flags = 0, ivSize, entries }) {
+    traf.boxes.push({ type: 'senc', version: 0, flags, ivSize, entries });
 }
 
 export function addSaioBox(traf, { version = 0, flags = 0, offsets, auxInfoType = 0, auxInfoTypeParameter = 0 }) {
-    const saio = ISOBoxer.createFullBox('saio', traf);
-    saio.version = version;
-    saio.flags = flags;
-    saio.aux_info_type = auxInfoType;
-    saio.aux_info_type_parameter = auxInfoTypeParameter;
-    saio.entry_count = offsets.length;
-    saio.offset = offsets;
-    return saio;
+    traf.boxes.push({ type: 'saio', version, flags, offsets, auxInfoType, auxInfoTypeParameter });
 }
 
-export function addSaizBox(traf, { flags = 0, defaultSize, sizes = [], sampleCount, auxInfoType = 0 }) {
-    const saiz = ISOBoxer.createFullBox('saiz', traf);
-    saiz.flags = flags;
-    saiz.aux_info_type = auxInfoType;
-    saiz.aux_info_type_parameter = 0;
-    saiz.default_sample_info_size = defaultSize;
-    saiz.sample_count = sampleCount !== undefined ? sampleCount : sizes.length;
-    saiz.sample_info_size = sizes;
-    return saiz;
+export function addSaizBox(traf, { defaultSize, sizes = [], sampleCount = sizes.length }) {
+    traf.boxes.push({
+        type: 'saiz',
+        version: 0,
+        flags: 0,
+        defaultSampleInfoSize: defaultSize,
+        sampleCount,
+        sampleInfoSizes: sizes
+    });
 }
 
 /**
@@ -101,28 +238,49 @@ export function buildFragment({
     addBoxes,
     mdat = [0xA0, 0xA1, 0xA2, 0xA3, 0xB0, 0xB1, 0xB2, 0xB3]
 } = {}) {
-    const isoFile = ISOBoxer.createFile();
-    const moof = ISOBoxer.createBox('moof', isoFile);
-    const mfhd = ISOBoxer.createFullBox('mfhd', moof);
-    mfhd.sequence_number = 1;
-    const traf = ISOBoxer.createBox('traf', moof);
-    const tfhd = ISOBoxer.createFullBox('tfhd', traf);
-    tfhd.flags = 0x000001;
-    tfhd.track_ID = 99;
-    tfhd.base_data_offset = 0;
+    const traf = {
+        type: 'traf',
+        boxes: [{ type: 'tfhd', version: 0, flags: 0x000001, trackId: 99, baseDataOffset: 0 }]
+    };
+
     if (baseMediaDecodeTime !== undefined) {
-        const tfdt = ISOBoxer.createFullBox('tfdt', traf);
-        tfdt.version = 1;
-        tfdt.baseMediaDecodeTime = baseMediaDecodeTime;
+        traf.boxes.push({ type: 'tfdt', version: 1, flags: 0, baseMediaDecodeTime });
     }
-    const trun = ISOBoxer.createFullBox('trun', traf);
-    trun.flags = 0x000200;
-    trun.sample_count = 2;
-    trun.samples = [{ sample_size: mdat.length / 2 }, { sample_size: mdat.length / 2 }];
+    traf.boxes.push({
+        type: 'trun',
+        version: 0,
+        flags: 0x000200,
+        sampleCount: 2,
+        samples: [{ sampleSize: mdat.length / 2 }, { sampleSize: mdat.length / 2 }]
+    });
     if (addBoxes) {
         addBoxes(traf);
     }
-    const mdatBox = ISOBoxer.createBox('mdat', isoFile);
-    mdatBox.data = new Uint8Array(mdat);
-    return isoFile.write();
+
+    return writeIsoBoxes([
+        { type: 'moof', boxes: [{ type: 'mfhd', version: 0, flags: 0, sequenceNumber: 1 }, traf] },
+        { type: 'mdat', data: new Uint8Array(mdat) }
+    ], WRITE_CONFIG).buffer;
+}
+
+/**
+ * Reads the boxes of a fragment or of an initialization segment.
+ * @param {ArrayBuffer} data
+ * @returns {object} find(type) returns the first box of a type or null, findUuid(userType) the first uuid box of a
+ * user type or null, childTypes(type) the types of the child boxes of a box, size(path) the size of the box at a path.
+ */
+export function readBoxes(data) {
+    const boxes = readIsoBoxes(data, READ_CONFIG);
+    const find = (type) => findIsoBox(boxes, (box) => box.type === type);
+
+    return {
+        boxes,
+        find,
+        findUuid: (userType) => findIsoBox(boxes, (box) => box.type === 'uuid' && box.userType === userType),
+        childTypes: (type) => find(type).boxes.map((box) => box.type),
+        size: (path) => {
+            const cursor = seekIsoBox(data, path);
+            return cursor.end - cursor.start;
+        }
+    };
 }

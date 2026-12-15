@@ -1,4 +1,5 @@
 import BoxParser from '../../../../src/streaming/utils/BoxParser.js';
+import FileLoader from '../../helpers/FileLoader.js';
 
 import {expect} from 'chai';
 import { arrayBufferFromOtherWindow } from '../../helpers/OtherWindow.js';
@@ -203,6 +204,72 @@ describe('BoxParser', function () {
             let res = boxParser.findInitRange(data.buffer);
             expect(res).not.to.be.null;
             expect(res).to.equal('0-944');
+        });
+
+        it('should return null when looking for init range in an init segment with an incomplete moov box', () => {
+            const data = new Uint8Array(initSegmentCompleted.slice(0, 500));
+            const res = boxParser.findInitRange(data.buffer);
+
+            expect(res).to.be.null;
+        });
+
+        it('should return the offset and the size of the top boxes when parse is called', () => {
+            const data = new Uint8Array(initSegmentCompleted);
+            const isoFile = boxParser.parse(data.buffer);
+            const ftyp = isoFile.getBox('ftyp');
+            const moov = isoFile.getBox('moov');
+
+            expect(ftyp.offset).to.equal(0);
+            expect(ftyp.size).to.equal(28);
+            expect(moov.offset).to.equal(132);
+            expect(moov.size).to.equal(813);
+            expect(moov.isComplete).to.be.true;
+            expect(isoFile.getLastBox().type).to.equal('moov');
+        });
+
+        it('should return an incomplete box when parse is called and the data ends inside a box', () => {
+            const data = new Uint8Array(initSegmentCompleted.slice(0, 500));
+            const isoFile = boxParser.parse(data.buffer);
+            const moov = isoFile.getLastBox();
+
+            expect(moov.type).to.equal('moov');
+            expect(moov.offset).to.equal(132);
+            expect(moov.size).to.equal(813);
+            expect(moov.isComplete).to.be.false;
+            expect(isoFile.getBox('mdhd')).to.be.null;
+        });
+
+        it('should not return an incomplete box when the data ends inside a box header', () => {
+            const data = new Uint8Array(initSegmentCompleted.slice(0, 135));
+            const isoFile = boxParser.parse(data.buffer);
+            const lastBox = isoFile.getLastBox();
+
+            expect(lastBox.type).to.equal('free');
+            expect(lastBox.offset + lastBox.size).to.equal(132);
+            expect(lastBox.isComplete).to.be.true;
+        });
+
+        it('should return the media timescale when getMediaTimescaleFromMoov is called', () => {
+            const data = new Uint8Array(initSegmentCompleted);
+            const timeScale = boxParser.getMediaTimescaleFromMoov(data.buffer);
+
+            expect(timeScale).to.equal(15360);
+        });
+
+        it('should return the samples when getSamplesInfo is called', async () => {
+            const arrayBuffer = await FileLoader.loadArrayBufferFile('/data/mss/mss_moof_tfdt.mp4');
+            const samplesInfo = boxParser.getSamplesInfo(arrayBuffer);
+            const sample = samplesInfo.sampleList[0];
+
+            expect(samplesInfo.sampleList).to.have.lengthOf(93);
+            expect(samplesInfo.numSequences).to.equal(1);
+            expect(samplesInfo.lastSequenceNumber).to.equal(64991456);
+            expect(sample.dts).to.equal(1289430514831666);
+            expect(sample.cts).to.equal(1289430514831666);
+            expect(sample.duration).to.equal(213334);
+            expect(sample.offset).to.equal(856);
+            expect(sample.size).to.equal(247);
+            expect(sample.subSizes).to.deep.equal([247]);
         });
     });
 
