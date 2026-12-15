@@ -1262,66 +1262,6 @@ describe('StreamProcessor', () => {
                 expect(fragmentModel.executeRequest).toHaveBeenCalledWith(repeated);
             });
 
-            describe('when the abandoned segment finishes loading', () => {
-                const mediaRequest = { type: HTTPRequest.MEDIA_SEGMENT_TYPE };
-                const initRequest = { type: HTTPRequest.INIT_SEGMENT_TYPE };
-                let requests;
-
-                // Runs the abandon switch; the requests change state while the buffer is being prepared
-                async function abandon({ before, after }) {
-                    requests = { loading: [], executed: [], ...before };
-                    bufferController.prepareForAbandonQualitySwitch.mockImplementation(() => {
-                        requests = { loading: [], executed: [], ...after };
-                        return Promise.resolve();
-                    });
-                    await switchQuality({ forceAbandon: true });
-                    trigger(Events.MEDIA_FRAGMENT_NEEDED);
-                }
-
-                beforeEach(() => {
-                    fragmentModel.getRequests.mockImplementation(({ state }) => requests[state]);
-                });
-
-                [
-                    { title: 'and nothing else is loading', loading: [] },
-                    { title: 'and the init segment is already loading', loading: [initRequest] }
-                ].forEach(({ title, loading }) => {
-                    it(`continues with the next segment if it finishes during the preparation ${title}`, async () => {
-                        await abandon({
-                            before: { loading: [mediaRequest] },
-                            after: { loading, executed: [mediaRequest] }
-                        });
-
-                        expect(dashHandler.repeatSegmentRequest).not.toHaveBeenCalled();
-                        expect(dashHandler.getNextSegmentRequest).toHaveBeenCalled();
-                    });
-                });
-
-                [
-                    {
-                        title: 'it is still loading after the preparation',
-                        before: { loading: [mediaRequest] },
-                        after: { loading: [mediaRequest] }
-                    },
-                    {
-                        title: 'its download fails during the preparation',
-                        before: { loading: [mediaRequest] },
-                        after: {}
-                    },
-                    {
-                        title: 'it finished before the preparation, which can discard it',
-                        before: { executed: [mediaRequest] },
-                        after: { executed: [mediaRequest] }
-                    }
-                ].forEach(({ title, before, after }) => {
-                    it(`repeats the segment if ${title}`, async () => {
-                        await abandon({ before, after });
-
-                        expect(dashHandler.repeatSegmentRequest).toHaveBeenCalled();
-                    });
-                });
-            });
-
             it('replaces the buffered lower quality ahead of the current time in fast switch mode', async () => {
                 mediaPlayerModel.getFastSwitchEnabled.mockReturnValue(true);
                 representations[1].fragmentDuration = 2;
