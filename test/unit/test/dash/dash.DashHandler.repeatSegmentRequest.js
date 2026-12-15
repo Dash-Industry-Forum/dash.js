@@ -117,6 +117,57 @@ describe('DashHandler repeatSegmentRequest', () => {
         expect(repeated.url).toBe('https://cdn.example.com/low-14-1.m4s');
     });
 
+    // The target Representation can divide the same interval into shorter segments. Starting later than the abandoned
+    // segment would leave a gap.
+    [
+        {
+            title: 'partial segments',
+            highTimeline: [{ t: 10, d: 2, r: 4, k: 2 }],
+            lowTimeline: [{ t: 10, d: 2, r: 4, k: 4 }],
+            media: '$Time$-$SubNumber$.m4s',
+            expectedUrl: 'https://cdn.example.com/low-14-0.m4s'
+        },
+        {
+            title: 'full segments',
+            highTimeline: [{ t: 10, d: 2, r: 4 }],
+            lowTimeline: [{ t: 10, d: 1, r: 9 }],
+            media: '$Time$.m4s',
+            expectedUrl: 'https://cdn.example.com/low-14.m4s'
+        }
+    ].forEach(({ title, highTimeline, lowTimeline, media, expectedUrl }) => {
+        it(`starts at the abandoned segment when the target SegmentTimeline has shorter ${title}`, () => {
+            const [high] = createTimelineRepresentations(highTimeline, media);
+            const [, low] = createTimelineRepresentations(lowTimeline, media);
+            const dashHandler = createUnderTest();
+            const abandoned = dashHandler.getSegmentRequestForTime(MEDIA_INFO, high, 14);
+
+            const repeated = dashHandler.repeatSegmentRequest(MEDIA_INFO, low);
+
+            expect(repeated.startTime).toBe(abandoned.startTime);
+            expect(repeated.url).toBe(expectedUrl);
+        });
+    });
+
+    it('requests every segment of a live SegmentTimeline with epoch based times again', () => {
+        const numberOfSegments = 100;
+        const representations = createTimelineRepresentations([{ t: 1078389096605, d: 1200, r: numberOfSegments - 1 }]);
+        representations.forEach((representation) => {
+            representation.timescale = 600;
+        });
+        const dashHandler = createUnderTest();
+        const requests = [];
+        let request = dashHandler.getSegmentRequestForTime(MEDIA_INFO, representations[HIGH], 1078389096605 / 600 + 1);
+
+        while (request) {
+            const repeated = dashHandler.repeatSegmentRequest(MEDIA_INFO, representations[LOW]);
+            requests.push({ index: request.index, repeatedIndex: repeated && repeated.index });
+            request = dashHandler.getNextSegmentRequest(MEDIA_INFO, representations[HIGH]);
+        }
+
+        expect(requests).toHaveLength(numberOfSegments);
+        expect(requests.filter(({ index, repeatedIndex }) => index !== repeatedIndex)).toEqual([]);
+    });
+
     it('requests the following segment when the target SegmentTimeline does not contain the last one', () => {
         const [high] = createTimelineRepresentations([{ t: 10, d: 2, r: 4 }]);
         const [, lowWithGap] = createTimelineRepresentations([{ t: 10, d: 2, r: 1 }, { t: 16, d: 2 }]);

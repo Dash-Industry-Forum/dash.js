@@ -378,10 +378,11 @@ function DashHandler(config) {
         }
 
         // For SegmentTimeline the lookup by index returns the segment that follows the last one. Use the time instead,
-        // otherwise we skip a segment and leave a gap in the buffer.
+        // otherwise we skip a segment and leave a gap in the buffer. Look up the start of the last segment, as the new
+        // Representation can have shorter segments. The delta gets around rounding issues.
         if (lastSegment && representation.segmentInfoType === DashConstants.SEGMENT_TIMELINE) {
             const request = getSegmentRequestForTime(
-                mediaInfo, representation, lastSegment.presentationStartTime + lastSegment.duration / 2
+                mediaInfo, representation, lastSegment.presentationStartTime + SEGMENT_START_TIME_DELTA
             );
             if (request) {
                 return request;
