@@ -61324,6 +61324,7 @@ __webpack_require__.r(__webpack_exports__);
 /* harmony import */ var _StreamProcessor_js__WEBPACK_IMPORTED_MODULE_36__ = __webpack_require__(/*! ./StreamProcessor.js */ "./src/streaming/StreamProcessor.js");
 /* harmony import */ var _thumbnail_ThumbnailController_js__WEBPACK_IMPORTED_MODULE_37__ = __webpack_require__(/*! ./thumbnail/ThumbnailController.js */ "./src/streaming/thumbnail/ThumbnailController.js");
 /* harmony import */ var _utils_URLUtils_js__WEBPACK_IMPORTED_MODULE_38__ = __webpack_require__(/*! ./utils/URLUtils.js */ "./src/streaming/utils/URLUtils.js");
+/* harmony import */ var _utils_BufferRangeUtils_js__WEBPACK_IMPORTED_MODULE_39__ = __webpack_require__(/*! ./utils/BufferRangeUtils.js */ "./src/streaming/utils/BufferRangeUtils.js");
 
 
 
@@ -61376,6 +61377,7 @@ __webpack_require__.r(__webpack_exports__);
  *  ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
  *  POSSIBILITY OF SUCH DAMAGE.
  */
+
 
 
 
@@ -61783,6 +61785,7 @@ function Stream(config) {
       dashMetrics: config.dashMetrics,
       errHandler: errHandler,
       fragmentModel: fragmentModel,
+      getBufferedEndForType: _getBufferedEndForType,
       manifestModel: manifestModel,
       mediaController: mediaController,
       mediaPlayerModel: mediaPlayerModel,
@@ -62158,6 +62161,20 @@ function Stream(config) {
     }
     return _getProcessorByType(mediaInfo.type);
   }
+
+  /**
+   * Returns the end of the appended data of the given media type up to the position it has been requested to. Ranges after that position, e.g. left over from before a backward seek, are ignored.
+   * @param {string} type
+   * @return {number}
+   * @private
+   */
+  function _getBufferedEndForType(type) {
+    var processor = _getProcessorByType(type);
+    var buffer = processor ? processor.getBuffer() : null;
+    var ranges = buffer ? buffer.getAllBufferRanges() : null;
+    var bufferingTime = processor ? processor.getBufferingTime() : NaN;
+    return isNaN(bufferingTime) ? NaN : (0,_utils_BufferRangeUtils_js__WEBPACK_IMPORTED_MODULE_39__.getBufferedEndBefore)(ranges, bufferingTime);
+  }
   function _getProcessorByType(type) {
     if (!type) {
       return null;
@@ -62474,6 +62491,7 @@ function StreamProcessor(config) {
   var dashMetrics = config.dashMetrics;
   var errHandler = config.errHandler;
   var fragmentModel = config.fragmentModel;
+  var getBufferedEndForType = config.getBufferedEndForType;
   var manifestModel = config.manifestModel;
   var mediaController = config.mediaController;
   var mediaPlayerModel = config.mediaPlayerModel;
@@ -62563,6 +62581,8 @@ function StreamProcessor(config) {
       bufferController: bufferController,
       dashMetrics: dashMetrics,
       fragmentModel: fragmentModel,
+      getBufferingTime: getBufferingTime,
+      getBufferedEndForType: getBufferedEndForType,
       mediaController: mediaController,
       mediaPlayerModel: mediaPlayerModel,
       mimeType: mimeType,
@@ -63839,6 +63859,9 @@ function StreamProcessor(config) {
   function finalisePlayList(time, reason) {
     dashMetrics.pushPlayListTraceMetrics(time, reason);
   }
+  function getBufferingTime() {
+    return bufferingTime;
+  }
   function getLastSegment() {
     return dashHandler.getLastSegment();
   }
@@ -63852,6 +63875,7 @@ function StreamProcessor(config) {
     getBuffer: getBuffer,
     getBufferController: getBufferController,
     getBufferLevel: getBufferLevel,
+    getBufferingTime: getBufferingTime,
     getFragmentModel: getFragmentModel,
     getLastSegment: getLastSegment,
     getMediaInfo: getMediaInfo,
@@ -72514,6 +72538,14 @@ function PlaybackController() {
   }
 
   /**
+   * Returns the buffered ranges of the video element, i.e. the intersection of the buffered ranges of all SourceBuffers
+   * @return {TimeRanges|null}
+   */
+  function getBufferedRanges() {
+    return streamInfo && videoModel ? videoModel.getBufferRange() : null;
+  }
+
+  /**
    * Returns ended attribute of the video element
    * @return {boolean|null}
    */
@@ -73048,6 +73080,7 @@ function PlaybackController() {
     computeAndSetLiveDelay: computeAndSetLiveDelay,
     getAvailabilityStartTime: getAvailabilityStartTime,
     getBufferLevel: getBufferLevel,
+    getBufferedRanges: getBufferedRanges,
     getCurrentLiveLatency: getCurrentLiveLatency,
     getEnded: getEnded,
     getInitialCatchupModeActivated: getInitialCatchupModeActivated,
@@ -73104,6 +73137,7 @@ __webpack_require__.r(__webpack_exports__);
 /* harmony import */ var _core_Debug_js__WEBPACK_IMPORTED_MODULE_8__ = __webpack_require__(/*! ../../core/Debug.js */ "./src/core/Debug.js");
 /* harmony import */ var _constants_MetricsConstants_js__WEBPACK_IMPORTED_MODULE_9__ = __webpack_require__(/*! ../constants/MetricsConstants.js */ "./src/streaming/constants/MetricsConstants.js");
 /* harmony import */ var _MediaPlayerEvents_js__WEBPACK_IMPORTED_MODULE_10__ = __webpack_require__(/*! ../MediaPlayerEvents.js */ "./src/streaming/MediaPlayerEvents.js");
+/* harmony import */ var _utils_BufferRangeUtils_js__WEBPACK_IMPORTED_MODULE_11__ = __webpack_require__(/*! ../utils/BufferRangeUtils.js */ "./src/streaming/utils/BufferRangeUtils.js");
 
 
 
@@ -73145,6 +73179,7 @@ __webpack_require__.r(__webpack_exports__);
 
 
 
+
 function ScheduleController(config) {
   config = config || {};
   var abrController = config.abrController;
@@ -73153,6 +73188,12 @@ function ScheduleController(config) {
   var dashMetrics = config.dashMetrics;
   var eventBus = (0,_core_EventBus_js__WEBPACK_IMPORTED_MODULE_5__["default"])(context).getInstance();
   var fragmentModel = config.fragmentModel;
+  var getBufferingTime = config.getBufferingTime || function () {
+    return NaN;
+  };
+  var getBufferedEndForType = config.getBufferedEndForType || function () {
+    return NaN;
+  };
   var mediaPlayerModel = config.mediaPlayerModel;
   var playbackController = config.playbackController;
   var representationController = config.representationController;
@@ -73308,6 +73349,76 @@ function ScheduleController(config) {
   }
 
   /**
+   * Returns the buffered time between the current playback time and the end of the last requested segment.
+   * In contrast to the buffer level this includes media behind a gap in the buffer, e.g. caused by segments without samples.
+   * Otherwise, we would continue buffering until the end of the content as the buffer level never reaches the buffer target.
+   * Media behind a gap does not count as long as another track has data further ahead and the tracks do not overlap behind the gap yet.
+   * Otherwise, the GapController has no range to jump to, e.g. if the audio gap ends after the video gap. Buffering further creates the overlap.
+   * @return {number}
+   * @private
+   */
+  function _getBufferedTimeUntilBufferingTime() {
+    // Gaps are only relevant for audio and video, text tracks are sparse by nature
+    if (type !== _constants_Constants_js__WEBPACK_IMPORTED_MODULE_3__["default"].AUDIO && type !== _constants_Constants_js__WEBPACK_IMPORTED_MODULE_3__["default"].VIDEO) {
+      return 0;
+    }
+    try {
+      var buffer = bufferController.getBuffer();
+      var ranges = buffer ? buffer.getAllBufferRanges() : null;
+      var bufferingTime = getBufferingTime();
+      if (isNaN(bufferingTime)) {
+        return 0;
+      }
+      // No playback time while preloading, fall back to the buffer level which uses the seek target in that case
+      var currentTime = playbackController.getTime();
+      if (currentTime === null || isNaN(currentTime)) {
+        return 0;
+      }
+      if (!_hasCommonRangeAhead(currentTime, bufferingTime) && _isOtherTrackAhead(bufferingTime)) {
+        return 0;
+      }
+      return (0,_utils_BufferRangeUtils_js__WEBPACK_IMPORTED_MODULE_11__.getBufferedTimeInInterval)(ranges, currentTime, bufferingTime);
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  /**
+   * Returns true if the buffered ranges of the video element, i.e. the intersection of all SourceBuffers, contain a range that starts between currentTime and bufferingTime
+   * @param {number} currentTime
+   * @param {number} bufferingTime
+   * @return {boolean}
+   * @private
+   */
+  function _hasCommonRangeAhead(currentTime, bufferingTime) {
+    var commonRanges = playbackController.getBufferedRanges();
+    if (!commonRanges) {
+      return false;
+    }
+    for (var i = 0; i < commonRanges.length; i++) {
+      if (commonRanges.start(i) > currentTime && commonRanges.start(i) < bufferingTime) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Returns true if the other track (audio for video and vice versa) has appended data beyond bufferingTime
+   * @param {number} bufferingTime
+   * @return {boolean}
+   * @private
+   */
+  function _isOtherTrackAhead(bufferingTime) {
+    var otherType = type === _constants_Constants_js__WEBPACK_IMPORTED_MODULE_3__["default"].VIDEO ? _constants_Constants_js__WEBPACK_IMPORTED_MODULE_3__["default"].AUDIO : type === _constants_Constants_js__WEBPACK_IMPORTED_MODULE_3__["default"].AUDIO ? _constants_Constants_js__WEBPACK_IMPORTED_MODULE_3__["default"].VIDEO : null;
+    if (!otherType) {
+      return false;
+    }
+    var otherBufferedEnd = getBufferedEndForType(otherType);
+    return !isNaN(otherBufferedEnd) && otherBufferedEnd > bufferingTime;
+  }
+
+  /**
    * Check if the current buffer level is below our buffer target.
    * @return {boolean}
    * @private
@@ -73318,7 +73429,7 @@ function ScheduleController(config) {
       return true;
     }
     var segmentDurationToAddToBufferLevel = currentRepresentation && currentRepresentation.segmentDuration && !isNaN(currentRepresentation.segmentDuration) ? currentRepresentation.segmentDuration : 0;
-    var bufferLevel = dashMetrics.getCurrentBufferLevel(type);
+    var bufferLevel = Math.max(dashMetrics.getCurrentBufferLevel(type), _getBufferedTimeUntilBufferingTime());
     var bufferTarget = getBufferTarget();
 
     // If the buffer target is smaller than the segment duration we do not take it into account. For low latency playback do not delay the buffering.
@@ -73375,13 +73486,35 @@ function ScheduleController(config) {
   }
 
   /**
+   * Returns the time between the current playback time and the end of the appended video data.
+   * In contrast to the video buffer level this includes video behind a gap in the video buffer, e.g. caused by segments without samples.
+   * The buffered ranges of the video element are the intersection of all SourceBuffers. If audio stops at the video gap, the GapController can not jump it.
+   * The value is limited to the buffer target audio would use on its own. Otherwise, a large gap would make audio buffer the whole gap duration, which can exceed the SourceBuffer quota.
+   * Video gaps larger than that limit are not covered by audio and can not be jumped.
+   * @return {number}
+   * @private
+   */
+  function _getVideoBufferedTimeAhead() {
+    var videoBufferedEnd = getBufferedEndForType(_constants_Constants_js__WEBPACK_IMPORTED_MODULE_3__["default"].VIDEO);
+    if (isNaN(videoBufferedEnd)) {
+      return 0;
+    }
+    // No playback time while preloading, fall back to the video buffer level
+    var currentTime = playbackController.getTime();
+    if (currentTime === null || isNaN(currentTime)) {
+      return 0;
+    }
+    return Math.min(Math.max(videoBufferedEnd - currentTime, 0), _getGenericBufferTarget());
+  }
+
+  /**
    * Returns the buffer target for audio tracks in case we have a video track available as well
    * @return {number}
    * @private
    */
   function _getBufferTargetForAudio() {
     try {
-      var videoBufferLevel = dashMetrics.getCurrentBufferLevel(_constants_Constants_js__WEBPACK_IMPORTED_MODULE_3__["default"].VIDEO);
+      var videoBufferLevel = Math.max(dashMetrics.getCurrentBufferLevel(_constants_Constants_js__WEBPACK_IMPORTED_MODULE_3__["default"].VIDEO), _getVideoBufferedTimeAhead());
       var currentRepresentation = representationController.getCurrentRepresentation();
       // For multiperiod we need to consider that audio and video segments might have different durations.
       // This can lead to scenarios in which we completely buffered the video segments and the video buffer level for the current period is not changing anymore. However we might still need a small audio segment to finish buffering audio as well.
@@ -101976,6 +102109,83 @@ function BoxParser(/*config*/
 }
 BoxParser.__dashjs_factory_name = 'BoxParser';
 /* harmony default export */ __webpack_exports__["default"] = (_core_FactoryMaker_js__WEBPACK_IMPORTED_MODULE_44__["default"].getSingletonFactory(BoxParser));
+
+/***/ }),
+
+/***/ "./src/streaming/utils/BufferRangeUtils.js":
+/*!*************************************************!*\
+  !*** ./src/streaming/utils/BufferRangeUtils.js ***!
+  \*************************************************/
+/***/ (function(__unused_webpack___webpack_module__, __webpack_exports__, __webpack_require__) {
+
+"use strict";
+__webpack_require__.r(__webpack_exports__);
+/* harmony export */ __webpack_require__.d(__webpack_exports__, {
+/* harmony export */   getBufferedEndBefore: function() { return /* binding */ getBufferedEndBefore; },
+/* harmony export */   getBufferedTimeInInterval: function() { return /* binding */ getBufferedTimeInInterval; }
+/* harmony export */ });
+/**
+ * The copyright in this software is being made available under the BSD License,
+ * included below. This software may be subject to other third party and contributor
+ * rights, including patent rights, and no such rights are granted under this license.
+ *
+ * Copyright (c) 2013, Dash Industry Forum.
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without modification,
+ * are permitted provided that the following conditions are met:
+ *  * Redistributions of source code must retain the above copyright notice, this
+ *  list of conditions and the following disclaimer.
+ *  * Redistributions in binary form must reproduce the above copyright notice,
+ *  this list of conditions and the following disclaimer in the documentation and/or
+ *  other materials provided with the distribution.
+ *  * Neither the name of Dash Industry Forum nor the names of its
+ *  contributors may be used to endorse or promote products derived from this software
+ *  without specific prior written permission.
+ *
+ *  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS AS IS AND ANY
+ *  EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+ *  WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+ *  IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT,
+ *  INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+ *  NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+ *  PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+ *  WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ *  ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ *  POSSIBILITY OF SUCH DAMAGE.
+ */
+
+/**
+ * Returns the buffered time within the interval [start, end]. In contrast to getContinuousBufferTime this includes ranges behind a gap.
+ */
+function getBufferedTimeInInterval(ranges, start, end) {
+  var bufferedTime = 0;
+  if (!ranges) {
+    return bufferedTime;
+  }
+  for (var i = 0; i < ranges.length; i++) {
+    bufferedTime += Math.max(0, Math.min(ranges.end(i), end) - Math.max(ranges.start(i), start));
+  }
+  return bufferedTime;
+}
+
+/**
+ * Returns the end of the buffered data in front of time, limited to time. Ranges starting at or after time are ignored.
+ * Returns NaN if nothing is buffered in front of time.
+ */
+function getBufferedEndBefore(ranges, time) {
+  var bufferedEnd = NaN;
+  if (!ranges) {
+    return bufferedEnd;
+  }
+  for (var i = 0; i < ranges.length; i++) {
+    if (ranges.start(i) < time) {
+      bufferedEnd = Math.min(ranges.end(i), time);
+    }
+  }
+  return bufferedEnd;
+}
+
 
 /***/ }),
 
