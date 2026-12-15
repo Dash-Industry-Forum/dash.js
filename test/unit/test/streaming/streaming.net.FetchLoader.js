@@ -338,6 +338,75 @@ describe('FetchLoader', () => {
                 expect(response.status).toBe(0);
             });
 
+            // Delivers one chunk per interval; after the last chunk the stream ends or stalls
+            function createSlowReader({ chunks, interval, stallAtEnd = false }) {
+                let sent = 0;
+                return {
+                    read: vi.fn(() => {
+                        if (sent === chunks && stallAtEnd) {
+                            return new Promise(() => {});
+                        }
+                        const result = sent === chunks ?
+                            { value: undefined, done: true } :
+                            { value: new Uint8Array(4), done: false };
+                        sent++;
+                        return new Promise((resolve) => setTimeout(() => resolve(result), interval));
+                    }),
+                    cancel: vi.fn()
+                };
+            }
+
+            it('does not end a request that takes longer than the timeout while chunks keep arriving', async () => {
+                vi.useFakeTimers();
+                stubFetch(createFetchResponse({ reader: createSlowReader({ chunks: 5, interval: 80 }) }));
+                const fetchLoader = createUnderTest();
+                const request = createRequest({ timeout: 100 });
+                request.customData.ontimeout = vi.fn();
+                const response = {};
+
+                fetchLoader.load(request, response);
+                await vi.advanceTimersByTimeAsync(1000);
+
+                expect(request.customData.ontimeout).not.toHaveBeenCalled();
+                expect(request.customData.onloadend).toHaveBeenCalledOnce();
+                expect(response.status).toBe(200);
+            });
+
+            it('ends a request that stalls after some chunks once no data arrived for the timeout', async () => {
+                vi.useFakeTimers();
+                stubFetch(createFetchResponse({
+                    reader: createSlowReader({ chunks: 2, interval: 80, stallAtEnd: true })
+                }));
+                const fetchLoader = createUnderTest();
+                const request = createRequest({ timeout: 100 });
+                request.customData.ontimeout = vi.fn();
+
+                fetchLoader.load(request, {});
+                await vi.advanceTimersByTimeAsync(259);
+                expect(request.customData.ontimeout).not.toHaveBeenCalled();
+                await vi.advanceTimersByTimeAsync(1);
+
+                expect(request.customData.ontimeout).toHaveBeenCalledOnce();
+                expect(request.customData.onloadend).toHaveBeenCalledOnce();
+            });
+
+            it('restarts the timeout when the response headers arrive', async () => {
+                vi.useFakeTimers();
+                vi.stubGlobal('fetch', vi.fn(() => new Promise((resolve) => {
+                    setTimeout(() => resolve(createFetchResponse({ reader: createStalledReader() })), 80);
+                })));
+                const fetchLoader = createUnderTest();
+                const request = createRequest({ timeout: 100 });
+                request.customData.ontimeout = vi.fn();
+
+                fetchLoader.load(request, {});
+                await vi.advanceTimersByTimeAsync(179);
+                expect(request.customData.ontimeout).not.toHaveBeenCalled();
+                await vi.advanceTimersByTimeAsync(1);
+
+                expect(request.customData.ontimeout).toHaveBeenCalledOnce();
+            });
+
             it('ends a request whose response headers never arrive', async () => {
                 vi.useFakeTimers();
                 vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})));

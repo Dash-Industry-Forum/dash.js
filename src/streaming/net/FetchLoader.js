@@ -107,6 +107,7 @@ function FetchLoader() {
             return;
         }
 
+        _startRequestTimeout(commonMediaRequest, commonMediaResponse);
         _updateCommonMediaResponseInstance(commonMediaResponse, fetchResponse);
 
         let totalBytesReceived = 0;
@@ -138,6 +139,7 @@ function FetchLoader() {
             }
 
             if (value && value.length > 0) {
+                _startRequestTimeout(commonMediaRequest, commonMediaResponse);
                 _handleReceivedChunkData(value)
             }
 
@@ -375,8 +377,10 @@ function FetchLoader() {
     }
 
     /**
-     * Applies commonMediaRequest.timeout like XHRLoader does with xhr.timeout: the request ends when it has not
-     * completed within the given time. A value of 0 or less means no timeout.
+     * Starts or restarts the timeout of the request. The request ends when no data arrives for
+     * commonMediaRequest.timeout: the time restarts with the response headers and with each chunk. Unlike
+     * xhr.timeout, it does not limit the total time, because a low latency request stays open while the encoder still
+     * produces the segment. A value of 0 or less means no timeout.
      * @param {CommonMediaRequest} commonMediaRequest
      * @param {CommonMediaResponse} commonMediaResponse
      * @private

@@ -1298,6 +1298,8 @@ import SwitchRequest from '../streaming/rules/SwitchRequest.js';
  *
  * @property {number} [fragmentRequestTimeout=20000]
  * Time in milliseconds before timing out on loading a media fragment.
+ * For low latency segments that are loaded with the Fetch API while they are still produced, this is the time without
+ * any new data, and not the total time of the request.
  *
  * @property {number} [fragmentRequestProgressTimeout=-1]
  * Time in milliseconds before timing out on loading progress of a media fragment.
