@@ -111,6 +111,11 @@ const CASES = [
         expected: STARTS
     },
     {
+        title: 'segments in an earlier Period and an empty Period of the live edge',
+        periods: period(video(SEGMENTS) + audio(SEGMENTS)) + period('', { id: '1', start: 'PT10S' }),
+        expected: PENDING
+    },
+    {
         title: 'segments of unsupported codecs only',
         periods: period(video(SEGMENTS, { codecs: 'xyz1.0' }) + audio(SEGMENTS, { codecs: 'xyz2.0' })),
         expected: NO_MEDIA
