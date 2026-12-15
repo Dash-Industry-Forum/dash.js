@@ -1,38 +1,6 @@
 import globals from 'globals';
 import vitest from '@vitest/eslint-plugin';
 
-// Unit test files that still use done callbacks (DONE_CALLBACK_FILES) or contain tests without an
-// assertion (NO_EXPECT_FILES). The area PRs of #5210 convert them; these lists only shrink.
-const DONE_CALLBACK_FILES = [
-    'test/unit/test/dash/dash.SegmentBaseLoader.js',
-    'test/unit/test/dash/dash.WebSegmentBaseLoader.js',
-    'test/unit/test/dash/dash.controllers.RepresentationController.js',
-    'test/unit/test/streaming/streaming.MediaPlayer.js',
-    'test/unit/test/streaming/streaming.controllers.EventController.js',
-    'test/unit/test/streaming/streaming.controllers.FragmentController.js',
-    'test/unit/test/streaming/streaming.controllers.MediaController.js',
-    'test/unit/test/streaming/streaming.controllers.MediaSourceController.js',
-    'test/unit/test/streaming/streaming.controllers.PlaybackControllers.js',
-    'test/unit/test/streaming/streaming.controllers.SourceBufferSink.js',
-    'test/unit/test/streaming/streaming.controllers.TimeSyncController.js',
-    'test/unit/test/streaming/streaming.models.MetricsModel.js',
-    'test/unit/test/streaming/streaming.utils.CapabilitiesFilter.js'
-];
-const NO_EXPECT_FILES = [
-    'test/unit/test/dash/dash.SegmentBaseLoader.js',
-    'test/unit/test/dash/dash.WebSegmentBaseLoader.js',
-    'test/unit/test/dash/dash.controllers.ContentSteeringController.js',
-    'test/unit/test/reference-player/refplayer.SettingsPanel.js',
-    'test/unit/test/streaming/streaming.controllers.CatchupController.js',
-    'test/unit/test/streaming/streaming.controllers.FragmentController.js',
-    'test/unit/test/streaming/streaming.controllers.MediaController.js',
-    'test/unit/test/streaming/streaming.controllers.MediaSourceController.js',
-    'test/unit/test/streaming/streaming.controllers.PlaybackControllers.js',
-    'test/unit/test/streaming/streaming.controllers.ServiceDescriptionController.js',
-    'test/unit/test/streaming/streaming.controllers.SourceBufferSink.js',
-    'test/unit/test/streaming/streaming.controllers.TimeSyncController.js'
-];
-
 // A typed array may be a view on a part of its buffer, so its .buffer can hold bytes outside the view
 const VIEW_BUFFER_SELECTORS = [{
     selector: 'ConditionalExpression[test.callee.object.name="ArrayBuffer"][test.callee.property.name="isView"] > MemberExpression.consequent[property.name="buffer"]',
@@ -161,10 +129,4 @@ export default [{
             { object: 'vitest', property: 'doMock', message: 'Use FactoryMaker.extend(), vi.spyOn() or the real module.' }
         ]
     }
-}, {
-    files: DONE_CALLBACK_FILES,
-    rules: { 'vitest/no-done-callback': 'off' }
-}, {
-    files: NO_EXPECT_FILES,
-    rules: { 'vitest/expect-expect': 'off' }
 }];

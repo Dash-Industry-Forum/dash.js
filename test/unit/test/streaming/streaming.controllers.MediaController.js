@@ -1,460 +1,298 @@
+import { describe, it, beforeEach, afterEach, expect, vi } from 'vite-plus/test';
 import MediaController from '../../../../src/streaming/controllers/MediaController.js';
-import ObjectUtils from '../../../../src/streaming/utils/ObjectUtils.js';
 import EventBus from '../../../../src/core/EventBus.js';
 import Constants from '../../../../src/streaming/constants/Constants.js';
 import Events from '../../../../src/core/events/Events.js';
 import Settings from '../../../../src/core/Settings.js';
-import DomStorageMock from '../../mocks/DomStorageMock.js';
 import CustomParametersModel from '../../../../src/streaming/models/CustomParametersModel.js';
+import SegmentSequenceProperties from '../../../../src/dash/vo/SegmentSequenceProperties.js';
+import DomStorageMock from '../../mocks/DomStorageMock.js';
 
-import {expect} from 'chai';
-
-const context = {};
-const eventBus = EventBus(context).getInstance();
-const objectUtils = ObjectUtils(context).getInstance();
-
-describe('MediaController', function () {
-    let mediaController;
-    let domStorageMock;
+describe('MediaController', () => {
     const trackType = Constants.AUDIO;
-    const settings = Settings(context).getInstance();
-    const customParametersModel = CustomParametersModel(context).getInstance();
+    const streamInfo = { id: 'id' };
+    const ROLE_MAIN = { schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'main' };
+    const ROLE_DUB = { schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'dub' };
+    const STEREO = { schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration', value: '2' };
 
-    beforeEach(function () {
+    let context;
+    let settings;
+    let customParametersModel;
+    let mediaController;
 
-        domStorageMock = new DomStorageMock();
-        mediaController = MediaController(context).getInstance();
-        mediaController.setConfig({
-            domStorage: domStorageMock,
-            settings: settings,
-            customParametersModel
+    let domStorage;
+
+    function createUnderTest() {
+        const controller = MediaController(context).getInstance();
+        controller.setConfig({
+            domStorage,
+            settings,
+            customParametersModel,
+            mediaPlayerModel: { getAbrBitrateParameter: () => -1 }
         });
+        return controller;
+    }
 
+    function createTrack(overrides = {}) {
+        return {
+            type: trackType,
+            streamInfo,
+            lang: 'fr',
+            viewpoint: null,
+            roles: [ROLE_MAIN],
+            accessibility: [],
+            audioChannelConfiguration: [STEREO],
+            ...overrides
+        };
+    }
+
+    beforeEach(() => {
+        context = {};
+        settings = Settings(context).getInstance();
+        customParametersModel = CustomParametersModel(context).getInstance();
+        domStorage = new DomStorageMock();
+        mediaController = createUnderTest();
     });
 
-    afterEach(function () {
-        settings.reset();
+    afterEach(() => {
         mediaController.reset();
-        mediaController = null;
     });
 
-    describe('Initial Settings', function () {
-        it('should not set initial settings - type undefined', function () {
-            let settings = mediaController.getInitialSettings(undefined);
-            expect(settings).to.not.exist;
+    describe('initial settings', () => {
+        it('ignores a value without type', () => {
+            mediaController.setInitialSettings(undefined, 'testvalue');
 
-            mediaController.setInitialSettings(undefined);
-
-            settings = mediaController.getInitialSettings(undefined);
-            expect(settings).to.not.exist;
+            expect(mediaController.getInitialSettings(undefined)).toBeNull();
+            expect(mediaController.getInitialSettings('undefined')).toBeUndefined();
         });
 
-        it('should not set initial settings - value undefined', function () {
-            let settings = mediaController.getInitialSettings('test');
-            expect(settings).to.not.exist;
+        it('keeps the previous value when the value is undefined', () => {
+            mediaController.setInitialSettings('test', 'testvalue');
 
             mediaController.setInitialSettings('test');
 
-            settings = mediaController.getInitialSettings('test');
-            expect(settings).to.not.exist;
+            expect(mediaController.getInitialSettings('test')).toBe('testvalue');
         });
 
-        it('should set and get initial settings', function () {
-            let settings = mediaController.getInitialSettings('test');
-            expect(settings).to.not.exist;
+        it('returns the value set for the type', () => {
+            expect(mediaController.getInitialSettings('test')).toBeUndefined();
 
             mediaController.setInitialSettings('test', 'testvalue');
 
-            settings = mediaController.getInitialSettings('test');
-            expect(settings).to.equal('testvalue');
+            expect(mediaController.getInitialSettings('test')).toBe('testvalue');
         });
     });
 
-    describe('Language Matching', function () {
-        it('should keep language range matching directional', function () {
-            expect(mediaController.matchSettingsLang({ lang: 'en-GB' }, { lang: 'en' })).to.be.false;
-            expect(mediaController.matchSettingsLang({ lang: 'en-US' }, { lang: 'en-GB' })).to.be.false;
-            expect(mediaController.matchSettingsLang({ lang: 'en-GB' }, { lang: 'en-GB' })).to.be.true;
+    describe('matchSettingsLang', () => {
+        it('matches a language range only in the direction of the preference', () => {
+            expect(mediaController.matchSettingsLang({ lang: 'en-GB' }, { lang: 'en' })).toBe(false);
+            expect(mediaController.matchSettingsLang({ lang: 'en-US' }, { lang: 'en-GB' })).toBe(false);
+            expect(mediaController.matchSettingsLang({ lang: 'en-GB' }, { lang: 'en-GB' })).toBe(true);
         });
     });
 
-    describe('Track Equality', function () {
-        it('should return false if track are not equals', function () {
+    describe('areTracksEqual', () => {
+        const track = {
+            id: 'id',
+            viewpoint: null,
+            lang: 'lang',
+            roles: [ROLE_MAIN],
+            accessibility: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'description' }],
+            audioChannelConfiguration: [STEREO]
+        };
+        const trackWithDescriptors = {
+            ...track,
+            viewpoint: [{ schemeIdUri: 'test:scheme:2023', value: 'vp1' }],
+            accessibility: { schemeIdUri: 'urn:scheme:test:2023', value: 'description' }
+        };
 
-            let track1 = {
-                id: 'id',
-                viewpoint: null,
-                lang: 'lang',
-                roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'main' }],
-                accessibility: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'description' }],
-                audioChannelConfiguration: [{ schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration', value: '2' }]
-            };
-
-            let track2 = {
-                id: 'id2',
-                viewpoint: null,
-                lang: 'lang',
-                roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'main' }],
-                accessibility: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'description' }],
-                audioChannelConfiguration: [{ schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration', value: '2' }]
-
-            };
-            let equal = mediaController.areTracksEqual(track1, track2);
-            expect(equal).to.be.false;
-
+        [
+            { name: 'the ids differ', track1: track, track2: { ...track, id: 'id2' } },
+            {
+                name: 'the accessibility descriptors differ in schemeIdUri',
+                track1: { ...track, accessibility: { schemeIdUri: 'urn:scheme:test:1:2023', value: 'description' } },
+                track2: { ...track, accessibility: { schemeIdUri: 'urn:scheme:test:2:2023', value: 'description' } }
+            },
+            {
+                name: 'the viewpoints differ in value',
+                track1: trackWithDescriptors,
+                track2: { ...trackWithDescriptors, viewpoint: [{ schemeIdUri: 'test:scheme:2023', value: 'vp2' }] }
+            },
+            {
+                name: 'the supplemental properties differ',
+                track1: { id: 'id', supplementalProperties: [{ schemeIdUri: 'urn:test:scheme:ABC', value: 'ABC' }] },
+                track2: {
+                    id: 'id',
+                    supplementalProperties: [
+                        { schemeIdUri: 'urn:test:scheme:ABC', value: 'ABC' },
+                        { schemeIdUri: 'urn:test:scheme:1', value: '2' }
+                    ]
+                }
+            },
+            { name: 'the first track is null', track1: null, track2: track },
+            { name: 'the second track is null', track1: track, track2: null }
+        ].forEach(({ name, track1, track2 }) => {
+            it(`returns false when ${name}`, () => {
+                expect(mediaController.areTracksEqual(track1, track2)).toBe(false);
+            });
         });
 
-        it('should return false if track are not equals (DescriptorType)', function () {
+        const supplementalProperties = [
+            { schemeIdUri: 'urn:test:scheme:1', value: '2' },
+            { schemeIdUri: 'urn:test:scheme:2', value: 'ABC' }
+        ];
 
-            let track1 = {
-                id: 'id',
-                viewpoint: null,
-                lang: 'lang',
-                roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'main' }],
-                accessibility: { schemeIdUri: 'urn:scheme:test:1:2023', value: 'description' },
-                audioChannelConfiguration: [{ schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration', value: '2' }]
-            };
-
-            let track2 = {
-                id: 'id',
-                viewpoint: null,
-                lang: 'lang',
-                roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'main' }],
-                accessibility: { schemeIdUri: 'urn:scheme:test:2:2023', value: 'description' },
-                audioChannelConfiguration: [{ schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration', value: '2' }]
-            };
-            let equal = mediaController.areTracksEqual(track1, track2);
-            expect(equal).to.be.false;
-
-        });
-
-        it('should return false if track are not equals (DescriptorType), case 2', function () {
-
-            let track1 = {
-                id: 'id',
-                viewpoint: [{ schemeIdUri: 'test:scheme:2023', value: 'vp1' }],
-                lang: 'lang',
-                roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'main' }],
-                accessibility: { schemeIdUri: 'urn:scheme:test:2023', value: 'description' },
-                audioChannelConfiguration: [{ schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration', value: '2' }]
-            };
-
-            let track2 = {
-                id: 'id',
-                viewpoint: [{ schemeIdUri: 'test:scheme:2023', value: 'vp2' }],
-                lang: 'lang',
-                roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'main' }],
-                accessibility: { schemeIdUri: 'urn:scheme:test:2023', value: 'description' },
-                audioChannelConfiguration: [{ schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration', value: '2' }]
-            };
-            let equal = mediaController.areTracksEqual(track1, track2);
-            expect(equal).to.be.false;
-
-        });
-
-        it('should return true if track are equals', function () {
-
-            let track1 = {
-                id: 'id',
-                viewpoint: [{ schemeIdUri: 'test:scheme:2023', value: 'vp1' }],
-                lang: 'lang',
-                roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'main' }],
-                accessibility: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'caption' }],
-                audioChannelConfiguration: [{ schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration', value: '2' }]
-            };
-
-            let track2 = {
-                id: 'id',
-                viewpoint: [{ schemeIdUri: 'test:scheme:2023', value: 'vp1' }],
-                lang: 'lang',
-                roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'main' }],
-                accessibility: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'caption' }],
-                audioChannelConfiguration: [{ schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration', value: '2' }]
-            };
-            let equal = mediaController.areTracksEqual(track1, track2);
-            expect(equal).to.be.true;
-        });
-
-        it('should return true if tracks contain the same properties', function () {
-
-            let track1 = {
-                id: 'id',
-                supplementalProperties: [
-                    { schemeIdUri: 'urn:test:scheme:1', value: '2' },
-                    { schemeIdUri: 'urn:test:scheme:2', value: 'ABC' }
-                ]
-            };
-
-            let track2 = {
-                id: 'id',
-                supplementalProperties: [
-                    { schemeIdUri: 'urn:test:scheme:1', value: '2' },
-                    { schemeIdUri: 'urn:test:scheme:2', value: 'ABC' }
-                ]
-            };
-            let equal = mediaController.areTracksEqual(track1, track2);
-            expect(equal).to.be.true;
-        });
-
-        it('should return false if tracks differ in properties', function () {
-
-            let track1 = {
-                id: 'id',
-                supplementalProperties: [{ schemeIdUri: 'urn:test:scheme:ABC', value: 'ABC' }]
-            };
-
-            let track2 = {
-                id: 'id',
-                supplementalProperties: [{ schemeIdUri: 'urn:test:scheme:ABC', value: 'ABC' }, { schemeIdUri: 'urn:test:scheme:1', value: '2' }]
-            };
-            let equal = mediaController.areTracksEqual(track1, track2);
-            expect(equal).to.be.false;
-        });
-
-        it('should return false if track1 is undefined or null', function () {
-
-            let track1 = null;
-
-            let track2 = {
-                id: 'id',
-                viewpoint: null,
-                lang: 'lang',
-                roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'main' }],
-                accessibility: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'caption' }],
-                audioChannelConfiguration: [{ schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration', value: '2' }]
-            };
-            let equal = mediaController.areTracksEqual(track1, track2);
-            expect(equal).to.be.false;
-        });
-
-        it('should return false if track2 is undefined or null', function () {
-
-            let track1 = {
-                id: 'id',
-                viewpoint: null,
-                lang: 'lang',
-                roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'main' }],
-                accessibility: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'caption' }],
-                audioChannelConfiguration: [{ schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration', value: '2' }]
-            };
-
-            let track2 = null;
-
-            let equal = mediaController.areTracksEqual(track1, track2);
-            expect(equal).to.be.false;
-        });
-
-        it('should return true if both tracks are undefined or null', function () {
-
-            let track1 = null;
-
-            let track2 = null;
-            let equal = mediaController.areTracksEqual(track1, track2);
-            expect(equal).to.be.true;
+        [
+            { name: 'all properties are equal', track1: trackWithDescriptors, track2: { ...trackWithDescriptors } },
+            {
+                name: 'the supplemental properties are equal',
+                track1: { id: 'id', supplementalProperties },
+                track2: { id: 'id', supplementalProperties: supplementalProperties.map((p) => ({ ...p })) }
+            },
+            { name: 'both tracks are null', track1: null, track2: null }
+        ].forEach(({ name, track1, track2 }) => {
+            it(`returns true when ${name}`, () => {
+                expect(mediaController.areTracksEqual(track1, track2)).toBe(true);
+            });
         });
     });
 
-    describe('Track Management', function () {
-        it('getTracksFor should return an empty array if parameters are not defined', function () {
-            const trackArray = mediaController.getTracksFor();
-
-            expect(trackArray).to.be.instanceOf(Array);
-            expect(trackArray).to.be.empty;
+    describe('track management', () => {
+        it('getTracksFor returns an empty array without parameters', () => {
+            expect(mediaController.getTracksFor()).toEqual([]);
         });
 
-        it('getTracksFor should return an empty array if parameters are defined, but internal tracks array is empty', function () {
-            const trackArray = mediaController.getTracksFor(Constants.VIDEO, { id: 'id' });
-
-            expect(trackArray).to.be.instanceOf(Array);
-            expect(trackArray).to.be.empty;
+        it('getTracksFor returns an empty array when no track was added for the stream', () => {
+            expect(mediaController.getTracksFor(Constants.VIDEO, streamInfo.id)).toEqual([]);
         });
 
-        it('getCurrentTrackFor should return null if parameters are not defined', function () {
-            const currentTrack = mediaController.getCurrentTrackFor();
-
-            expect(currentTrack).to.be.null;
+        it('getCurrentTrackFor returns null without parameters', () => {
+            expect(mediaController.getCurrentTrackFor()).toBeNull();
         });
 
-        it('should add and retrieve track', function () {
-            let streamInfo = {
-                id: 'id'
-            };
-            let track = {
-                type: trackType,
-                streamInfo: streamInfo
-            };
+        it('getTracksFor returns the added track', () => {
+            const track = createTrack();
 
             mediaController.addTrack(track);
 
-            // check that track has been added
-
-            let trackList = mediaController.getTracksFor(trackType, streamInfo.id);
-            expect(trackList).to.have.lengthOf(1);
-            expect(objectUtils.areEqual(trackList[0], track)).to.be.true;
+            expect(mediaController.getTracksFor(trackType, streamInfo.id)).toEqual([track]);
         });
 
-        it('should not set uncorrect track', function () {
-            let track = {};
-            let streamInfo = {
-                id: 'id'
-            };
-
-            mediaController.setTrack(track);
-            let currentTrack = mediaController.getCurrentTrackFor(trackType, streamInfo);
-            expect(objectUtils.areEqual(currentTrack, track)).to.be.false;
-        });
-
-        it('should add and set current track', function () {
-            let streamInfo = {
-                id: 'id'
-            };
-            let track = {
-                type: trackType,
-                streamInfo: streamInfo
-            };
-
+        it('setTrack ignores a track without streamInfo', () => {
+            const track = createTrack();
+            const onTrackChanged = vi.fn();
             mediaController.addTrack(track);
             mediaController.setTrack(track);
+            EventBus(context).getInstance().on(Events.CURRENT_TRACK_CHANGED, onTrackChanged);
 
-            // check that track has been added
-            let currentTrack = mediaController.getCurrentTrackFor(trackType, streamInfo.id);
-            expect(objectUtils.areEqual(currentTrack, track)).to.be.true;
+            mediaController.setTrack({ type: trackType });
+
+            expect(mediaController.getCurrentTrackFor(trackType, streamInfo.id)).toBe(track);
+            expect(onTrackChanged).not.toHaveBeenCalled();
         });
 
-        it('should check current track', function () {
-            let streamInfo = {
-                id: 'id'
-            };
-            let track = {
-                type: trackType,
-                streamInfo: streamInfo,
-                lang: 'fr',
-                viewpoint: null,
-                roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'main' }],
-                accessibility: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'description' }],
-                audioChannelConfiguration: [{ schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration', value: '2' }]
-            };
-
+        it('setTrack makes an added track the current track', () => {
+            const track = createTrack();
             mediaController.addTrack(track);
+
             mediaController.setTrack(track);
 
-            // check that track has been added
-            let currentTrack = mediaController.isCurrentTrack(track);
-            expect(currentTrack).to.be.true;
+            expect(mediaController.getCurrentTrackFor(trackType, streamInfo.id)).toBe(track);
         });
 
-        it('should not report a null track as current track', function () {
-            let streamInfo = {
-                id: 'id'
-            };
-            let track = {
-                type: trackType,
-                streamInfo: streamInfo,
-                lang: 'fr',
-                viewpoint: null,
-                roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'main' }],
-                accessibility: [],
-                audioChannelConfiguration: [{ schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration', value: '2' }]
-            };
-
+        it('isCurrentTrack returns true for the current track', () => {
+            const track = createTrack({ accessibility: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'description' }] });
             mediaController.addTrack(track);
+
             mediaController.setTrack(track);
 
-            // check that track has been added
-            let currentTrack = mediaController.isCurrentTrack(null);
-            expect(currentTrack).to.be.false;
+            expect(mediaController.isCurrentTrack(track)).toBe(true);
         });
 
-        it('should emit Events.CURRENT_TRACK_CHANGED when track has changed', function (done) {
-            let streamInfo = {
-                id: 'id'
-            };
+        it('isCurrentTrack returns false for a null track', () => {
+            const track = createTrack();
+            mediaController.addTrack(track);
 
-            let track1 = {
-                type: trackType,
-                streamInfo: streamInfo,
-                lang: 'fr',
-                viewpoint: null,
-                roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'main' }],
-                accessibility: [],
-                audioChannelConfiguration: [{ schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration', value: '2' }],
-                isFragmented: true
-            };
+            mediaController.setTrack(track);
 
-            let track2 = {
-                type: trackType,
-                streamInfo: streamInfo,
-                lang: 'en',
-                viewpoint: null,
-                roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'main' }],
-                accessibility: [],
-                audioChannelConfiguration: [{ schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration', value: '2' }],
-                isFragmented: true
-            };
+            expect(mediaController.isCurrentTrack(null)).toBe(false);
+        });
 
-            // add tracks
+        it('setTrack dispatches CURRENT_TRACK_CHANGED with the old and new track when the track changes', () => {
+            const track1 = createTrack({ lang: 'fr', isFragmented: true });
+            const track2 = createTrack({ lang: 'en', isFragmented: true });
+            const onTrackChanged = vi.fn();
             mediaController.addTrack(track1);
             mediaController.addTrack(track2);
-
-            // set track1 as current track
             mediaController.setTrack(track1);
+            EventBus(context).getInstance().on(Events.CURRENT_TRACK_CHANGED, onTrackChanged);
 
-            // check that track has been added
-            let currentTrack = mediaController.getCurrentTrackFor(trackType, streamInfo.id);
-            expect(objectUtils.areEqual(currentTrack, track1)).to.be.true;
-
-            let onTrackChanged = function (e) {
-
-                let old = e.oldMediaInfo;
-                let current = e.newMediaInfo;
-                let switchMode = e.switchMode;
-
-                expect(objectUtils.areEqual(old, track1)).to.be.true;
-                expect(objectUtils.areEqual(current, track2)).to.be.true;
-                expect(switchMode).to.equal(Constants.TRACK_SWITCH_MODE_ALWAYS_REPLACE);
-
-                eventBus.off(Events.CURRENT_TRACK_CHANGED, onTrackChanged);
-                done();
-            };
-            eventBus.on(Events.CURRENT_TRACK_CHANGED, onTrackChanged, this);
-
-            // set track1 as current track
             mediaController.setTrack(track2);
 
+            expect(onTrackChanged).toHaveBeenCalledOnce();
+            expect(onTrackChanged).toHaveBeenCalledWith(expect.objectContaining({
+                oldMediaInfo: track1,
+                newMediaInfo: track2,
+                switchMode: Constants.TRACK_SWITCH_MODE_ALWAYS_REPLACE
+            }));
         });
     });
 
-    describe('Initial Track Management', function () {
-        const streamInfo = {
-            id: 'id'
-        };
+    describe('saving the settings of the selected track', () => {
+        const noLanguage = { lang: undefined, roles: [], audioChannelConfiguration: [] };
+        const VIEWPOINT = { schemeIdUri: 'test:scheme:2023', value: 'vp1' };
+
+        it.each([
+            ['a viewpoint', { viewpoint: [VIEWPOINT] }, { viewpoint: VIEWPOINT }],
+            ['an accessibility descriptor', { accessibility: [ROLE_DUB] }, { accessibility: ROLE_DUB }],
+            ['an audio channel configuration', { audioChannelConfiguration: [STEREO] }, { audioChannelConfiguration: STEREO }]
+        ])('saves the settings of a track without language that has %s', (_, properties, expected) => {
+            const track = createTrack({ ...noLanguage, ...properties });
+            mediaController.addTrack(track);
+
+            mediaController.setTrack(track);
+
+            expect(domStorage.getSavedMediaSettings(trackType)).toEqual(expect.objectContaining(expected));
+        });
+
+        it('saves no settings for a track without language, viewpoint, accessibility or audio channel configuration', () => {
+            const track = createTrack(noLanguage);
+            mediaController.addTrack(track);
+
+            mediaController.setTrack(track);
+
+            expect(domStorage.getSavedMediaSettings(trackType)).toBeNull();
+        });
+    });
+
+    describe('setInitialMediaSettingsForType', () => {
         const frTrack = {
             id: 0,
             type: trackType,
-            streamInfo: streamInfo,
+            streamInfo,
             lang: 'fr',
             viewpoint: [{ schemeIdUri: 'test:scheme:2023', value: 'vp1' }],
-            roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'main' }],
+            roles: [ROLE_MAIN],
             accessibility: 1,
-            audioChannelConfiguration: [{ schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration', value: '2' }]
+            audioChannelConfiguration: [STEREO]
         };
         const qtzTrack = {
             id: 'qtz',
             type: trackType,
-            streamInfo: streamInfo,
+            streamInfo,
             lang: 'qtz',
             viewpoint: [{ schemeIdUri: 'test:scheme:2023', value: 'vp2' }],
-            roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'main' }],
+            roles: [ROLE_MAIN],
             accessibility: 1,
-            audioChannelConfiguration: [{ schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration', value: '2' }]
+            audioChannelConfiguration: [STEREO]
         };
         const enTrack = {
             id: 2,
             type: trackType,
-            streamInfo: streamInfo,
+            streamInfo,
             lang: 'en',
             viewpoint: null,
-            roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'main' }],
+            roles: [ROLE_MAIN],
             accessibility: [],
             audioChannelConfiguration: [{ schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration', value: '6' }],
             selectionPriority: 5
@@ -462,7 +300,7 @@ describe('MediaController', function () {
         const enADTrack = {
             id: 3,
             type: trackType,
-            streamInfo: streamInfo,
+            streamInfo,
             lang: 'en',
             viewpoint: null,
             roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'alternate' }],
@@ -473,512 +311,248 @@ describe('MediaController', function () {
         const esTrack = {
             id: 'esTrack',
             type: trackType,
-            streamInfo: streamInfo,
+            streamInfo,
             lang: 'es',
             viewpoint: null,
-            roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'dub' }],
+            roles: [ROLE_DUB],
             accessibility: [],
-            audioChannelConfiguration: [{ schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration', value: '2' }],
+            audioChannelConfiguration: [STEREO],
             selectionPriority: 4
         };
 
-        it('should check initial media settings to choose initial track', function () {
-            mediaController.addTrack(frTrack);
-            mediaController.addTrack(qtzTrack);
+        function addTracks(...tracks) {
+            tracks.forEach((track) => mediaController.addTrack(track));
+        }
 
-            let trackList = mediaController.getTracksFor(trackType, streamInfo.id);
-            expect(trackList).to.have.lengthOf(2);
-            expect(objectUtils.areEqual(trackList[0], frTrack)).to.be.true;
-            expect(objectUtils.areEqual(trackList[1], qtzTrack)).to.be.true;
+        function applyInitialSettings(initialSettings) {
+            if (initialSettings) {
+                mediaController.setInitialSettings(trackType, initialSettings);
+            }
+            mediaController.setInitialMediaSettingsForType(trackType, streamInfo);
+            return mediaController.getCurrentTrackFor(trackType, streamInfo.id);
+        }
 
-            let currentTrack = mediaController.getCurrentTrackFor(trackType, streamInfo.id);
-            expect(currentTrack).to.be.null;
+        it('selects the track that matches the language when no track matches the viewpoint as well', () => {
+            addTracks(frTrack, qtzTrack);
 
-            // call to setInitialMediaSettingsForType
-            mediaController.setInitialSettings(trackType, {
+            const currentTrack = applyInitialSettings({
                 lang: 'qtz',
                 viewpoint: { schemeIdUri: 'test:scheme:2023', value: 'vp1' }
             });
-            mediaController.setInitialMediaSettingsForType(trackType, streamInfo);
 
-            currentTrack = mediaController.getCurrentTrackFor(trackType, streamInfo.id);
-            expect(objectUtils.areEqual(currentTrack, qtzTrack)).to.be.true;
-
+            expect(currentTrack).toBe(qtzTrack);
         });
 
-        it('should check initial media settings to choose initial track via integer-id', function () {
-            mediaController.addTrack(qtzTrack);
-            mediaController.addTrack(esTrack);
-            mediaController.addTrack(frTrack);
-            mediaController.addTrack(enTrack);
-            mediaController.addTrack(enADTrack);
+        it('selects the track with the integer id of the settings before the language', () => {
+            addTracks(qtzTrack, esTrack, frTrack, enTrack, enADTrack);
 
-            let trackList = mediaController.getTracksFor(trackType, streamInfo.id);
-            expect(trackList).to.have.lengthOf(5);
-
-            mediaController.setInitialSettings(trackType, {
-                id: 2,
-                lang: 'es'
-            });
-            mediaController.setInitialMediaSettingsForType(trackType, streamInfo);
-
-            let currentTrack = mediaController.getCurrentTrackFor(trackType, streamInfo.id);
-            expect(objectUtils.areEqual(currentTrack, enTrack)).to.be.true;
+            expect(applyInitialSettings({ id: 2, lang: 'es' })).toBe(enTrack);
         });
 
-        it('should check initial media settings to choose initial track via string-id', function () {
-            mediaController.addTrack(qtzTrack);
-            mediaController.addTrack(esTrack);
-            mediaController.addTrack(frTrack);
-            mediaController.addTrack(enTrack);
-            mediaController.addTrack(enADTrack);
+        it('selects the track with the string id of the settings before the language', () => {
+            addTracks(qtzTrack, esTrack, frTrack, enTrack, enADTrack);
 
-            let trackList = mediaController.getTracksFor(trackType, streamInfo.id);
-            expect(trackList).to.have.lengthOf(5);
-
-            mediaController.setInitialSettings(trackType, {
-                id: 'esTrack',
-                lang: 'en'
-            });
-            mediaController.setInitialMediaSettingsForType(trackType, streamInfo);
-
-            let currentTrack = mediaController.getCurrentTrackFor(trackType, streamInfo.id);
-            expect(objectUtils.areEqual(currentTrack, esTrack)).to.be.true;
+            expect(applyInitialSettings({ id: 'esTrack', lang: 'en' })).toBe(esTrack);
         });
 
-        it('should check initial media settings to choose initial track via codec', function () {
-            const aacTrack = {
+        describe('codec', () => {
+            const aacTrack = createTrack({
                 id: 'aac',
-                type: trackType,
-                streamInfo: streamInfo,
                 lang: 'de',
-                viewpoint: null,
-                roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'main' }],
-                accessibility: [],
                 audioChannelConfiguration: [{ schemeIdUri: 'urn:mpeg:dash:23003:3:audio_channel_configuration:2011', value: '2' }],
                 codec: 'audio/mp4;codecs="mp4a.40.2"'
-            };
-            const ec3Track = {
+            });
+            const ec3Track = createTrack({
                 id: 'ec3',
-                type: trackType,
-                streamInfo: streamInfo,
                 lang: 'de',
-                viewpoint: null,
-                roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'main' }],
-                accessibility: [],
                 audioChannelConfiguration: [{ schemeIdUri: 'tag:dolby.com,2014:dash:audio_channel_configuration:2011', value: 'F801' }],
                 codec: 'audio/mp4;codecs="ec-3"'
-            };
-
-            mediaController.addTrack(aacTrack);
-            mediaController.addTrack(ec3Track);
-
-            mediaController.setInitialSettings(trackType, {
-                codec: 'audio/mp4;codecs="ec-3"'
             });
-            mediaController.setInitialMediaSettingsForType(trackType, streamInfo);
 
-            let currentTrack = mediaController.getCurrentTrackFor(trackType, streamInfo.id);
-            expect(objectUtils.areEqual(currentTrack, ec3Track)).to.be.true;
+            it('selects the track with the codec of the settings', () => {
+                addTracks(aacTrack, ec3Track);
+
+                expect(applyInitialSettings({ codec: 'audio/mp4;codecs="ec-3"' })).toBe(ec3Track);
+            });
+
+            it('ignores the codec of the settings when no track matches it', () => {
+                addTracks(aacTrack);
+
+                expect(applyInitialSettings({ codec: 'audio/mp4;codecs="ec-3"' })).toBe(aacTrack);
+            });
         });
 
-        it('should ignore codec in initial media settings if no track matches', function () {
-            const aacTrack = {
-                id: 'aac',
-                type: trackType,
-                streamInfo: streamInfo,
-                lang: 'de',
-                viewpoint: null,
-                roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'main' }],
-                accessibility: [],
-                audioChannelConfiguration: [{ schemeIdUri: 'urn:mpeg:dash:23003:3:audio_channel_configuration:2011', value: '2' }],
-                codec: 'audio/mp4;codecs="mp4a.40.2"'
-            };
+        describe('language preferences', () => {
+            const languageTags = ['en-US', 'en', 'en-GB', 'de-AT', 'de-DE', 'es'];
 
-            mediaController.addTrack(aacTrack);
-
-            mediaController.setInitialSettings(trackType, {
-                codec: 'audio/mp4;codecs="ec-3"'
-            });
-            mediaController.setInitialMediaSettingsForType(trackType, streamInfo);
-
-            let currentTrack = mediaController.getCurrentTrackFor(trackType, streamInfo.id);
-            expect(objectUtils.areEqual(currentTrack, aacTrack)).to.be.true;
-        });
-
-        describe('initial media settings based on language preferences', function () {
-            let counter = 1;
-            function _createTrack(lang) {
-                const _trackTemplate = {
-                    id: 0,
-                    type: trackType,
-                    streamInfo: streamInfo,
-                    lang: 'zxx',
-                    viewpoint: [{ schemeIdUri: 'test:scheme:2023', value: 'vp1' }],
-                    roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'main' }],
-                    accessibility: [],
-                    audioChannelConfiguration: [{ schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration', value: '2' }]
-                };
-                let newTrack = Object.assign({}, _trackTemplate);
-                newTrack.id = counter;
-                newTrack.lang = lang;
-                counter++;
-                return newTrack;
-            }
-
-            const language_tags = ['en-US', 'en', 'en-GB', 'de-AT', 'de-DE', 'es'];
-            let trackList = [];
-
-            language_tags.forEach((lang) => {
-                trackList.push(_createTrack(lang));
-            });
-
-            beforeEach(function () {
-                trackList.forEach((t) => {
-                    mediaController.addTrack(t);
+            beforeEach(() => {
+                languageTags.forEach((lang, index) => {
+                    mediaController.addTrack(createTrack({
+                        id: index + 1,
+                        lang,
+                        viewpoint: [{ schemeIdUri: 'test:scheme:2023', value: 'vp1' }]
+                    }));
                 });
             });
 
-            function _languageTagtest(name, pref, expectedLang) {
-                it(name, function () {
-                    mediaController.setInitialSettings(trackType, {
-                        lang: pref
-                    });
-                    mediaController.setInitialMediaSettingsForType(trackType, streamInfo);
-
-                    let currentTrack = mediaController.getCurrentTrackFor(trackType, streamInfo.id);
-                    expect(currentTrack.lang).to.equal(expectedLang);
+            [
+                { name: 'a 2-letter language code', pref: 'en', expectedLang: 'en' },
+                { name: 'a 3-letter language code', pref: 'eng', expectedLang: 'en' },
+                { name: 'an available regional language code (en-US)', pref: 'en-US', expectedLang: 'en-US' },
+                { name: 'an available regional language code (en-GB)', pref: 'en-GB', expectedLang: 'en-GB' },
+                { name: 'an unavailable regional tag with an available non-regional track', pref: 'en-AU', expectedLang: 'en' },
+                { name: 'a language without region', pref: 'de', expectedLang: 'de-AT' },
+                { name: 'an unavailable regional tag with only regional tracks', pref: 'de-CH', expectedLang: 'de-AT' },
+                { name: 'an unavailable regional tag (es-AR)', pref: 'es-AR', expectedLang: 'es' },
+                { name: 'a language RegExp (fr|en|qtz)', pref: /^(?:fr|en|qtz)$/, expectedLang: 'en' },
+                { name: 'a language RegExp (fr|en-US|qtz)', pref: /^(?:fr|en-US|qtz)$/, expectedLang: 'en-US' },
+                {
+                    name: 'a language RegExp with optional subtags',
+                    pref: /^(?:fr|de|qtz)(?:-[A-Za-z0-9]+)*$/,
+                    expectedLang: 'de-AT'
+                }
+            ].forEach(({ name, pref, expectedLang }) => {
+                it(`selects the ${expectedLang} track for ${name}`, () => {
+                    expect(applyInitialSettings({ lang: pref }).lang).toBe(expectedLang);
                 });
+            });
+        });
+
+        [
+            { name: 'a language and no accessibility', initialSettings: { lang: 'en' }, expected: enTrack },
+            {
+                name: 'a language and an empty accessibility',
+                initialSettings: { lang: 'en', accessibility: [] },
+                expected: enTrack
+            },
+            {
+                name: 'a language and an accessibility',
+                initialSettings: {
+                    lang: 'en',
+                    accessibility: { schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'description' }
+                },
+                expected: enADTrack
+            },
+            {
+                name: 'an accessibility that no track of the language has',
+                initialSettings: {
+                    lang: 'es',
+                    accessibility: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'description' }]
+                },
+                expected: esTrack
             }
+        ].forEach(({ name, initialSettings, expected }) => {
+            it(`selects the ${expected.lang} track with id ${expected.id} for ${name}`, () => {
+                addTracks(enTrack, enADTrack, esTrack);
+                expect(mediaController.getCurrentTrackFor(trackType, streamInfo.id)).toBeNull();
 
-            _languageTagtest('should select the correct track for 2-letter language code', 'en', 'en');
-            _languageTagtest('should select the correct track for 3-letter language code', 'eng', 'en');
-            _languageTagtest('should select the correct track for prefered and available regional language code - 1', 'en-US', 'en-US');
-            _languageTagtest('should select the correct track for prefered and available regional language code - 2', 'en-GB', 'en-GB');
-            _languageTagtest('should select the correct non-regional track for a prefered, but not available regional tag', 'en-AU', 'en');
-            _languageTagtest('should select the correct with regional code if no region is provided', 'de', 'de-AT');
-            _languageTagtest('should select the correct with regional code for a prefered, but not available regional tag', 'de-CH', 'de-AT');
-            _languageTagtest('should select the correct track for a prefered, but not available regional tag', 'es-AR', 'es');
-
-            _languageTagtest('should select the correct track for a language RegExp - 1', /^(?:fr|en|qtz)$/, 'en');
-            _languageTagtest('should select the correct track for a language RegExp - 2', /^(?:fr|en-US|qtz)$/, 'en-US');
-            _languageTagtest('should select the correct track for a language RegExp - 3', /^(?:fr|de|qtz)(?:-[A-Za-z0-9]+)*$/, 'de-AT');
-        });
-
-        it('should check initial media settings to choose initial track with a lang and absent accessibility setting', function () {
-            mediaController.addTrack(enTrack);
-            mediaController.addTrack(enADTrack);
-            mediaController.addTrack(esTrack);
-
-            let trackList = mediaController.getTracksFor(trackType, streamInfo.id);
-            expect(trackList).to.have.lengthOf(3);
-            expect(objectUtils.areEqual(trackList[0], enTrack)).to.be.true;
-            expect(objectUtils.areEqual(trackList[1], enADTrack)).to.be.true;
-            expect(objectUtils.areEqual(trackList[2], esTrack)).to.be.true;
-
-            let currentTrack = mediaController.getCurrentTrackFor(trackType, streamInfo.id);
-            expect(objectUtils.areEqual(currentTrack, enTrack)).to.be.false;
-            expect(objectUtils.areEqual(currentTrack, enADTrack)).to.be.false;
-            expect(objectUtils.areEqual(currentTrack, esTrack)).to.be.false;
-
-            // call to setInitialMediaSettingsForType
-            mediaController.setInitialSettings(trackType, {
-                lang: 'en'
+                expect(applyInitialSettings(initialSettings)).toBe(expected);
             });
-            mediaController.setInitialMediaSettingsForType(trackType, streamInfo);
-
-            currentTrack = mediaController.getCurrentTrackFor(trackType, streamInfo.id);
-            expect(objectUtils.areEqual(currentTrack, enTrack)).to.be.true;
         });
 
-        it('should check initial media settings to choose initial track with a lang and empty accessibility setting', function () {
-            mediaController.addTrack(enTrack);
-            mediaController.addTrack(enADTrack);
-            mediaController.addTrack(esTrack);
+        it('selects the track with the viewpoint of the settings', () => {
+            addTracks(frTrack, qtzTrack);
 
-            let trackList = mediaController.getTracksFor(trackType, streamInfo.id);
-            expect(trackList).to.have.lengthOf(3);
-            expect(objectUtils.areEqual(trackList[0], enTrack)).to.be.true;
-            expect(objectUtils.areEqual(trackList[1], enADTrack)).to.be.true;
-            expect(objectUtils.areEqual(trackList[2], esTrack)).to.be.true;
-
-            let currentTrack = mediaController.getCurrentTrackFor(trackType, streamInfo.id);
-            expect(objectUtils.areEqual(currentTrack, enTrack)).to.be.false;
-            expect(objectUtils.areEqual(currentTrack, enADTrack)).to.be.false;
-            expect(objectUtils.areEqual(currentTrack, esTrack)).to.be.false;
-
-            // call to setInitialMediaSettingsForType
-            mediaController.setInitialSettings(trackType, {
-                lang: 'en',
-                accessibility: []
-            });
-            mediaController.setInitialMediaSettingsForType(trackType, streamInfo);
-
-            currentTrack = mediaController.getCurrentTrackFor(trackType, streamInfo.id);
-            expect(objectUtils.areEqual(currentTrack, enTrack)).to.be.true;
+            expect(applyInitialSettings({ viewpoint: { schemeIdUri: 'test:scheme:2023', value: 'vp2' } })).toBe(qtzTrack);
         });
 
-        it('should check initial media settings to choose initial track with a lang and accessibility', function () {
-            mediaController.addTrack(enTrack);
-            mediaController.addTrack(enADTrack);
-            mediaController.addTrack(esTrack);
-
-            let trackList = mediaController.getTracksFor(trackType, streamInfo.id);
-            expect(trackList).to.have.lengthOf(3);
-            expect(objectUtils.areEqual(trackList[0], enTrack)).to.be.true;
-            expect(objectUtils.areEqual(trackList[1], enADTrack)).to.be.true;
-            expect(objectUtils.areEqual(trackList[2], esTrack)).to.be.true;
-
-            let currentTrack = mediaController.getCurrentTrackFor(trackType, streamInfo.id);
-            expect(objectUtils.areEqual(currentTrack, enTrack)).to.be.false;
-            expect(objectUtils.areEqual(currentTrack, enADTrack)).to.be.false;
-            expect(objectUtils.areEqual(currentTrack, esTrack)).to.be.false;
-
-            // call to setInitialMediaSettingsForType
-            mediaController.setInitialSettings(trackType, {
-                lang: 'en',
-                accessibility: { schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'description' }
-            });
-            mediaController.setInitialMediaSettingsForType(trackType, streamInfo);
-
-            currentTrack = mediaController.getCurrentTrackFor(trackType, streamInfo.id);
-            expect(objectUtils.areEqual(currentTrack, enADTrack)).to.be.true;
-        });
-
-        it('should check initial media settings to choose initial accessibility track where media has no accessibility for requested language', function () {
-            mediaController.addTrack(enTrack);
-            mediaController.addTrack(enADTrack);
-            mediaController.addTrack(esTrack);
-
-            let trackList = mediaController.getTracksFor(trackType, streamInfo.id);
-            expect(trackList).to.have.lengthOf(3);
-            expect(objectUtils.areEqual(trackList[0], enTrack)).to.be.true;
-            expect(objectUtils.areEqual(trackList[1], enADTrack)).to.be.true;
-            expect(objectUtils.areEqual(trackList[2], esTrack)).to.be.true;
-
-            let currentTrack = mediaController.getCurrentTrackFor(trackType, streamInfo.id);
-            expect(objectUtils.areEqual(currentTrack, enTrack)).to.be.false;
-            expect(objectUtils.areEqual(currentTrack, enADTrack)).to.be.false;
-            expect(objectUtils.areEqual(currentTrack, esTrack)).to.be.false;
-
-            // call to setInitialMediaSettingsForType
-            mediaController.setInitialSettings(trackType, {
-                lang: 'es',
-                accessibility: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'description' }]
-            });
-            mediaController.setInitialMediaSettingsForType(trackType, streamInfo);
-
-            currentTrack = mediaController.getCurrentTrackFor(trackType, streamInfo.id);
-            expect(objectUtils.areEqual(currentTrack, esTrack)).to.be.true;
-        });
-
-        it('should check initial media settings to choose initial track based on viewpoint', function () {
-            mediaController.addTrack(frTrack);
-            mediaController.addTrack(qtzTrack);
-
-            let trackList = mediaController.getTracksFor(trackType, streamInfo.id);
-            expect(trackList).to.have.lengthOf(2);
-            expect(objectUtils.areEqual(trackList[0], frTrack)).to.be.true;
-            expect(objectUtils.areEqual(trackList[1], qtzTrack)).to.be.true;
-
-            let currentTrack = mediaController.getCurrentTrackFor(trackType, streamInfo.id);
-            expect(objectUtils.areEqual(currentTrack, frTrack)).to.be.false;
-
-            // call to setInitialMediaSettingsForType
-            mediaController.setInitialSettings(trackType, {
-                viewpoint: { schemeIdUri: 'test:scheme:2023', value: 'vp2' }
-            });
-            mediaController.setInitialMediaSettingsForType(trackType, streamInfo);
-
-            currentTrack = mediaController.getCurrentTrackFor(trackType, streamInfo.id);
-            expect(objectUtils.areEqual(currentTrack, qtzTrack)).to.be.true;
-        });
-
-        it('should reapply the last selected viewpoint when switching periods', function () {
-            const frontTrack = {
-                id: 0,
-                type: trackType,
-                streamInfo: streamInfo,
-                lang: 'fr',
-                viewpoint: [{ schemeIdUri: 'test:scheme:2023', value: 'front' }],
-                roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'main' }],
-                accessibility: [],
-                audioChannelConfiguration: [{ schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration', value: '2' }]
-            };
-            const rearTrack = {
-                id: 1,
-                type: trackType,
-                streamInfo: streamInfo,
-                lang: 'fr',
-                viewpoint: [{ schemeIdUri: 'test:scheme:2023', value: 'rear' }],
-                roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'main' }],
-                accessibility: [],
-                audioChannelConfiguration: [{ schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration', value: '2' }]
-            };
-
-            mediaController.addTrack(frontTrack);
-            mediaController.addTrack(rearTrack);
-
+        it('reapplies the viewpoint of the last selected track when switching periods', () => {
+            const frontTrack = createTrack({ id: 0, viewpoint: [{ schemeIdUri: 'test:scheme:2023', value: 'front' }] });
+            const rearTrack = createTrack({ id: 1, viewpoint: [{ schemeIdUri: 'test:scheme:2023', value: 'rear' }] });
+            addTracks(frontTrack, rearTrack);
             mediaController.setTrack(rearTrack);
 
-            // pretend we're switching period, which will call setInitialMediaSettingsForType again
-            mediaController.setInitialMediaSettingsForType(trackType, streamInfo);
-
-            const currentTrack = mediaController.getCurrentTrackFor(trackType, streamInfo.id);
-            expect(objectUtils.areEqual(currentTrack, rearTrack)).to.be.true;
+            expect(applyInitialSettings()).toBe(rearTrack);
         });
 
-        it('should check initial media settings to choose initial track based on role', function () {
-            mediaController.addTrack(enTrack);
-            mediaController.addTrack(esTrack);
-            mediaController.addTrack(enADTrack);
+        it('selects the track with the role of the settings', () => {
+            addTracks(enTrack, esTrack, enADTrack);
 
-            mediaController.setInitialSettings(trackType, {
-                role: { schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'dub' }
-            });
-            mediaController.setInitialMediaSettingsForType(trackType, streamInfo);
-
-            let currentTrack = mediaController.getCurrentTrackFor(trackType, streamInfo.id);
-            expect(objectUtils.areEqual(currentTrack, esTrack)).to.be.true;
+            expect(applyInitialSettings({ role: ROLE_DUB })).toBe(esTrack);
         });
 
-        it('should not check initial media settings to choose initial track when it has already selected a track', function () {
-            mediaController.addTrack(frTrack);
-            mediaController.addTrack(qtzTrack);
+        it('keeps the last selected track instead of new initial settings when switching periods', () => {
+            addTracks(frTrack, qtzTrack);
+            expect(applyInitialSettings({ lang: 'fr' })).toBe(frTrack);
 
-            let trackList = mediaController.getTracksFor(trackType, streamInfo.id);
-            expect(trackList).to.have.lengthOf(2);
-            expect(objectUtils.areEqual(trackList[0], frTrack)).to.be.true;
-            expect(objectUtils.areEqual(trackList[1], qtzTrack)).to.be.true;
-
-            let currentTrack = mediaController.getCurrentTrackFor(trackType, streamInfo.id);
-            expect(objectUtils.areEqual(currentTrack, frTrack)).to.be.false;
-            expect(objectUtils.areEqual(currentTrack, qtzTrack)).to.be.false;
-
-            mediaController.setInitialSettings(trackType, {
-                lang: 'fr'
-            });
-            mediaController.setInitialMediaSettingsForType(trackType, streamInfo);
-
-            currentTrack = mediaController.getCurrentTrackFor(trackType, streamInfo.id);
-            expect(objectUtils.areEqual(currentTrack, frTrack)).to.be.true;
-
-            // pretend we're switching period, which will call setInitialMediaSettingsForType again
-            mediaController.setInitialSettings(trackType, {
-                lang: 'qtz'
-            });
-            mediaController.setInitialMediaSettingsForType(trackType, streamInfo);
-
-            currentTrack = mediaController.getCurrentTrackFor(trackType, streamInfo.id);
-            expect(objectUtils.areEqual(currentTrack, frTrack)).to.be.true;
+            expect(applyInitialSettings({ lang: 'qtz' })).toBe(frTrack);
         });
 
-        it('should always check initial media settings to choose initial track when saveLastMediaSettingsForCurrentStreamingSession is disabled', function () {
+        it('applies new initial settings when switching periods with saveLastMediaSettingsForCurrentStreamingSession disabled', () => {
             settings.update({ streaming: { saveLastMediaSettingsForCurrentStreamingSession: false } });
+            addTracks(frTrack, qtzTrack);
+            expect(applyInitialSettings({ lang: 'fr' })).toBe(frTrack);
 
-            mediaController.addTrack(frTrack);
-            mediaController.addTrack(qtzTrack);
-
-            let trackList = mediaController.getTracksFor(trackType, streamInfo.id);
-            expect(trackList).to.have.lengthOf(2);
-            expect(objectUtils.areEqual(trackList[0], frTrack)).to.be.true;
-            expect(objectUtils.areEqual(trackList[1], qtzTrack)).to.be.true;
-
-            let currentTrack = mediaController.getCurrentTrackFor(trackType, streamInfo.id);
-            expect(objectUtils.areEqual(currentTrack, frTrack)).to.be.false;
-            expect(objectUtils.areEqual(currentTrack, qtzTrack)).to.be.false;
-
-            mediaController.setInitialSettings(trackType, {
-                lang: 'fr'
-            });
-            mediaController.setInitialMediaSettingsForType(trackType, streamInfo);
-
-            currentTrack = mediaController.getCurrentTrackFor(trackType, streamInfo.id);
-            expect(objectUtils.areEqual(currentTrack, frTrack)).to.be.true;
-
-            // pretend we're switching period, which will call setInitialMediaSettingsForType again
-            mediaController.setInitialSettings(trackType, {
-                lang: 'qtz'
-            });
-            mediaController.setInitialMediaSettingsForType(trackType, streamInfo);
-
-            currentTrack = mediaController.getCurrentTrackFor(trackType, streamInfo.id);
-            expect(objectUtils.areEqual(currentTrack, qtzTrack)).to.be.true;
+            expect(applyInitialSettings({ lang: 'qtz' })).toBe(qtzTrack);
         });
     });
 
-    describe('Filter Tracks By Settings', function () {
-        const streamInfo = {
-            id: 'id'
-        };
+    describe('filterTracksBySettings with getAvailablePreferredLanguages', () => {
+        const languageTags = ['en-US', 'en', 'en-GB', 'de-AT', 'de-DE', 'es'];
 
-        let counter = 1;
-        function _createTrack(lang) {
-            const _trackTemplate = {
-                id: 0,
-                type: trackType,
-                streamInfo: streamInfo,
-                lang: 'zxx',
-                viewpoint: [{ schemeIdUri: 'test:scheme:2023', value: 'vp1' }],
-                roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'main' }],
-                accessibility: [],
-                audioChannelConfiguration: [{ schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration', value: '2' }]
-            };
-            let newTrack = Object.assign({}, _trackTemplate);
-            newTrack.id = counter;
-            newTrack.lang = lang;
-            counter++;
-            return newTrack;
+        function createLanguageTrack(lang, index) {
+            return createTrack({ id: index + 1, lang, viewpoint: [{ schemeIdUri: 'test:scheme:2023', value: 'vp1' }] });
         }
 
-        const language_tags = ['en-US', 'en', 'en-GB', 'de-AT', 'de-DE', 'es'];
-        let trackList = [];
+        [
+            { name: 'a 2-letter language code', pref: 'en', expectedLength: 1 },
+            { name: 'a 3-letter language code', pref: 'eng', expectedLength: 1 },
+            { name: 'a language tag in different case', pref: 'EN-us', expectedLength: 1 },
+            { name: 'an available regional language code (en-US)', pref: 'en-US', expectedLength: 1 },
+            { name: 'an available regional language code (en-GB)', pref: 'en-GB', expectedLength: 1 },
+            { name: 'multiple language preferences', pref: ['en-GB', 'en'], expectedLength: 2 },
+            { name: 'an unavailable regional tag with an available non-regional track', pref: 'en-AU', expectedLength: 1 },
+            { name: 'a language without region', pref: 'de', expectedLength: 2 },
+            { name: 'an unavailable regional tag with only regional tracks', pref: 'de-CH', expectedLength: 2 },
+            { name: 'an available regional language code (de-DE)', pref: 'de-DE', expectedLength: 1 },
+            { name: 'an unavailable regional tag (es-AR)', pref: 'es-AR', expectedLength: 1 },
+            { name: 'an unavailable language', pref: 'fr', expectedLength: languageTags.length },
+            { name: 'no preferred language', pref: undefined, expectedLength: languageTags.length }
+        ].forEach(({ name, pref, expectedLength }) => {
+            it(`keeps ${expectedLength} tracks for ${name}`, () => {
+                const trackList = languageTags.map(createLanguageTrack);
+                const lang = mediaController.getAvailablePreferredLanguages(trackList, { lang: pref });
 
-        language_tags.forEach((lang) => {
-            trackList.push(_createTrack(lang));
-        });
-
-        function _testLanguage(name, pref, expectedLength) {
-            it(name, function () {
-                let langSettings = mediaController.getAvailablePreferredLanguages(trackList, { lang: pref });
-                let filteredTracks = mediaController.filterTracksBySettings(
-                    trackList, mediaController.matchSettingsLang, {lang: langSettings}
+                const filteredTracks = mediaController.filterTracksBySettings(
+                    trackList, mediaController.matchSettingsLang, { lang }
                 );
-                expect(filteredTracks.length).to.equal(expectedLength);
+
+                expect(filteredTracks).toHaveLength(expectedLength);
             });
-        }
+        });
 
-        _testLanguage('should select the correct track for 2-letter language code', 'en', 1);
-        _testLanguage('should select the correct track for 3-letter language code', 'eng', 1);
-        _testLanguage('should match language tags case-insensitively', 'EN-us', 1);
-        _testLanguage('should select the correct track for prefered and available regional language code - 1', 'en-US', 1);
-        _testLanguage('should select the correct track for prefered and available regional language code - 2', 'en-GB', 1);
-        _testLanguage('should select tracks for multiple language preferences', ['en-GB', 'en'], 2);
-        _testLanguage('should select the correct non-regional track for a prefered, but not available regional tag', 'en-AU', 1);
-        _testLanguage('should select the correct with regional code if no region is provided', 'de', 2);
-        _testLanguage('should select the correct with regional code for a prefered, but not available regional tag', 'de-CH', 2);
-        _testLanguage('should select the correct track for prefered and available regional language code - 3', 'de-DE', 1);
-        _testLanguage('should select the correct track for a prefered, but not available regional tag', 'es-AR', 1);
-        _testLanguage('should not filter tracks when desired language is not available', 'fr', language_tags.length);
-        _testLanguage('should not filter tracks when no language is preferred', undefined, language_tags.length);
-
-        function _testLanguageMatch(name, pref, langs, expectedLangs) {
-            it(name, function () {
-                expect(mediaController.getAvailablePreferredLanguages(langs.map(_createTrack), { lang: pref }))
-                    .to.deep.equal(expectedLangs);
+        [
+            { name: 'matches an extlang track for its macrolanguage', pref: 'zh', langs: ['zh-cmn', 'en'], expected: ['zh-cmn'] },
+            { name: 'matches a regional track for its language', pref: 'nl', langs: ['nl-NL', 'en'], expected: ['nl-NL'] },
+            {
+                name: 'prefers tracks more specific than the preference',
+                pref: 'cmn',
+                langs: ['zh-cmn-Hans-CN', 'zh-yue'],
+                expected: ['zh-cmn-Hans-CN']
+            },
+            {
+                name: 'prefers the longest less specific track',
+                pref: 'zh-Hant-TW',
+                langs: ['zh-Hant', 'zh-Hans', 'zh'],
+                expected: ['zh-Hant']
+            },
+            { name: 'keeps a missing preference', pref: undefined, langs: ['en'], expected: undefined },
+            {
+                name: 'ignores non-string entries in a preference array',
+                pref: [/^en/, 42, 'de'],
+                langs: ['en', 'de-DE'],
+                expected: ['de-DE']
+            }
+        ].forEach(({ name, pref, langs, expected }) => {
+            it(`getAvailablePreferredLanguages ${name}`, () => {
+                expect(mediaController.getAvailablePreferredLanguages(langs.map(createLanguageTrack), { lang: pref }))
+                    .toEqual(expected);
             });
-        }
-
-        _testLanguageMatch('should match an extlang track for its macrolanguage', 'zh', ['zh-cmn', 'en'], ['zh-cmn']);
-        _testLanguageMatch('should match a regional track for its language', 'nl', ['nl-NL', 'en'], ['nl-NL']);
-        _testLanguageMatch('should prefer tracks more specific than the preference', 'cmn', ['zh-cmn-Hans-CN', 'zh-yue'], ['zh-cmn-Hans-CN']);
-        _testLanguageMatch('should prefer the longest less specific track', 'zh-Hant-TW', ['zh-Hant', 'zh-Hans', 'zh'], ['zh-Hant']);
-        _testLanguageMatch('should keep a missing preference', undefined, ['en'], undefined);
-        _testLanguageMatch('should ignore non-string entries in a preference array', [/^en/, 42, 'de'], ['en', 'de-DE'], ['de-DE']);
+        });
     });
 
-    describe('Match Settings', function () {
-        function createTrack(lang) {
+    describe('matchSettings', () => {
+        function createTextTrack(lang) {
             return {
                 lang,
                 index: 0,
@@ -990,75 +564,107 @@ describe('MediaController', function () {
             };
         }
 
-        it('should match equivalent normalized language tags', function () {
-            expect(mediaController.matchSettings({lang: 'eng-us'}, createTrack('en-US'))).to.be.true;
+        it('matches equivalent normalized language tags', () => {
+            expect(mediaController.matchSettings({ lang: 'eng-us' }, createTextTrack('en-US'))).toBe(true);
         });
 
-        it('should match a language from the resolved preference list', function () {
-            expect(mediaController.matchSettings({lang: ['en-US', 'en-GB']}, createTrack('en-GB'))).to.be.true;
+        it('matches a language from the resolved preference list', () => {
+            expect(mediaController.matchSettings({ lang: ['en-US', 'en-GB'] }, createTextTrack('en-GB'))).toBe(true);
         });
 
-        it('should match a track using a language RegExp preference', function () {
-            expect(mediaController.matchSettings({lang: /^(?:en-US|en-GB)$/}, createTrack('en-GB'))).to.be.true;
+        it('matches a track using a language RegExp preference', () => {
+            expect(mediaController.matchSettings({ lang: /^(?:en-US|en-GB)$/ }, createTextTrack('en-GB'))).toBe(true);
         });
 
-        it('should not match a different regional language tag', function () {
-            expect(mediaController.matchSettings({lang: 'en'}, createTrack('en-US'))).to.be.false;
+        it('does not match a different regional language tag', () => {
+            expect(mediaController.matchSettings({ lang: 'en' }, createTextTrack('en-US'))).toBe(false);
         });
 
-        it('should match a track without language when the resolved preference is empty', function () {
-            const lang = mediaController.getAvailablePreferredLanguages([createTrack('')], {lang: ''});
-            expect(mediaController.matchSettings({lang}, createTrack(''))).to.be.true;
+        it('matches a track without language when the resolved preference is empty', () => {
+            const lang = mediaController.getAvailablePreferredLanguages([createTextTrack('')], { lang: '' });
+
+            expect(mediaController.matchSettings({ lang }, createTextTrack(''))).toBe(true);
         });
     });
 
-    describe('Initial Track Selection', function () {
+    describe('selectInitialTrack', () => {
+        // selectInitialTrack falls back to the first track, so each case runs with the tracks in both orders: a track
+        // chosen on its merits is selected in both, at index 0 for [a, b] and at index 1 for [b, a].
+        const SELECTS_A = [0, 1];
+        const SELECTS_FIRST_POSITION = [0, 0];
 
-        function testSelectInitialTrack(type, expectedTrack, otherTrack) {
-            const tracks = [expectedTrack, otherTrack].map(function (track, index) {
-                return {
-                    id: index,
-                    type: type,
-                    bitrateList: track.bitrateList,
-                    representationCount: track.bitrateList.length,
-                    audioChannelConfiguration: track.audioChannelConfiguration ? track.audioChannelConfiguration : [],
-                    selectionPriority: !isNaN(track.selectionPriority) ? track.selectionPriority : 1,
-                    supplementalProperties: track.supplementalProperties ? track.supplementalProperties : [],
-                    roles: track.roles ? track.roles : []
-                };
+        function createMediaInfo(type, track, id) {
+            const segmentSequenceProperties = (track.segmentSequenceProperties || []).map((data) => {
+                const ssp = new SegmentSequenceProperties();
+                ssp.init(data);
+                return ssp;
             });
-            const selection = mediaController.selectInitialTrack(type, tracks);
-            expect(objectUtils.areEqual(selection.bitrateList, expectedTrack.bitrateList)).to.be.true;
-            expect(selection.id).to.be.equal(0);
+            return {
+                id,
+                type,
+                bitrateList: track.bitrateList,
+                representationCount: track.bitrateList.length,
+                audioChannelConfiguration: track.audioChannelConfiguration || [],
+                selectionPriority: !isNaN(track.selectionPriority) ? track.selectionPriority : 1,
+                supplementalProperties: track.supplementalProperties || [],
+                roles: track.roles || [],
+                segmentSequenceProperties
+            };
         }
 
-        describe('selectionPriority flag', function () {
-            beforeEach(function () {
-                settings.update({
-                    streaming: { selectionModeForInitialTrack: Constants.TRACK_SELECTION_MODE_HIGHEST_BITRATE }
-                });
+        function selectInBothOrders(type, a, b) {
+            return [[a, b], [b, a]].map((tracks) => {
+                const mediaInfos = tracks.map((track, id) => createMediaInfo(type, track, id));
+                return mediaInfos.indexOf(mediaController.selectInitialTrack(type, mediaInfos));
+            });
+        }
+
+        function setSelectionMode(mode) {
+            settings.update({ streaming: { selectionModeForInitialTrack: mode } });
+        }
+
+        describe('selectionPriority', () => {
+            beforeEach(() => {
+                setSelectionMode(Constants.TRACK_SELECTION_MODE_HIGHEST_BITRATE);
             });
 
-            it('should select track with highest priority per default', function () {
-                testSelectInitialTrack(
-                    'video',
+            it('selects the track with the highest priority by default', () => {
+                expect(selectInBothOrders(
+                    Constants.VIDEO,
                     { bitrateList: [{ bandwidth: 1000 }], selectionPriority: 2 },
                     { bitrateList: [{ bandwidth: 2000 }], selectionPriority: 1 }
-                );
+                )).toEqual(SELECTS_A);
             });
 
-            it('should select track with highest bitrate if selectionPriority is to be ignored', function () {
+            it('selects the track with the highest bitrate when selectionPriority is ignored', () => {
                 settings.update({ streaming: { ignoreSelectionPriority: true } });
-                testSelectInitialTrack(
-                    'video',
+
+                expect(selectInBothOrders(
+                    Constants.VIDEO,
                     { bitrateList: [{ bandwidth: 2000 }], selectionPriority: 1 },
                     { bitrateList: [{ bandwidth: 1000 }], selectionPriority: 2 }
-                );
+                )).toEqual(SELECTS_A);
             });
-        })
 
-        describe('roleMain flag', function () {
-            beforeEach(function () {
+            it('selects by the selection mode when both tracks have the same priority', () => {
+                expect(selectInBothOrders(
+                    Constants.VIDEO,
+                    { bitrateList: [{ bandwidth: 1000 }, { bandwidth: 3000 }], selectionPriority: 1 },
+                    { bitrateList: [{ bandwidth: 2000 }], selectionPriority: 1 }
+                )).toEqual(SELECTS_A);
+            });
+
+            it('selects by the selection mode when no track signals a priority', () => {
+                expect(selectInBothOrders(
+                    Constants.VIDEO,
+                    { bitrateList: [{ bandwidth: 1000 }, { bandwidth: 3000 }] },
+                    { bitrateList: [{ bandwidth: 2000 }] }
+                )).toEqual(SELECTS_A);
+            });
+        });
+
+        describe('prioritizeRoleMain', () => {
+            beforeEach(() => {
                 settings.update({
                     streaming: {
                         selectionModeForInitialTrack: Constants.TRACK_SELECTION_MODE_HIGHEST_BITRATE,
@@ -1067,306 +673,198 @@ describe('MediaController', function () {
                 });
             });
 
-            it('should select track with role set to main if no selectionPriority is provided', function () {
-                testSelectInitialTrack(
-                    'video',
-                    {
-                        bitrateList: [{ bandwidth: 1000 }],
-                        roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'main' }]
-                    },
-                    {
-                        bitrateList: [{ bandwidth: 2000 }],
-                        roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'dub' }]
-                    }
-                );
+            it('selects the track with role main when no selectionPriority is provided', () => {
+                expect(selectInBothOrders(
+                    Constants.VIDEO,
+                    { bitrateList: [{ bandwidth: 1000 }], roles: [ROLE_MAIN] },
+                    { bitrateList: [{ bandwidth: 2000 }], roles: [ROLE_DUB] }
+                )).toEqual(SELECTS_A);
             });
 
-            it('should select track with role set to main if other tracks have no role', function () {
-                testSelectInitialTrack(
-                    'video',
-                    {
-                        bitrateList: [{ bandwidth: 1000 }],
-                        roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'main' }]
-                    },
+            it('selects the track with role main when the other track has no role', () => {
+                expect(selectInBothOrders(
+                    Constants.VIDEO,
+                    { bitrateList: [{ bandwidth: 1000 }], roles: [ROLE_MAIN] },
                     { bitrateList: [{ bandwidth: 2000 }], roles: [] }
-                );
+                )).toEqual(SELECTS_A);
             });
 
-            it('should select track with role set to main with multiple role descriptors', function () {
-                testSelectInitialTrack(
-                    'video',
-                    {
-                        bitrateList: [{ bandwidth: 1000 }],
-                        roles: [{
-                            schemeIdUri: 'urn:mpeg:dash:role:2011',
-                            value: 'main'
-                        }, { schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'dub' }]
-                    },
-                    {
-                        bitrateList: [{ bandwidth: 2000 }],
-                        roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'dub' }]
-                    }
-                );
+            it('selects the track with role main among multiple role descriptors', () => {
+                expect(selectInBothOrders(
+                    Constants.VIDEO,
+                    { bitrateList: [{ bandwidth: 1000 }], roles: [ROLE_MAIN, ROLE_DUB] },
+                    { bitrateList: [{ bandwidth: 2000 }], roles: [ROLE_DUB] }
+                )).toEqual(SELECTS_A);
             });
 
-            it('should select track with no role if other tracks have role not main', function () {
-                testSelectInitialTrack(
-                    'video',
+            it('selects the track without role when the other track has a role other than main', () => {
+                expect(selectInBothOrders(
+                    Constants.VIDEO,
                     { bitrateList: [{ bandwidth: 1000 }], roles: [] },
-                    {
-                        bitrateList: [{ bandwidth: 2000 }],
-                        roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'dub' }]
-                    }
-                );
+                    { bitrateList: [{ bandwidth: 2000 }], roles: [ROLE_DUB] }
+                )).toEqual(SELECTS_A);
             });
 
-            it('should not select track with no role if other tracks have role not main, when disabled in Settings', function () {
-                settings.update({
-                    streaming: {
-                        assumeDefaultRoleAsMain: false
-                    }
-                });
-                testSelectInitialTrack(
-                    'video',
-                    {
-                        bitrateList: [{ bandwidth: 2000 }],
-                        roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'dub' }]
-                    },
+            it('does not treat a track without role as main when assumeDefaultRoleAsMain is disabled', () => {
+                settings.update({ streaming: { assumeDefaultRoleAsMain: false } });
+
+                expect(selectInBothOrders(
+                    Constants.VIDEO,
+                    { bitrateList: [{ bandwidth: 2000 }], roles: [ROLE_DUB] },
                     { bitrateList: [{ bandwidth: 1000 }], roles: [] }
-                );
+                )).toEqual(SELECTS_A);
             });
 
-            it('should select track based on selectionPriority, if provided, and disregard role main', function () {
-                testSelectInitialTrack(
-                    'video',
-                    {
-                        bitrateList: [{ bandwidth: 1000 }],
-                        roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'dub' }],
-                        selectionPriority: 2
-                    },
-                    {
-                        bitrateList: [{ bandwidth: 2000 }],
-                        roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'main' }],
-                        selectionPriority: 1
-                    }
-                );
+            it('selects by selectionPriority before role main', () => {
+                expect(selectInBothOrders(
+                    Constants.VIDEO,
+                    { bitrateList: [{ bandwidth: 1000 }], roles: [ROLE_DUB], selectionPriority: 2 },
+                    { bitrateList: [{ bandwidth: 2000 }], roles: [ROLE_MAIN], selectionPriority: 1 }
+                )).toEqual(SELECTS_A);
             });
 
-            it('should select track based on selectionModeForInitialTrack if roleMain flag is false', function () {
-                settings.update({
-                    streaming: {
-                        prioritizeRoleMain: false,
-                        selectionModeForInitialTrack: Constants.TRACK_SELECTION_MODE_HIGHEST_BITRATE
-                    }
-                });
+            it('selects by the selection mode when prioritizeRoleMain is disabled', () => {
+                settings.update({ streaming: { prioritizeRoleMain: false } });
 
-                testSelectInitialTrack(
-                    'video',
-                    {
-                        bitrateList: [{ bandwidth: 2000 }],
-                        roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'dub' }]
-                    },
-                    {
-                        bitrateList: [{ bandwidth: 1000 }],
-                        roles: [{ schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'main' }]
-                    }
-                );
+                expect(selectInBothOrders(
+                    Constants.VIDEO,
+                    { bitrateList: [{ bandwidth: 2000 }], roles: [ROLE_DUB] },
+                    { bitrateList: [{ bandwidth: 1000 }], roles: [ROLE_MAIN] }
+                )).toEqual(SELECTS_A);
             });
-        })
-
-        describe('"highestSelectionPriority" mode', function () {
-            beforeEach(function () {
-                settings.update({
-                    streaming: { selectionModeForInitialTrack: Constants.TRACK_SELECTION_MODE_HIGHEST_EFFICIENCY }
-                });
-            });
-
-            it('should select track with highest priority', function () {
-                testSelectInitialTrack(
-                    'video',
-                    { bitrateList: [{ bandwidth: 1000 }], selectionPriority: 2 },
-                    { bitrateList: [{ bandwidth: 2000 }], selectionPriority: 1 }
-                );
-            });
-
-            it('should select track with highest bitrate if both tracks have same priority', function () {
-                testSelectInitialTrack(
-                    'video',
-                    { bitrateList: [{ bandwidth: 1000 }, { bandwidth: 3000 }], selectionPriority: 1 },
-                    { bitrateList: [{ bandwidth: 2000 }], selectionPriority: 1 }
-                );
-            });
-
-            it('should select track with highest bitrate if no priority is given', function () {
-                testSelectInitialTrack(
-                    'video',
-                    { bitrateList: [{ bandwidth: 1000 }, { bandwidth: 3000 }] },
-                    { bitrateList: [{ bandwidth: 2000 }] }
-                );
-            });
-
-            it('should tie break using "widestRange"', function () {
-                testSelectInitialTrack(
-                    'video',
-                    { bitrateList: [{ bandwidth: 2000 }, { bandwidth: 1000 }] },
-                    { bitrateList: [{ bandwidth: 2000 }] }
-                );
-            });
-
         });
 
-        describe('"highestBitrate" mode', function () {
-            beforeEach(function () {
-                settings.update({
-                    streaming: { selectionModeForInitialTrack: Constants.TRACK_SELECTION_MODE_HIGHEST_BITRATE }
-                });
+        describe('"highestBitrate" mode', () => {
+            beforeEach(() => {
+                setSelectionMode(Constants.TRACK_SELECTION_MODE_HIGHEST_BITRATE);
             });
 
-            it('should select track with highest bitrate', function () {
-                testSelectInitialTrack(
-                    'video',
+            it('selects the track with the highest bitrate', () => {
+                expect(selectInBothOrders(
+                    Constants.VIDEO,
                     { bitrateList: [{ bandwidth: 2000 }] },
                     { bitrateList: [{ bandwidth: 1000 }] }
-                );
+                )).toEqual(SELECTS_A);
             });
 
-            it('should tie break using "widestRange"', function () {
-                testSelectInitialTrack(
-                    'video',
-                    { bitrateList: [{ bandwidth: 2000 }, { bandwidth: 1000 }] },
-                    { bitrateList: [{ bandwidth: 2000 }] }
-                );
-            });
-
-            it('should select track with highest bitrate, expected list only one entry"', function () {
-                testSelectInitialTrack(
-                    'video',
-                    { bitrateList: [{ bandwidth: 2100 }] },
-                    { bitrateList: [{ bandwidth: 2000 }, { bandwidth: 1000 }] },
-                );
-            });
-        });
-
-        describe('"firstTrack" mode', function () {
-            beforeEach(function () {
-                settings.update({
-                    streaming: { selectionModeForInitialTrack: Constants.TRACK_SELECTION_MODE_FIRST_TRACK }
+            it('keeps the bitrate limits of the mediaPlayerModel when a later config has none', () => {
+                mediaController.setConfig({
+                    mediaPlayerModel: { getAbrBitrateParameter: (name) => name === 'maxBitrate' ? 1 : -1 }
                 });
-            });
 
-            it('should select first track', function () {
-                testSelectInitialTrack(
-                    'video',
+                mediaController.setConfig({});
+
+                expect(selectInBothOrders(
+                    Constants.VIDEO,
                     { bitrateList: [{ bandwidth: 1000 }] },
                     { bitrateList: [{ bandwidth: 2000 }] }
-                );
+                )).toEqual(SELECTS_A);
             });
 
-            it('should select first track, other bitrate list more than one entry"', function () {
-                testSelectInitialTrack(
-                    'video',
-                    { bitrateList: [{ bandwidth: 2000 }] },
-                    { bitrateList: [{ bandwidth: 3000 }, { bandwidth: 1000 }] }
-                );
-            });
-
-            it('should select first track, expected bitrate list more than one entry"', function () {
-                testSelectInitialTrack(
-                    'video',
-                    { bitrateList: [{ bandwidth: 3000 }, { bandwidth: 1000 }] },
+            it('breaks a tie with "widestRange"', () => {
+                expect(selectInBothOrders(
+                    Constants.VIDEO,
+                    { bitrateList: [{ bandwidth: 2000 }, { bandwidth: 1000 }] },
                     { bitrateList: [{ bandwidth: 2000 }] }
-                );
+                )).toEqual(SELECTS_A);
+            });
+
+            it('selects the track with the highest bitrate when it has fewer representations', () => {
+                expect(selectInBothOrders(
+                    Constants.VIDEO,
+                    { bitrateList: [{ bandwidth: 2100 }] },
+                    { bitrateList: [{ bandwidth: 2000 }, { bandwidth: 1000 }] }
+                )).toEqual(SELECTS_A);
             });
         });
 
-        describe('"highestEfficiency" mode', function () {
-            beforeEach(function () {
-                settings.update({
-                    streaming: { selectionModeForInitialTrack: Constants.TRACK_SELECTION_MODE_HIGHEST_EFFICIENCY }
+        describe('"firstTrack" mode', () => {
+            beforeEach(() => {
+                setSelectionMode(Constants.TRACK_SELECTION_MODE_FIRST_TRACK);
+            });
+
+            [
+                {
+                    name: 'both tracks have one representation',
+                    a: { bitrateList: [{ bandwidth: 1000 }] },
+                    b: { bitrateList: [{ bandwidth: 2000 }] }
+                },
+                {
+                    name: 'the other track has more representations',
+                    a: { bitrateList: [{ bandwidth: 2000 }] },
+                    b: { bitrateList: [{ bandwidth: 3000 }, { bandwidth: 1000 }] }
+                },
+                {
+                    name: 'the first track has more representations',
+                    a: { bitrateList: [{ bandwidth: 3000 }, { bandwidth: 1000 }] },
+                    b: { bitrateList: [{ bandwidth: 2000 }] }
+                }
+            ].forEach(({ name, a, b }) => {
+                it(`selects the first track when ${name}`, () => {
+                    expect(selectInBothOrders(Constants.VIDEO, a, b)).toEqual(SELECTS_FIRST_POSITION);
                 });
             });
+        });
 
-            it('should select track with highest priority', function () {
-                testSelectInitialTrack(
-                    'video',
+        describe('"highestEfficiency" mode', () => {
+            beforeEach(() => {
+                setSelectionMode(Constants.TRACK_SELECTION_MODE_HIGHEST_EFFICIENCY);
+            });
+
+            it('selects the track with the highest priority', () => {
+                expect(selectInBothOrders(
+                    Constants.VIDEO,
                     { bitrateList: [{ bandwidth: 2000, width: 1920, height: 1280 }], selectionPriority: 2 },
                     { bitrateList: [{ bandwidth: 1000, width: 1920, height: 1280 }], selectionPriority: 1 }
-                );
+                )).toEqual(SELECTS_A);
             });
 
-            it('should select video track with lowest bitrate among equal resolutions', function () {
-                testSelectInitialTrack(
-                    'video',
+            it('selects the video track with the lowest bitrate among equal resolutions', () => {
+                expect(selectInBothOrders(
+                    Constants.VIDEO,
                     { bitrateList: [{ bandwidth: 1000, width: 1920, height: 1280 }] },
                     { bitrateList: [{ bandwidth: 2000, width: 1920, height: 1280 }] }
-                );
+                )).toEqual(SELECTS_A);
             });
 
-            it('should select video track with lowest bitrate among different resolutions', function () {
-                testSelectInitialTrack(
-                    'video',
+            it('selects the video track with the lowest bitrate per pixel among different resolutions', () => {
+                expect(selectInBothOrders(
+                    Constants.VIDEO,
                     { bitrateList: [{ bandwidth: 1000, width: 1920, height: 1280 }] },
                     { bitrateList: [{ bandwidth: 1000, width: 1280, height: 720 }] }
-                );
+                )).toEqual(SELECTS_A);
             });
 
-            it('should not prioritize audio tracks where audioChannelConfig is absent', function () {
-                testSelectInitialTrack(
-                    'audio',
-                    {
-                        bitrateList: [{ bandwidth: 128 }],
-                        audioChannelConfiguration: [{
-                            schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration',
-                            value: '2'
-                        }]
-                    },
+            it('does not prefer an audio track without audioChannelConfiguration', () => {
+                expect(selectInBothOrders(
+                    Constants.AUDIO,
+                    { bitrateList: [{ bandwidth: 128 }], audioChannelConfiguration: [STEREO] },
                     { bitrateList: [{ bandwidth: 96 }] }
-                );
+                )).toEqual(SELECTS_A);
             });
 
-            it('should select audio track with lowest bitrate per full channels (equal channel config)', function () {
-                testSelectInitialTrack(
-                    'audio',
-                    {
-                        bitrateList: [{ bandwidth: 96 }],
-                        audioChannelConfiguration: [{
-                            schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration',
-                            value: '2'
-                        }]
-                    },
-                    {
-                        bitrateList: [{ bandwidth: 128 }],
-                        audioChannelConfiguration: [{
-                            schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration',
-                            value: '2'
-                        }]
-                    }
-                );
+            it('selects the audio track with the lowest bitrate per channel for equal channel configurations', () => {
+                expect(selectInBothOrders(
+                    Constants.AUDIO,
+                    { bitrateList: [{ bandwidth: 96 }], audioChannelConfiguration: [STEREO] },
+                    { bitrateList: [{ bandwidth: 128 }], audioChannelConfiguration: [STEREO] }
+                )).toEqual(SELECTS_A);
             });
 
-            it('should select audio track with lowest bitrate per full channels (different channel config)', function () {
-                testSelectInitialTrack(
-                    'audio',
+            it('selects the audio track with the lowest bitrate per channel for different channel configurations', () => {
+                expect(selectInBothOrders(
+                    Constants.AUDIO,
                     {
                         bitrateList: [{ bandwidth: 2000 }],
-                        audioChannelConfiguration: [{
-                            schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration',
-                            value: '6'
-                        }]
+                        audioChannelConfiguration: [{ schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration', value: '6' }]
                     },
-                    {
-                        bitrateList: [{ bandwidth: 1000 }],
-                        audioChannelConfiguration: [{
-                            schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration',
-                            value: '2'
-                        }]
-                    }
-                );
+                    { bitrateList: [{ bandwidth: 1000 }], audioChannelConfiguration: [STEREO] }
+                )).toEqual(SELECTS_A);
             });
 
-            it('should select audio track with lowest bitrate per full channels (JOC extension)', function () {
-                testSelectInitialTrack(
-                    'audio',
+            it('counts 16 channels for an audio track with the JOC extension', () => {
+                expect(selectInBothOrders(
+                    Constants.AUDIO,
                     {
                         bitrateList: [{ bandwidth: 768 }],
                         audioChannelConfiguration: [{
@@ -1378,177 +876,123 @@ describe('MediaController', function () {
                             value: 'JOC'
                         }]
                     },
-                    {
-                        bitrateList: [{ bandwidth: 128 }],
-                        audioChannelConfiguration: [{
-                            schemeIdUri: 'urn:mpeg:mpegB:cicp:ChannelConfiguration',
-                            value: '2'
-                        }]
-                    }
-                );
+                    { bitrateList: [{ bandwidth: 128 }], audioChannelConfiguration: [STEREO] }
+                )).toEqual(SELECTS_A);
             });
 
-            it('should tie break using "highestBitrate"', function () {
-                testSelectInitialTrack(
-                    'video',
-                    {
-                        bitrateList: [{ bandwidth: 1500, width: 1920, height: 1280 }, {
-                            bandwidth: 1000,
-                            width: 1080,
-                            height: 720
-                        }]
-                    },
-                    { bitrateList: [{ bandwidth: 1000, width: 1080, height: 720 }] }
-                );
+            it('breaks a tie with "highestBitrate"', () => {
+                expect(selectInBothOrders(
+                    Constants.VIDEO,
+                    { bitrateList: [{ bandwidth: 2000, width: 2000, height: 1000 }] },
+                    { bitrateList: [{ bandwidth: 1000, width: 1000, height: 1000 }] }
+                )).toEqual(SELECTS_A);
             });
         });
 
-        describe('"widestRange" mode', function () {
-            beforeEach(function () {
-                settings.update({
-                    streaming: { selectionModeForInitialTrack: Constants.TRACK_SELECTION_MODE_WIDEST_RANGE }
-                });
+        describe('"widestRange" mode', () => {
+            beforeEach(() => {
+                setSelectionMode(Constants.TRACK_SELECTION_MODE_WIDEST_RANGE);
             });
 
-            it('should select track with most bitrates', function () {
-                testSelectInitialTrack(
-                    'video',
+            it('selects the track with the most bitrates', () => {
+                expect(selectInBothOrders(
+                    Constants.VIDEO,
                     { bitrateList: [{ bandwidth: 2000 }, { bandwidth: 1000 }] },
                     { bitrateList: [{ bandwidth: 2000 }] }
-                );
+                )).toEqual(SELECTS_A);
             });
 
-            it('should tie break using "highestBitrate"', function () {
-                testSelectInitialTrack(
-                    'video',
+            it('breaks a tie with "highestBitrate"', () => {
+                expect(selectInBothOrders(
+                    Constants.VIDEO,
                     { bitrateList: [{ bandwidth: 3000 }, { bandwidth: 2000 }] },
                     { bitrateList: [{ bandwidth: 2000 }, { bandwidth: 1000 }] }
-                );
+                )).toEqual(SELECTS_A);
             });
         });
 
-        describe('"lowest startup delay" mode', function () {
-            beforeEach(function () {
-                settings.update({
-                    streaming: { selectionModeForInitialTrack: Constants.TRACK_SELECTION_MODE_LOWEST_STARTUP_DELAY }
-                });
+        describe('"lowestStartupDelay" mode', () => {
+            const BOOTSTRAP_SSP = [{ cadence: 1, sapType: 0 }];
+
+            beforeEach(() => {
+                setSelectionMode(Constants.TRACK_SELECTION_MODE_LOWEST_STARTUP_DELAY);
             });
 
-            it('should select first track if both tracks are identical', function () {
-                testSelectInitialTrack(
-                    'video',
+            it('selects the first track when both tracks are identical', () => {
+                expect(selectInBothOrders(
+                    Constants.VIDEO,
                     { bitrateList: [{ bandwidth: 1000, width: 1920, height: 1280 }] },
                     { bitrateList: [{ bandwidth: 1000, width: 1920, height: 1280 }] }
-                );
+                )).toEqual(SELECTS_FIRST_POSITION);
             });
 
-            it('should select track with highest priority even if SSP track is present', function () {
-                testSelectInitialTrack(
-                    'video',
+            it('selects the track with the highest priority over a track with SSP', () => {
+                expect(selectInBothOrders(
+                    Constants.VIDEO,
                     { bitrateList: [{ bandwidth: 2000, width: 1920, height: 1280 }], selectionPriority: 2 },
                     {
                         bitrateList: [{ bandwidth: 1000, width: 1920, height: 1280 }],
                         selectionPriority: 1,
-                        segmentSequenceProperties: [{
-                            cadence: 1,
-                            sapType: 0
-                        }]
+                        segmentSequenceProperties: BOOTSTRAP_SSP
                     }
-                );
+                )).toEqual(SELECTS_A);
             });
 
-            it('should select track with SSP track', function () {
-                testSelectInitialTrack(
-                    'video',
+            it('selects the track with SSP over a more efficient track without', () => {
+                expect(selectInBothOrders(
+                    Constants.VIDEO,
                     {
-                        bitrateList: [{ bandwidth: 1000, width: 1920, height: 1280 }],
-                        segmentSequenceProperties: [{
-                            cadence: 1,
-                            sapType: 0
-                        }]
+                        bitrateList: [{ bandwidth: 2000, width: 1920, height: 1280 }],
+                        segmentSequenceProperties: BOOTSTRAP_SSP
                     },
-                    { bitrateList: [{ bandwidth: 2000, width: 1920, height: 1280 }] },
-                );
+                    { bitrateList: [{ bandwidth: 1000, width: 1920, height: 1280 }] }
+                )).toEqual(SELECTS_A);
             });
 
-            it('should select right track if both tracks contain SSP but only one has the right cadence', function () {
-                testSelectInitialTrack(
-                    'video',
+            it('selects the track whose SSP has the bootstrap cadence', () => {
+                expect(selectInBothOrders(
+                    Constants.VIDEO,
                     {
                         bitrateList: [{ bandwidth: 1000, width: 1920, height: 1280 }],
-                        segmentSequenceProperties: [{
-                            cadence: 1,
-                            sapType: 0
-                        }]
+                        segmentSequenceProperties: BOOTSTRAP_SSP
                     },
                     {
                         bitrateList: [{ bandwidth: 1000, width: 1920, height: 1280 }],
-                        segmentSequenceProperties: [{
-                            cadence: 4,
-                            sapType: 0
-                        }]
-                    },
-                );
+                        segmentSequenceProperties: [{ cadence: 4, sapType: 0 }]
+                    }
+                )).toEqual(SELECTS_A);
             });
 
-            it('should select the track with the best compression efficiency if both tracks have the right SSP information', function () {
-                testSelectInitialTrack(
-                    'video',
+            it('selects the most efficient track when both tracks have bootstrap SSP', () => {
+                expect(selectInBothOrders(
+                    Constants.VIDEO,
                     {
                         bitrateList: [{ bandwidth: 1000, width: 1920, height: 1280 }],
-                        segmentSequenceProperties: [{
-                            cadence: 1,
-                            sapType: 0
-                        }]
+                        segmentSequenceProperties: BOOTSTRAP_SSP
                     },
                     {
                         bitrateList: [{ bandwidth: 2000, width: 1920, height: 1280 }],
-                        segmentSequenceProperties: [{
-                            cadence: 1,
-                            sapType: 0
-                        }]
-                    },
-                );
+                        segmentSequenceProperties: BOOTSTRAP_SSP
+                    }
+                )).toEqual(SELECTS_A);
             });
-        })
+        });
 
-        describe('custom initial track selection function', function () {
-            beforeEach(function () {
-
-            });
-
-            it('should return the track with the lowest bitrate', function () {
-                settings.update({
-                    streaming: { selectionModeForInitialTrack: Constants.TRACK_SELECTION_MODE_HIGHEST_BITRATE }
+        describe('custom initial track selection function', () => {
+            it('selects the track that the custom function returns', () => {
+                setSelectionMode(Constants.TRACK_SELECTION_MODE_HIGHEST_BITRATE);
+                customParametersModel.setCustomInitialTrackSelectionFunction((tracks) => {
+                    const lowestBitrate = (track) => Math.min(...track.bitrateList.map(({ bandwidth }) => bandwidth));
+                    const lowest = Math.min(...tracks.map(lowestBitrate));
+                    return tracks.filter((track) => lowestBitrate(track) === lowest);
                 });
 
-                function getTrackWithLowestBitrate(trackArr) {
-                    let min = Infinity;
-                    let result = [];
-                    let tmp;
-
-                    trackArr.forEach(function (track) {
-                        tmp = Math.min.apply(Math, track.bitrateList.map(function (obj) {
-                            return obj.bandwidth;
-                        }));
-
-                        if (tmp < min) {
-                            min = tmp;
-                            result = [track];
-                        }
-                    });
-
-                    return result;
-                }
-
-                customParametersModel.setCustomInitialTrackSelectionFunction(getTrackWithLowestBitrate);
-                testSelectInitialTrack(
-                    'video',
+                expect(selectInBothOrders(
+                    Constants.VIDEO,
                     { bitrateList: [{ bandwidth: 1000 }, { bandwidth: 5000 }] },
                     { bitrateList: [{ bandwidth: 2000 }, { bandwidth: 8000 }] }
-                )
+                )).toEqual(SELECTS_A);
             });
         });
     });
-
 });

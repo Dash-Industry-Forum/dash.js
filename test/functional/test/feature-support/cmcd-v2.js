@@ -129,8 +129,9 @@ Utils.getTestvectorsForTestcase(TESTCASE).forEach((item) => {
             }
         });
 
-        it('st is v for VOD', async () => {
+        it('st is l for live and v for VOD', async () => {
             await collector.waitForRequests('segment', 3, TIMEOUTS.REQUEST_COLLECTION);
+            const expectedStreamType = item.type === Constants.CONTENT_TYPES.LIVE ? 'l' : 'v';
 
             const allRequests = collector.getRequests().filter((r) => r.reportingMode === 'query');
             const parsed = allRequests.map((r) => validateCmcdRequest(r.httpRequest, { version: 2 }).data);
@@ -138,7 +139,7 @@ Utils.getTestvectorsForTestcase(TESTCASE).forEach((item) => {
             expect(withSt.length).to.be.greaterThan(0);
 
             for (const data of withSt) {
-                expect(data.st).to.equal('v');
+                expect(data.st).to.equal(expectedStreamType);
             }
         });
 
