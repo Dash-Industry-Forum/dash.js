@@ -11128,9 +11128,42 @@ function DashHandler(config) {
       subNumberOfPartialSegmentToRequest: NaN
     };
   }
+
+  /**
+   * Returns the time for which getSegmentRequestForTime() finds the segment of the given request again.
+   * @param {FragmentRequest} request
+   * @return {number}
+   */
+  function getTimeToRepeatRequest(request) {
+    // The lookup for SegmentBase tolerates half a segment in both directions. The start would return the previous
+    // segment.
+    if (request.representation.segments) {
+      return request.startTime + request.duration / 2;
+    }
+
+    // Use the start, as the new Representation can have shorter segments. The delta gets around rounding issues.
+    return request.startTime + SEGMENT_START_TIME_DELTA;
+  }
+
+  /**
+   * Requests the last segment again, for instance in a different quality after its download was abandoned.
+   * @param {object} mediaInfo
+   * @param {object} representation
+   * @return {FragmentRequest|null}
+   */
   function repeatSegmentRequest(mediaInfo, representation) {
     if (!representation || !representation.segmentInfoType) {
       return null;
+    }
+
+    // For SegmentTimeline the lookup by index returns the segment that follows the last one. Use the time instead,
+    // otherwise we skip a segment and leave a gap in the buffer. Look up the start of the last segment, as the new
+    // Representation can have shorter segments. The delta gets around rounding issues.
+    if (lastSegment && representation.segmentInfoType === _constants_DashConstants_js__WEBPACK_IMPORTED_MODULE_4__["default"].SEGMENT_TIMELINE) {
+      const request = getSegmentRequestForTime(mediaInfo, representation, lastSegment.presentationStartTime + SEGMENT_START_TIME_DELTA);
+      if (request) {
+        return request;
+      }
     }
     const indexToRequest = lastSegment ? lastSegment.index : 0;
     const subNumberOfPartialSegmentToRequest = lastSegment && lastSegment.isPartialSegment && !isNaN(lastSegment.replacementSubNumber) ? lastSegment.replacementSubNumber : NaN;
@@ -11237,6 +11270,7 @@ function DashHandler(config) {
     getSegmentRequestForTime,
     getStreamId,
     getStreamInfo,
+    getTimeToRepeatRequest,
     getType,
     getValidTimeAheadOfTargetTime,
     initialize,
