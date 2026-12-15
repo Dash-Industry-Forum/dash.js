@@ -366,9 +366,26 @@ function DashHandler(config) {
         };
     }
 
+    /**
+     * Requests the last segment again, for instance in a different quality after its download was abandoned.
+     * @param {object} mediaInfo
+     * @param {object} representation
+     * @return {FragmentRequest|null}
+     */
     function repeatSegmentRequest(mediaInfo, representation) {
         if (!representation || !representation.segmentInfoType) {
             return null;
+        }
+
+        // For SegmentTimeline the lookup by index returns the segment that follows the last one. Use the time instead,
+        // otherwise we skip a segment and leave a gap in the buffer.
+        if (lastSegment && representation.segmentInfoType === DashConstants.SEGMENT_TIMELINE) {
+            const request = getSegmentRequestForTime(
+                mediaInfo, representation, lastSegment.presentationStartTime + lastSegment.duration / 2
+            );
+            if (request) {
+                return request;
+            }
         }
 
         const indexToRequest = lastSegment ? lastSegment.index : 0;
