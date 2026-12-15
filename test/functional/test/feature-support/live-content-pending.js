@@ -44,7 +44,9 @@ function addContentWithholdingInterceptor(playerAdapter, removeContent, isWithho
     });
 }
 
-Utils.getTestvectorsForTestcase(TESTCASE).forEach((item) => {
+// Only testvectors that list this testcase by name: the interceptor can withhold content only from a live MPD whose
+// segments are listed in the MPD, e.g. a SegmentTimeline. A duration-based MPD stays unchanged and would play.
+Utils.getTestvectorsForTestcase(TESTCASE, { requireExplicitInclusion: true }).forEach((item) => {
     const mpd = item.url;
 
     Object.keys(CONTENT_REMOVERS).forEach((contentRemoverName) => {
