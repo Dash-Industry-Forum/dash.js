@@ -1043,18 +1043,26 @@ function StreamProcessor(config) {
     }
 
     function _prepareForAbandonQualitySwitch(newRepresentation, oldRepresentation) {
+        const loadingMediaRequests = fragmentModel.getRequests({ state: FragmentModel.FRAGMENT_MODEL_LOADING })
+            .filter((request) => request.type === HTTPRequest.MEDIA_SEGMENT_TYPE);
+
         bufferController.prepareForAbandonQualitySwitch(newRepresentation, oldRepresentation)
             .then(() => {
-                _abandonQualitySwitchPreparationDone();
+                _abandonQualitySwitchPreparationDone(loadingMediaRequests);
             })
             .catch(() => {
-                _abandonQualitySwitchPreparationDone();
+                _abandonQualitySwitchPreparationDone(loadingMediaRequests);
             })
     }
 
-    function _abandonQualitySwitchPreparationDone() {
+    function _abandonQualitySwitchPreparationDone(loadingMediaRequests) {
+        // The segment can finish loading while we prepare the buffer. It is appended then, do not load it again.
+        // A segment that finished before the preparation is repeated, as the preparation clears the append queue.
+        const executedRequests = fragmentModel.getRequests({ state: FragmentModel.FRAGMENT_MODEL_EXECUTED });
+        const finishedDuringPreparation = loadingMediaRequests.some((request) => executedRequests.includes(request));
+
         fragmentModel.abortRequests();
-        shouldRepeatRequest = true;
+        shouldRepeatRequest = !finishedDuringPreparation;
         scheduleController.setShouldCheckPlaybackQuality(false);
         scheduleController.startScheduleTimer();
         qualityChangeInProgress = false;
