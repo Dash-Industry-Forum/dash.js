@@ -34,6 +34,7 @@ describe('MssFragmentMoovProcessor', () => {
         codecPrivateData = nalus(SPS, PPS),
         contentProtection,
         periodDuration = 120,
+        audioSamplingRate = 48000,
         lang,
         adaptationIndex = 0
     } = {}) {
@@ -49,7 +50,7 @@ describe('MssFragmentMoovProcessor', () => {
             width: 1280,
             height: 720,
             audioChannels: 2,
-            audioSamplingRate: 48000,
+            audioSamplingRate,
             bandwidth: 128000,
             adaptation: {
                 type,
@@ -244,11 +245,35 @@ describe('MssFragmentMoovProcessor', () => {
             ]);
         });
 
-        it('writes the sample rate', () => {
-            const mp4a = stsdEntry(generate({ type: 'audio', codecs: 'mp4a.40.2', codecPrivateData: '1190' }));
+        [
+            { audioSamplingRate: 48000, expected: 48000 },
+            { audioSamplingRate: 65535, expected: 65535 },
+            { audioSamplingRate: 65536, expected: 0 },
+            { audioSamplingRate: 96000, expected: 0 },
+            { audioSamplingRate: NaN, expected: 0 },
+            { audioSamplingRate: null, expected: 0 }
+        ].forEach(({ audioSamplingRate, expected }) => {
+            it(`writes the sample rate ${expected} for the sampling rate ${audioSamplingRate}`, () => {
+                const mp4a = stsdEntry(generate({
+                    type: 'audio',
+                    codecs: 'mp4a.40.2',
+                    codecPrivateData: '1190',
+                    audioSamplingRate
+                }));
 
-            // Current behaviour, not the intended one (#5283): the field is 0 instead of 48000.
-            expect(mp4a.sampleRate).toBe(0);
+                expect(mp4a.sampleRate).toBe(expected);
+            });
+        });
+
+        it('writes the sample rate in the sample entry of protected audio', () => {
+            const enca = stsdEntry(generate({
+                type: 'audio',
+                codecs: 'mp4a.40.2',
+                codecPrivateData: '1190',
+                contentProtection: [{ schemeIdUri: 'urn:uuid:9a04f079-9840-4286-ab92-e65be0885f95' }]
+            }));
+
+            expect(enca).toMatchObject({ type: 'enca', sampleRate: 48000 });
         });
     });
 

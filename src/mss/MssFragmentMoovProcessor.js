@@ -455,10 +455,7 @@ function MssFragmentMoovProcessor(config) {
             // AudioSampleEntry fields
             channelCount: toUint(representation.audioChannels),
             sampleSize: 16,
-            // The samplerate field has always been written as 0: the former value (audioSamplingRate << 16) did not
-            // fit the field.
-            // The decoder uses the sampling rate of the AudioSpecificConfig in the esds box.
-            sampleRate: 0,
+            sampleRate: getSampleRate(),
             boxes: [createMPEG4AACESDescriptor()]
         };
 
@@ -468,6 +465,14 @@ function MssFragmentMoovProcessor(config) {
         }
 
         return mp4a;
+    }
+
+    function getSampleRate() {
+        // The samplerate field is a 16.16 number, so a sampling rate of 65536 Hz or more does not fit the field and
+        // is set to 0. The decoder then uses the sampling rate of the AudioSpecificConfig in the esds box.
+        const sampleRate = toUint(representation.audioSamplingRate);
+
+        return sampleRate < 0x10000 ? sampleRate : 0;
     }
 
     function createMPEG4AACESDescriptor() {
