@@ -80,7 +80,6 @@ function CmsdModel() {
 
     let instance,
         logger,
-        _staticParamsDict,
         _dynamicParamsDict;
 
     function setup() {
@@ -93,7 +92,6 @@ function CmsdModel() {
     function setConfig(/*config*/) {}
 
     function _resetInitialSettings() {
-        _staticParamsDict = {};
         _dynamicParamsDict = {};
     }
 
@@ -131,12 +129,10 @@ function CmsdModel() {
         return MEDIATYPE_TO_OBJECTTYPE[mediaType] || CmsdObjectType.OTHER;
     }
 
-    function _getParamValueForObjectType(paramsType, ot, key) {
-        const params = paramsType === CMSD_STATIC ? _staticParamsDict : _dynamicParamsDict;
-        const otParams = params[ot] || {};
-        const streamParams = params[STREAM] || {};
-        const value = otParams[key] || streamParams[key];
-        return value;
+    function _getParamValueForObjectType(ot, key) {
+        const otParams = _dynamicParamsDict[ot] || {};
+        const streamParams = _dynamicParamsDict[STREAM] || {};
+        return otParams[key] !== undefined ? otParams[key] : streamParams[key];
     }
 
     function parseResponseHeaders(responseHeaders, mediaType) {
@@ -149,7 +145,7 @@ function CmsdModel() {
             switch (key) {
                 case CMSD_STATIC_RESPONSE_FIELD_NAME:
                     staticParams = _parseCMSDStatic(value);
-                    eventBus.trigger(Events.CMSD_STATIC_HEADER, staticParams);
+                    eventBus.trigger(Events.CMSD_STATIC_HEADER, { ...staticParams });
                     break;
                 case CMSD_DYNAMIC_RESPONSE_FIELD_NAME:
                     if (!dynamicParams) {
@@ -170,13 +166,9 @@ function CmsdModel() {
         }
 
         // Clear previously received params except persistent ones
-        _clearParams(_staticParamsDict[ot]);
         _clearParams(_dynamicParamsDict[ot]);
 
         // Merge params with previously received params
-        if (staticParams) {
-            _staticParamsDict[ot] = Object.assign(_staticParamsDict[ot] || {}, staticParams);
-        }
         if (dynamicParams) {
             _dynamicParamsDict[ot] = Object.assign(_dynamicParamsDict[ot] || {}, dynamicParams);
         }
@@ -189,26 +181,26 @@ function CmsdModel() {
 
     function getMaxBitrate(type) {
         let ot = _mediaTypetoObjectType(type);
-        let mb = _getParamValueForObjectType(CMSD_DYNAMIC, ot, CMSD_KEYS.MAX_SUGGESTED_BITRATE);
-        return mb ? mb : -1
+        let mb = _getParamValueForObjectType(ot, CMSD_KEYS.MAX_SUGGESTED_BITRATE);
+        return mb !== undefined ? mb : -1
     }
 
     function getEstimatedThroughput(type) {
         let ot = _mediaTypetoObjectType(type);
-        let etp = _getParamValueForObjectType(CMSD_DYNAMIC, ot, CMSD_KEYS.ESTIMATED_THROUGHPUT);
-        return etp ? etp : null
+        let etp = _getParamValueForObjectType(ot, CMSD_KEYS.ESTIMATED_THROUGHPUT);
+        return etp !== undefined ? etp : null
     }
 
     function getResponseDelay(type) {
         let ot = _mediaTypetoObjectType(type);
-        let rd = _getParamValueForObjectType(CMSD_DYNAMIC, ot, CMSD_KEYS.RESPONSE_DELAY);
-        return rd ? rd : null
+        let rd = _getParamValueForObjectType(ot, CMSD_KEYS.RESPONSE_DELAY);
+        return rd !== undefined ? rd : null
     }
 
     function getRoundTripTime(type) {
         let ot = _mediaTypetoObjectType(type);
-        let rd = _getParamValueForObjectType(CMSD_DYNAMIC, ot, CMSD_KEYS.ROUND_TRIP_TIME);
-        return rd ? rd : null
+        let rd = _getParamValueForObjectType(ot, CMSD_KEYS.ROUND_TRIP_TIME);
+        return rd !== undefined ? rd : null
     }
 
     function reset() {
