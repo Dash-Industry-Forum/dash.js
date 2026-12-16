@@ -79,21 +79,34 @@ function XHRLoader() {
             xhr.onprogress = commonMediaRequest.customData.onprogress;
             xhr.onabort = commonMediaRequest.customData.onabort;
             xhr.ontimeout = commonMediaRequest.customData.ontimeout;
+            // Expose the live xhr so callers can suppress onabort before a deliberate abort (e.g. progress timeout)
+            commonMediaRequest.customData.xhr = xhr;
         }
         let body = commonMediaRequest.body || null;
         xhr.send(body);
-        commonMediaRequest.customData.abort = abort.bind(this);
+        // Requests can overlap on one loader, so each request aborts its own xhr and not the latest one
+        const requestXhr = xhr;
+        commonMediaRequest.customData.abort = () => _abortXhr(requestXhr);
         return true;
     }
 
+    /**
+     * Aborts the latest request of this loader
+     */
     function abort() {
         if (xhr) {
-            // Clear most handlers before abort to prevent unwanted callbacks
-            xhr.onloadend = xhr.onerror = xhr.onprogress = xhr.onload = null;
-            // Call abort - this will trigger onabort callback if set
-            xhr.abort();
-            // Clear remaining handlers after abort to prevent memory leaks
-            xhr.onabort = xhr.ontimeout = null;
+            _abortXhr(xhr);
+        }
+    }
+
+    function _abortXhr(requestXhr) {
+        // Clear most handlers before abort to prevent unwanted callbacks
+        requestXhr.onloadend = requestXhr.onerror = requestXhr.onprogress = requestXhr.onload = null;
+        // Call abort - this will trigger onabort callback if set
+        requestXhr.abort();
+        // Clear remaining handlers after abort to prevent memory leaks
+        requestXhr.onabort = requestXhr.ontimeout = null;
+        if (xhr === requestXhr) {
             xhr = null;
         }
     }

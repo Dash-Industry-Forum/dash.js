@@ -197,6 +197,18 @@ function HTTPLoader(cfg) {
                 lastTraceReceivedCount = event.loaded;
             }
 
+            _restartProgressTimeout();
+
+            if (config.progress && event) {
+                config.progress(event);
+            }
+        };
+
+        /**
+         * Restarts the progress timeout. Called for each progress event. FetchLoader also calls it for each chunk,
+         * because it only fires progress events for the first byte and for completed boxes.
+         */
+        const _restartProgressTimeout = function () {
             if (progressTimeout) {
                 clearTimeout(progressTimeout);
                 progressTimeout = null;
@@ -206,13 +218,20 @@ function HTTPLoader(cfg) {
                 progressTimeout = setTimeout(function () {
                     // No more progress => abort request and treat as an error
                     logger.warn('Abort request ' + commonMediaRequest.url + ' due to progress timeout');
-                    loader.abort(commonMediaRequest);
+                    // Suppress onabort on all loader paths first so abort() 
+                    // below doesn't also trigger _onRequestEnd via _onabort
+                    if (commonMediaRequest.customData.xhr) {
+                        commonMediaRequest.customData.xhr.onabort = null;
+                    }
+                    if (commonMediaRequest.customData.abortController) {
+                        commonMediaRequest.customData.abortController.signal.onabort = null;
+                    }
+                    commonMediaRequest.customData.onabort = null;
+                    commonMediaRequest.customData.abort();
+                    // With fetch() the status is already set from the response headers. Report a network error instead
+                    commonMediaResponse.status = 0;
                     _onloadend();
                 }, settings.get().streaming.fragmentRequestProgressTimeout);
-            }
-
-            if (config.progress && event) {
-                config.progress(event);
             }
         };
 
@@ -329,10 +348,21 @@ function HTTPLoader(cfg) {
         const _loadRequest = function (loader, httpRequest, httpResponse) {
             return new Promise((resolve) => {
                 _applyRequestInterceptors(httpRequest).then((_httpRequest) => {
+                    // Interceptors may return a replacement request (e.g. CMCD copies customData).
+                    // The loader installs abort/xhr on the replacement, so ensure these are
+                    // set on the commonMediaRequest so they are available elsewhere.
+                    const index = httpRequests.indexOf(httpRequest);
                     httpRequest = _httpRequest;
+                    commonMediaRequest = httpRequest;
+                    if (index !== -1) {
+                        httpRequests[index] = httpRequest;
+                    }
                     httpResponse.request = httpRequest;
+                    // A replacement request may lack the request object that metrics, resource timing and abort() read
+                    httpRequest.customData.request = requestObject;
                     httpRequest.customData.onloadend = _onloadend;
                     httpRequest.customData.onprogress = _onprogress;
+                    httpRequest.customData.onchunk = _restartProgressTimeout;
                     httpRequest.customData.onabort = _onabort;
                     httpRequest.customData.ontimeout = _ontimeout;
 
@@ -692,7 +722,8 @@ function HTTPLoader(cfg) {
         delayedRequests.forEach(x => clearTimeout(x.delayTimeout));
         delayedRequests = [];
 
-        httpRequests.forEach(req => {
+        // Iterate over a copy: aborting a request calls onabort synchronously, which removes it from httpRequests
+        httpRequests.slice().forEach(req => {
             const reqData = req.customData
             if (!reqData) {
                 return

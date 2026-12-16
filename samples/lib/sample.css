@@ -349,6 +349,23 @@ body {
     border-color: var(--rp-accent-hover);
 }
 
+/* Bootstrap 5.0 has no dark theme for form controls */
+[data-bs-theme="dark"] .form-control,
+[data-bs-theme="dark"] .form-select,
+[data-bs-theme="dark"] .input-group-text {
+    background-color: var(--rp-bg-secondary);
+    border-color: var(--rp-border);
+    color: var(--rp-text);
+}
+
+[data-bs-theme="dark"] .input-group-text {
+    background-color: var(--rp-bg-card-header);
+}
+
+[data-bs-theme="dark"] .btn-outline-secondary:not(:hover) {
+    color: var(--rp-text);
+}
+
 /* ---- HTTP/DRM warning callout ---- */
 .sample-warning {
     border-left: 4px solid var(--rp-warning);

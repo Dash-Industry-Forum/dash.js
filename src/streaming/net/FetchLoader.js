@@ -34,6 +34,11 @@ import Settings from '../../core/Settings.js';
 import Constants from '../constants/Constants.js';
 import Debug from '../../core/Debug.js';
 
+// Fewer gaps between the chunks do not show which of them are idle time
+const MIN_GAPS_FOR_DOWNLOAD_TIME = 3;
+// Gaps up to this multiple of the average gap are download time. The tolerance keeps jitter from counting as idle time
+const GAP_TOLERANCE = 1.25;
+
 /**
  * @module FetchLoader
  * @ignore
@@ -80,9 +85,12 @@ function FetchLoader() {
      * @param {CommonMediaResponse} commonMediaResponse
      */
     function load(commonMediaRequest, commonMediaResponse) {
+        commonMediaRequest.customData.cancelled = false;
+        commonMediaRequest.customData.ended = false;
         const headers = _getHeaders(commonMediaRequest);
         const abortController = _setupAbortMechanism(commonMediaRequest);
         const fetchResourceRequestObject = _getFetchResourceRequestObject(commonMediaRequest, headers, abortController);
+        _startRequestTimeout(commonMediaRequest, commonMediaResponse);
 
         fetch(fetchResourceRequestObject)
             .then((fetchResponse) => {
@@ -94,6 +102,14 @@ function FetchLoader() {
     }
 
     function _handleFetchResponse(fetchResponse, commonMediaRequest, commonMediaResponse) {
+        // Without an AbortController, fetch() still resolves after the request was aborted or timed out. Cancel the
+        // body, otherwise it keeps downloading next to the retry
+        if (commonMediaRequest.customData.cancelled) {
+            fetchResponse.body.cancel().catch(() => {});
+            return;
+        }
+
+        _startRequestTimeout(commonMediaRequest, commonMediaResponse);
         _updateCommonMediaResponseInstance(commonMediaResponse, fetchResponse);
 
         let totalBytesReceived = 0;
@@ -115,6 +131,9 @@ function FetchLoader() {
          * @param done - true if the stream has already given you all its data.
          */
         const _processResult = ({ value, done }) => {
+            if (commonMediaRequest.customData.cancelled) {
+                return;
+            }
 
             if (done) {
                 _handleRequestComplete()
@@ -122,6 +141,10 @@ function FetchLoader() {
             }
 
             if (value && value.length > 0) {
+                _startRequestTimeout(commonMediaRequest, commonMediaResponse);
+                if (commonMediaRequest.customData.onchunk) {
+                    commonMediaRequest.customData.onchunk();
+                }
                 _handleReceivedChunkData(value)
             }
 
@@ -147,6 +170,8 @@ function FetchLoader() {
 
                 commonMediaResponse.data = receivedData.buffer;
             }
+            _clearRequestTimeout(commonMediaRequest);
+            commonMediaRequest.customData.ended = true;
             commonMediaRequest.customData.onloadend();
         }
 
@@ -293,12 +318,19 @@ function FetchLoader() {
     function _readResponseBody(commonMediaRequest, commonMediaResponse, processResult) {
         commonMediaRequest.customData.reader.read()
             .then(processResult)
-            .catch(function () {
+            .catch(() => {
                 _handleFetchError(commonMediaRequest);
             });
     }
 
     function _handleFetchError(commonMediaRequest) {
+        // A deliberate abort or a timeout rejects fetch() or reader.read() as well; that is not a load failure. The
+        // name of the error does not tell them apart: an AbortError can also come from an application's fetch() wrapper
+        if (commonMediaRequest.customData.cancelled) {
+            return;
+        }
+        _clearRequestTimeout(commonMediaRequest);
+        commonMediaRequest.customData.ended = true;
         if (commonMediaRequest.customData.onloadend) {
             commonMediaRequest.customData.onloadend();
         }
@@ -345,6 +377,68 @@ function FetchLoader() {
         return abortController
     }
 
+    /**
+     * Starts or restarts the timeout of the request. The request ends when no data arrives for
+     * commonMediaRequest.timeout: the time restarts with the response headers and with each chunk. Unlike
+     * xhr.timeout, it does not limit the total time, because a low latency request stays open while the encoder still
+     * produces the segment. A value of 0 or less means no timeout.
+     * @param {CommonMediaRequest} commonMediaRequest
+     * @param {CommonMediaResponse} commonMediaResponse
+     * @private
+     */
+    function _startRequestTimeout(commonMediaRequest, commonMediaResponse) {
+        _clearRequestTimeout(commonMediaRequest);
+        if (commonMediaRequest.timeout > 0) {
+            commonMediaRequest.customData.requestTimeoutId = setTimeout(() => {
+                _handleRequestTimeout(commonMediaRequest, commonMediaResponse);
+            }, commonMediaRequest.timeout);
+        }
+    }
+
+    function _clearRequestTimeout(commonMediaRequest) {
+        if (commonMediaRequest.customData.requestTimeoutId) {
+            clearTimeout(commonMediaRequest.customData.requestTimeoutId);
+            commonMediaRequest.customData.requestTimeoutId = null;
+        }
+    }
+
+    /**
+     * Ends a request that ran into its timeout the way an XHR timeout does: no abort event, then ontimeout with a
+     * progress event of 0 and 0, then onloadend. The response becomes a network error (status 0), so HTTPLoader
+     * treats it as a failed request.
+     * @param {CommonMediaRequest} commonMediaRequest
+     * @param {CommonMediaResponse} commonMediaResponse
+     * @private
+     */
+    function _handleRequestTimeout(commonMediaRequest, commonMediaResponse) {
+        const customData = commonMediaRequest.customData;
+        customData.requestTimeoutId = null;
+        if (customData.cancelled) {
+            return;
+        }
+        customData.cancelled = true;
+
+        if (customData.abortController) {
+            customData.abortController.signal.onabort = null;
+            customData.abortController.abort();
+        } else if (customData.reader) {
+            try {
+                customData.reader.cancel();
+            } catch (e) {
+                // throws (TypeError) when the reader was closed already
+            }
+        }
+
+        customData.ended = true;
+        commonMediaResponse.status = 0;
+        if (customData.ontimeout) {
+            customData.ontimeout({ loaded: 0, total: 0, lengthComputable: false });
+        }
+        if (customData.onloadend) {
+            customData.onloadend();
+        }
+    }
+
     function _getFetchResourceRequestObject(commonMediaRequest, headers, abortController) {
         const fetchResourceRequestObject = new Request(commonMediaRequest.url, {
             method: commonMediaRequest.method,
@@ -385,22 +479,38 @@ function FetchLoader() {
     }
 
     /**
-     * Use the AbortController to abort a request
-     * @param request
+     * Use the AbortController to abort a request. Works both as customData.abort(), which is bound to the request,
+     * and as loader.abort(request).
+     * @param {CommonMediaRequest} [request]
      */
-    function abort() {
-        // this = httpRequest (CommonMediaRequest)
-        if (this.customData.abortController) {
-            // For firefox and edge
-            this.customData.abortController.abort();
-        } else if (this.customData.reader) {
-            // For Chrome
-            try {
-                this.customData.reader.cancel();
-                this.onabort();
-            } catch (e) {
-                // throw exceptions (TypeError) when reader was previously closed,
-                // for example, because a network issue
+    function abort(request) {
+        const commonMediaRequest = this && this.customData ? this : request;
+        if (!commonMediaRequest || !commonMediaRequest.customData) {
+            return;
+        }
+        const customData = commonMediaRequest.customData;
+        // Like XHR, aborting a request that already ended (completed, failed, timed out or aborted) fires no events
+        if (customData.ended || customData.cancelled) {
+            return;
+        }
+        customData.cancelled = true;
+        _clearRequestTimeout(commonMediaRequest);
+        if (customData.abortController) {
+            // For devices supporting AbortController
+            customData.abortController.abort();
+        } else {
+            // For those devices that do not support AbortController but have implemented the Streams API
+            // E.g Chrome-v65 and earlier
+            if (customData.reader) {
+                try {
+                    customData.reader.cancel();
+                } catch (e) {
+                    // throw exceptions (TypeError) when reader was previously closed,
+                    // for example, because a network issue
+                }
+            }
+            if (customData.onabort) {
+                customData.onabort();
             }
         }
     }
@@ -410,7 +520,8 @@ function FetchLoader() {
     }
 
     /**
-     * Default throughput calculation
+     * Sums the time between the chunks and leaves out the gaps in which the server had no data to send. Returns null
+     * when there are too few gaps to tell the two apart; the total request time is used then.
      * @param downloadedData
      * @param bytesReceived
      * @returns {number|null}
@@ -419,16 +530,19 @@ function FetchLoader() {
     function calculateDownloadedTime(downloadedData, bytesReceived) {
         try {
             downloadedData = downloadedData.filter(data => data.bytes > ((bytesReceived / 4) / downloadedData.length));
-            if (downloadedData.length > 1) {
+            // n chunks have n - 1 gaps between them
+            const numberOfGaps = downloadedData.length - 1;
+            if (numberOfGaps >= MIN_GAPS_FOR_DOWNLOAD_TIME) {
                 let time = 0;
                 const avgTimeDistance = (downloadedData[downloadedData.length - 1].timestamp -
-                    downloadedData[0].timestamp) / downloadedData.length;
+                    downloadedData[0].timestamp) / numberOfGaps;
+                const maxDownloadGap = avgTimeDistance * GAP_TOLERANCE;
                 downloadedData.forEach((data, index) => {
-                    // To be counted the data has to be over a threshold
+                    // Longer gaps are idle time
                     const next = downloadedData[index + 1];
                     if (next) {
                         const distance = next.timestamp - data.timestamp;
-                        time += distance < avgTimeDistance ? distance : 0;
+                        time += distance <= maxDownloadGap ? distance : 0;
                     }
                 });
                 return time;

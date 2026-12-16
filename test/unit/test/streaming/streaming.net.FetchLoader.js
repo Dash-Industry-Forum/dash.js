@@ -133,7 +133,7 @@ describe('FetchLoader', () => {
             statusText: 'OK',
             url: SEGMENT_URL,
             headers: new Headers(headers),
-            body: { getReader: vi.fn(() => reader) },
+            body: { getReader: vi.fn(() => reader), cancel: vi.fn(() => Promise.resolve()) },
             ...overrides
         };
     }
@@ -191,26 +191,45 @@ describe('FetchLoader', () => {
             expect(downloadTime).toBeLessThan(200);
         });
 
-        it('sums only the gaps between chunks that are shorter than the average gap', () => {
+        it('leaves out gaps that are clearly longer than the average gap', () => {
             const fetchLoader = createUnderTest();
             const downloadedData = toDownloadedData([[100, 100], [110, 100], [120, 100], [200, 100]]);
 
             const downloadTime = fetchLoader.calculateDownloadedTime(downloadedData, 400);
 
-            // Current behaviour, not the intended one (#5290): the threshold divides the span by the 4 chunks, not by
-            // the 3 gaps: (200 - 100) / 4 = 25. The gaps 10 and 10 count, the gap 80 does not
+            // Average gap: (200 - 100) / 3 gaps = 33.3. The gaps 10 and 10 count, the gap 80 does not
             expect(downloadTime).toBe(20);
         });
 
-        it('returns 0 for evenly spaced chunks', () => {
+        it('counts every gap for evenly spaced chunks', () => {
             const fetchLoader = createUnderTest();
             const downloadedData = toDownloadedData([[100, 100], [110, 100], [120, 100], [130, 100]]);
 
             const downloadTime = fetchLoader.calculateDownloadedTime(downloadedData, 400);
 
-            // Current behaviour, not the intended one (#5290): no gap is shorter than the threshold (30 / 4 = 7.5), so
-            // nothing counts, and HTTPLoader falls back to the wall-clock time for a download time of 0
-            expect(downloadTime).toBe(0);
+            // Every gap (10) equals the average gap (30 / 3 = 10)
+            expect(downloadTime).toBe(30);
+        });
+
+        it('counts gaps that are only slightly longer than the average gap', () => {
+            const fetchLoader = createUnderTest();
+            const downloadedData = toDownloadedData([[100, 100], [110, 100], [121, 100], [131, 100], [142, 100]]);
+
+            const downloadTime = fetchLoader.calculateDownloadedTime(downloadedData, 500);
+
+            // Average gap: 42 / 4 = 10.5. The gaps of 11 are jitter, not idle time
+            expect(downloadTime).toBe(42);
+        });
+
+        it('leaves out the idle gaps when they outnumber the download gaps', () => {
+            const fetchLoader = createUnderTest();
+            const downloadedData = toDownloadedData(
+                [[0, 100], [2, 100], [502, 100], [1002, 100], [1004, 100], [1504, 100], [2004, 100]]
+            );
+
+            const downloadTime = fetchLoader.calculateDownloadedTime(downloadedData, 700);
+
+            expect(downloadTime).toBe(4);
         });
 
         it('ignores chunks that carry less than a quarter of the average chunk size', () => {
@@ -225,6 +244,8 @@ describe('FetchLoader', () => {
         [
             { title: 'no chunks', downloadedData: [] },
             { title: 'a single chunk', downloadedData: toDownloadedData([[100, 100]]) },
+            { title: 'two chunks', downloadedData: toDownloadedData([[100, 50], [102, 51]]) },
+            { title: 'three chunks', downloadedData: toDownloadedData([[100, 33], [102, 34], [104, 34]]) },
             { title: 'a single chunk above the size threshold', downloadedData: toDownloadedData([[100, 100], [110, 1]]) }
         ].forEach(({ title, downloadedData }) => {
             it(`returns null for ${title}`, () => {
@@ -310,23 +331,234 @@ describe('FetchLoader', () => {
             expect(request.customData.abort).toBeTypeOf('function');
         });
 
-        it('does not apply the request timeout', async () => {
-            vi.useFakeTimers();
-            const reader = { read: vi.fn(() => new Promise(() => {})), cancel: vi.fn() };
-            stubFetch(createFetchResponse({ reader }));
-            const fetchLoader = createUnderTest();
-            const request = createRequest({ timeout: 100 });
-            request.customData.ontimeout = vi.fn();
+        describe('request timeout', () => {
+            function createStalledReader() {
+                return { read: vi.fn(() => new Promise(() => {})), cancel: vi.fn() };
+            }
 
-            fetchLoader.load(request, {});
-            await vi.advanceTimersByTimeAsync(1000);
-            vi.useRealTimers();
+            it('ends a stalled request like an XHR timeout: ontimeout, then onloadend, no onabort', async () => {
+                vi.useFakeTimers();
+                stubFetch(createFetchResponse({ reader: createStalledReader() }));
+                const fetchLoader = createUnderTest();
+                const request = createRequest({ timeout: 100 });
+                request.customData.ontimeout = vi.fn();
+                const response = {};
 
-            // Current behaviour, not the intended one (#5290): the XHRLoader applies request.timeout
-            // (streaming.fragmentRequestTimeout), the FetchLoader ignores it, so a stalled request never ends
-            expect(reader.read).toHaveBeenCalledOnce();
-            expect(request.customData.ontimeout).not.toHaveBeenCalled();
-            expect(request.customData.onloadend).not.toHaveBeenCalled();
+                fetchLoader.load(request, response);
+                await vi.advanceTimersByTimeAsync(99);
+                expect(request.customData.ontimeout).not.toHaveBeenCalled();
+                await vi.advanceTimersByTimeAsync(1);
+
+                expect(request.customData.ontimeout).toHaveBeenCalledExactlyOnceWith({
+                    loaded: 0,
+                    total: 0,
+                    lengthComputable: false
+                });
+                expect(request.customData.onloadend).toHaveBeenCalledOnce();
+                expect(request.customData.ontimeout).toHaveBeenCalledBefore(request.customData.onloadend);
+                expect(request.customData.onabort).not.toHaveBeenCalled();
+                expect(request.customData.abortController.signal.aborted).toBe(true);
+                expect(response.status).toBe(0);
+            });
+
+            // Delivers one chunk per interval; after the last chunk the stream ends or stalls
+            function createSlowReader({ chunks, interval, stallAtEnd = false }) {
+                let sent = 0;
+                return {
+                    read: vi.fn(() => {
+                        if (sent === chunks && stallAtEnd) {
+                            return new Promise(() => {});
+                        }
+                        const result = sent === chunks ?
+                            { value: undefined, done: true } :
+                            { value: new Uint8Array(4), done: false };
+                        sent++;
+                        return new Promise((resolve) => setTimeout(() => resolve(result), interval));
+                    }),
+                    cancel: vi.fn()
+                };
+            }
+
+            it('does not end a request that takes longer than the timeout while chunks keep arriving', async () => {
+                vi.useFakeTimers();
+                stubFetch(createFetchResponse({ reader: createSlowReader({ chunks: 5, interval: 80 }) }));
+                const fetchLoader = createUnderTest();
+                const request = createRequest({ timeout: 100 });
+                request.customData.ontimeout = vi.fn();
+                const response = {};
+
+                fetchLoader.load(request, response);
+                await vi.advanceTimersByTimeAsync(1000);
+
+                expect(request.customData.ontimeout).not.toHaveBeenCalled();
+                expect(request.customData.onloadend).toHaveBeenCalledOnce();
+                expect(response.status).toBe(200);
+            });
+
+            it('ends a request that stalls after some chunks once no data arrived for the timeout', async () => {
+                vi.useFakeTimers();
+                stubFetch(createFetchResponse({
+                    reader: createSlowReader({ chunks: 2, interval: 80, stallAtEnd: true })
+                }));
+                const fetchLoader = createUnderTest();
+                const request = createRequest({ timeout: 100 });
+                request.customData.ontimeout = vi.fn();
+
+                fetchLoader.load(request, {});
+                await vi.advanceTimersByTimeAsync(259);
+                expect(request.customData.ontimeout).not.toHaveBeenCalled();
+                await vi.advanceTimersByTimeAsync(1);
+
+                expect(request.customData.ontimeout).toHaveBeenCalledOnce();
+                expect(request.customData.onloadend).toHaveBeenCalledOnce();
+            });
+
+            it('restarts the timeout when the response headers arrive', async () => {
+                vi.useFakeTimers();
+                vi.stubGlobal('fetch', vi.fn(() => new Promise((resolve) => {
+                    setTimeout(() => resolve(createFetchResponse({ reader: createStalledReader() })), 80);
+                })));
+                const fetchLoader = createUnderTest();
+                const request = createRequest({ timeout: 100 });
+                request.customData.ontimeout = vi.fn();
+
+                fetchLoader.load(request, {});
+                await vi.advanceTimersByTimeAsync(179);
+                expect(request.customData.ontimeout).not.toHaveBeenCalled();
+                await vi.advanceTimersByTimeAsync(1);
+
+                expect(request.customData.ontimeout).toHaveBeenCalledOnce();
+            });
+
+            it('ends a request whose response headers never arrive', async () => {
+                vi.useFakeTimers();
+                vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})));
+                const fetchLoader = createUnderTest();
+                const request = createRequest({ timeout: 100 });
+                request.customData.ontimeout = vi.fn();
+
+                fetchLoader.load(request, {});
+                await vi.advanceTimersByTimeAsync(100);
+
+                expect(request.customData.ontimeout).toHaveBeenCalledOnce();
+                expect(request.customData.onloadend).toHaveBeenCalledOnce();
+            });
+
+            it('cancels the reader when the browser has no abort controller', async () => {
+                vi.useFakeTimers();
+                vi.stubGlobal('AbortController', undefined);
+                const reader = createStalledReader();
+                stubFetch(createFetchResponse({ reader }));
+                const fetchLoader = createUnderTest();
+                const request = createRequest({ timeout: 100 });
+                request.customData.ontimeout = vi.fn();
+
+                fetchLoader.load(request, {});
+                await vi.advanceTimersByTimeAsync(100);
+
+                expect(reader.cancel).toHaveBeenCalledOnce();
+                expect(request.customData.ontimeout).toHaveBeenCalledOnce();
+                expect(request.customData.onloadend).toHaveBeenCalledOnce();
+                expect(request.customData.onabort).not.toHaveBeenCalled();
+            });
+
+            it('cancels a response that arrives after the timeout when the browser has no abort controller', async () => {
+                vi.useFakeTimers();
+                vi.stubGlobal('AbortController', undefined);
+                let resolveFetch;
+                vi.stubGlobal('fetch', vi.fn(() => new Promise((resolve) => {
+                    resolveFetch = resolve;
+                })));
+                const fetchResponse = createFetchResponse();
+                const fetchLoader = createUnderTest();
+                const request = createRequest({ timeout: 100 });
+                const response = {};
+
+                fetchLoader.load(request, response);
+                await vi.advanceTimersByTimeAsync(100);
+                resolveFetch(fetchResponse);
+                await vi.advanceTimersByTimeAsync(0);
+
+                expect(fetchResponse.body.getReader).not.toHaveBeenCalled();
+                expect(fetchResponse.body.cancel).toHaveBeenCalledOnce();
+                expect(response.status).toBe(0);
+                expect(request.customData.onloadend).toHaveBeenCalledOnce();
+            });
+
+            it('ends the request once when fetch() rejects after the timeout and the browser has no abort controller', async () => {
+                vi.useFakeTimers();
+                vi.stubGlobal('AbortController', undefined);
+                vi.stubGlobal('fetch', vi.fn(() => new Promise((resolve, reject) => {
+                    setTimeout(() => reject(new TypeError('Failed to fetch')), 150);
+                })));
+                const fetchLoader = createUnderTest();
+                const request = createRequest({ timeout: 100 });
+
+                fetchLoader.load(request, {});
+                await vi.advanceTimersByTimeAsync(100);
+                expect(request.customData.onloadend).toHaveBeenCalledOnce();
+                await vi.advanceTimersByTimeAsync(100);
+
+                expect(request.customData.onloadend).toHaveBeenCalledOnce();
+            });
+
+            it('does not fire after the request completed', async () => {
+                vi.useFakeTimers();
+                stubFetch(createFetchResponse({ reader: createReader([{ bytes: new Uint8Array(4) }]) }));
+                const fetchLoader = createUnderTest();
+                const request = createRequest({ timeout: 100 });
+                request.customData.ontimeout = vi.fn();
+
+                fetchLoader.load(request, {});
+                await vi.advanceTimersByTimeAsync(1000);
+
+                expect(request.customData.ontimeout).not.toHaveBeenCalled();
+                expect(request.customData.onloadend).toHaveBeenCalledOnce();
+            });
+
+            it('does not fire after the request was aborted', async () => {
+                vi.useFakeTimers();
+                stubFetch(createFetchResponse({ reader: createStalledReader() }));
+                const fetchLoader = createUnderTest();
+                const request = createRequest({ timeout: 100 });
+                request.customData.ontimeout = vi.fn();
+
+                fetchLoader.load(request, {});
+                await vi.advanceTimersByTimeAsync(10);
+                request.customData.abort();
+                await vi.advanceTimersByTimeAsync(1000);
+
+                expect(request.customData.ontimeout).not.toHaveBeenCalled();
+                expect(request.customData.onloadend).not.toHaveBeenCalled();
+            });
+
+            it('does not fire after a network error', async () => {
+                vi.useFakeTimers();
+                vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new TypeError('Failed to fetch'))));
+                const fetchLoader = createUnderTest();
+                const request = createRequest({ timeout: 100 });
+                request.customData.ontimeout = vi.fn();
+
+                fetchLoader.load(request, {});
+                await vi.advanceTimersByTimeAsync(1000);
+
+                expect(request.customData.ontimeout).not.toHaveBeenCalled();
+                expect(request.customData.onloadend).toHaveBeenCalledOnce();
+            });
+
+            it.each([0, undefined])('applies no timeout when the timeout is %s', async (timeout) => {
+                vi.useFakeTimers();
+                stubFetch(createFetchResponse({ reader: createStalledReader() }));
+                const fetchLoader = createUnderTest();
+                const request = createRequest({ timeout });
+                request.customData.ontimeout = vi.fn();
+
+                fetchLoader.load(request, {});
+                await vi.advanceTimersByTimeAsync(60000);
+
+                expect(request.customData.ontimeout).not.toHaveBeenCalled();
+                expect(request.customData.onloadend).not.toHaveBeenCalled();
+            });
         });
     });
 
@@ -411,6 +643,52 @@ describe('FetchLoader', () => {
             expect(request.customData.onloadend).toHaveBeenCalledOnce();
             expect(finalProgressEvent(request)).toBeUndefined();
             expect(response.data).toBeUndefined();
+        });
+    });
+
+    describe('AbortError without a call to abort()', () => {
+        const createAbortError = () => new DOMException('External cancellation', 'AbortError');
+
+        it('calls onloadend when fetch() rejects', async () => {
+            vi.stubGlobal('fetch', vi.fn(() => Promise.reject(createAbortError())));
+            const request = createRequest({ timeout: 0 });
+
+            createUnderTest().load(request, {});
+
+            await vi.waitFor(() => expect(request.customData.onloadend).toHaveBeenCalledOnce());
+            expect(request.customData.onabort).not.toHaveBeenCalled();
+        });
+
+        it('calls onloadend when the response stream fails', async () => {
+            stubFetch(new Response(new ReadableStream({
+                start: (controller) => controller.error(createAbortError())
+            })));
+            const request = createRequest({ timeout: 0 });
+
+            createUnderTest().load(request, {});
+
+            await vi.waitFor(() => expect(request.customData.onloadend).toHaveBeenCalledOnce());
+            expect(request.customData.onabort).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('errors without a reason', () => {
+        it('calls onloadend when fetch() rejects without a reason', async () => {
+            vi.stubGlobal('fetch', vi.fn(() => Promise.reject()));
+            const request = createRequest();
+
+            createUnderTest().load(request, {});
+
+            await vi.waitFor(() => expect(request.customData.onloadend).toHaveBeenCalledOnce());
+        });
+
+        it('calls onloadend when the response stream errors without a reason', async () => {
+            stubFetch(new Response(new ReadableStream({ start: (controller) => controller.error() })));
+            const request = createRequest();
+
+            createUnderTest().load(request, {});
+
+            await vi.waitFor(() => expect(request.customData.onloadend).toHaveBeenCalledOnce());
         });
     });
 
@@ -561,10 +839,11 @@ describe('FetchLoader', () => {
             const reader = createReader([
                 { bytes: createBox('mdat', 100) },
                 { bytes: createBox('mdat', 100) },
+                { bytes: createBox('mdat', 100) },
                 { bytes: createBox('mdat', 100) }
             ]);
             const read = reader.read.getMockImplementation();
-            const times = [100, 110, 200];
+            const times = [100, 110, 120, 200];
             reader.read.mockImplementation(() => {
                 now = times.shift() ?? now;
                 return read();
@@ -577,9 +856,8 @@ describe('FetchLoader', () => {
             await loadUntilEnd(fetchLoader, request);
             vi.unstubAllGlobals();
 
-            // Current behaviour, not the intended one (#5290): the threshold divides the span by the 3 chunks, not by
-            // the 2 gaps: (200 - 100) / 3 = 33.3. Only the gap of 10 counts
-            expect(finalProgressEvent(request).time).toBe(10);
+            // Average gap: (200 - 100) / 3 gaps = 33.3. The gaps of 10 count, the gap of 80 does not
+            expect(finalProgressEvent(request).time).toBe(20);
         });
     });
 
@@ -729,6 +1007,75 @@ describe('FetchLoader', () => {
     });
 
     describe('abort', () => {
+        it('does nothing after the request completed', async () => {
+            stubFetch(createFetchResponse({ reader: createReader([{ bytes: new Uint8Array(4) }]) }));
+            const fetchLoader = createUnderTest();
+            const request = createRequest();
+            await loadUntilEnd(fetchLoader, request);
+
+            request.customData.abort();
+
+            expect(request.customData.abortController.signal.aborted).toBe(false);
+            expect(request.customData.onabort).not.toHaveBeenCalled();
+        });
+
+        it('does not call onloadend when fetch() rejects after an abort and the browser has no abort controller', async () => {
+            vi.stubGlobal('AbortController', undefined);
+            let rejectFetch;
+            vi.stubGlobal('fetch', vi.fn(() => new Promise((resolve, reject) => {
+                rejectFetch = reject;
+            })));
+            const fetchLoader = createUnderTest();
+            const request = createRequest();
+            fetchLoader.load(request, {});
+
+            request.customData.abort();
+            rejectFetch(new TypeError('Failed to fetch'));
+            await new Promise((resolve) => setTimeout(resolve, 0));
+
+            expect(request.customData.onloadend).not.toHaveBeenCalled();
+        });
+
+        it('does nothing after the request failed', async () => {
+            vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new TypeError('Failed to fetch'))));
+            const fetchLoader = createUnderTest();
+            const request = createRequest();
+            await loadUntilEnd(fetchLoader, request);
+
+            request.customData.abort();
+
+            expect(request.customData.abortController.signal.aborted).toBe(false);
+            expect(request.customData.onabort).not.toHaveBeenCalled();
+        });
+
+        it('does nothing after the request timed out', async () => {
+            vi.useFakeTimers();
+            stubFetch(createFetchResponse({ reader: { read: vi.fn(() => new Promise(() => {})), cancel: vi.fn() } }));
+            const fetchLoader = createUnderTest();
+            const request = createRequest({ timeout: 100 });
+            fetchLoader.load(request, {});
+            await vi.advanceTimersByTimeAsync(100);
+            request.customData.onabort.mockClear();
+
+            request.customData.abort();
+
+            expect(request.customData.onabort).not.toHaveBeenCalled();
+        });
+
+        it('does nothing without abort controller after the request completed', async () => {
+            vi.stubGlobal('AbortController', undefined);
+            const reader = createReader([{ bytes: new Uint8Array(4) }]);
+            stubFetch(createFetchResponse({ reader }));
+            const fetchLoader = createUnderTest();
+            const request = createRequest();
+            await loadUntilEnd(fetchLoader, request);
+
+            request.customData.abort();
+
+            expect(reader.cancel).not.toHaveBeenCalled();
+            expect(request.customData.onabort).not.toHaveBeenCalled();
+        });
+
         it('aborts the abort controller, which calls onabort and aborts the fetch request', async () => {
             const fetchStub = stubFetch(createFetchResponse());
             const fetchLoader = createUnderTest();
@@ -754,9 +1101,7 @@ describe('FetchLoader', () => {
             request.customData.abort();
 
             expect(reader.cancel).toHaveBeenCalledOnce();
-            // Current behaviour, not the intended one (#5290): abort() calls this.onabort() on the request instead of
-            // this.customData.onabort(); the TypeError is swallowed, so onabort is never called
-            expect(request.customData.onabort).not.toHaveBeenCalled();
+            expect(request.customData.onabort).toHaveBeenCalledOnce();
         });
 
         it('swallows the error when cancelling a closed reader fails', async () => {
@@ -776,30 +1121,58 @@ describe('FetchLoader', () => {
             expect(request.onabort).not.toHaveBeenCalled();
         });
 
-        it('does nothing when the browser has no abort controller and the body is not being read yet', () => {
+        it('calls onabort and cancels the late response when the browser has no abort controller and no headers arrived', async () => {
             vi.stubGlobal('AbortController', undefined);
-            vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})));
+            let resolveFetch;
+            vi.stubGlobal('fetch', vi.fn(() => new Promise((resolve) => {
+                resolveFetch = resolve;
+            })));
+            const fetchResponse = createFetchResponse();
             const fetchLoader = createUnderTest();
-            const request = createRequest({ onabort: vi.fn() });
+            const request = createRequest();
             fetchLoader.load(request, {});
 
             request.customData.abort();
 
-            expect(request.onabort).not.toHaveBeenCalled();
-            expect(request.customData.onabort).not.toHaveBeenCalled();
+            expect(request.customData.onabort).toHaveBeenCalledOnce();
+            resolveFetch(fetchResponse);
+            await vi.waitFor(() => expect(fetchResponse.body.cancel).toHaveBeenCalledOnce());
+            expect(fetchResponse.body.getReader).not.toHaveBeenCalled();
+            expect(request.customData.onloadend).not.toHaveBeenCalled();
         });
 
-        it('throws when called on the loader with the request as argument', () => {
+        it('calls onabort once when a request is aborted twice and the browser has no abort controller', async () => {
+            vi.stubGlobal('AbortController', undefined);
+            const reader = { read: vi.fn(() => new Promise(() => {})), cancel: vi.fn() };
+            stubFetch(createFetchResponse({ reader }));
+            const fetchLoader = createUnderTest();
+            const request = createRequest();
+            fetchLoader.load(request, {});
+            await vi.waitFor(() => expect(request.customData.reader).toBe(reader));
+
+            request.customData.abort();
+            request.customData.abort();
+
+            expect(reader.cancel).toHaveBeenCalledOnce();
+            expect(request.customData.onabort).toHaveBeenCalledOnce();
+        });
+
+        it('aborts the request when called on the loader with the request as argument', () => {
             stubFetch(createFetchResponse());
             const fetchLoader = createUnderTest();
             const request = createRequest();
             fetchLoader.load(request, {});
 
-            // Current behaviour, not the intended one (#5290): abort() reads the request from `this`, but the
-            // HTTPLoader progress timeout calls loader.abort(commonMediaRequest), which throws and skips its onloadend
-            // call
-            expect(() => fetchLoader.abort(request)).toThrow(TypeError);
-            expect(request.customData.abortController.signal.aborted).toBe(false);
+            fetchLoader.abort(request);
+
+            expect(request.customData.abortController.signal.aborted).toBe(true);
+            expect(request.customData.onabort).toHaveBeenCalledOnce();
+        });
+
+        it('does nothing when called on the loader without a request', () => {
+            const fetchLoader = createUnderTest();
+
+            expect(() => fetchLoader.abort()).not.toThrow();
         });
     });
 
