@@ -1,7 +1,5 @@
 import { describe, it, beforeEach, expect, vi } from 'vite-plus/test';
-import ISOBoxer from 'codem-isoboxer';
 import MssFragmentMoofProcessor from '../../../../src/mss/MssFragmentMoofProcessor.js';
-import MssFragmentProcessor from '../../../../src/mss/MssFragmentProcessor.js';
 import MssErrors from '../../../../src/mss/errors/MssErrors.js';
 import EventBus from '../../../../src/core/EventBus.js';
 import MediaPlayerEvents from '../../../../src/streaming/MediaPlayerEvents.js';
@@ -13,7 +11,10 @@ import {
     addSepiffBox,
     addTfrfBox,
     addTfxdBox,
-    buildFragment
+    buildFragment,
+    readBoxes,
+    SEPIFF_USER_TYPE,
+    TFRF_USER_TYPE
 } from '../../helpers/MssFragmentBuilder.js';
 
 describe('MssFragmentMoofProcessor', () => {
@@ -31,7 +32,6 @@ describe('MssFragmentMoofProcessor', () => {
         return MssFragmentMoofProcessor(context).create({
             dashMetrics,
             playbackController,
-            ISOBoxer,
             eventBus,
             debug: new DebugMock(),
             errHandler
@@ -100,8 +100,6 @@ describe('MssFragmentMoofProcessor', () => {
         dashMetrics = { getCurrentDVRInfo: vi.fn(() => null), addDVRInfo: vi.fn() };
         playbackController = { isPaused: vi.fn(() => false), getTime: vi.fn(() => 1000), updateCurrentTime: vi.fn() };
         manifestInfo = { isDynamic: true };
-        // Registers the uuid (tfxd, tfrf, sepiff), saio, saiz and senc box processors in codem-isoboxer
-        MssFragmentProcessor(context).create({ ISOBoxer, debug: new DebugMock(), eventBus, errHandler });
     });
 
     describe('convertFragment', () => {
@@ -119,17 +117,17 @@ describe('MssFragmentMoofProcessor', () => {
 
                 createUnderTest().convertFragment(e, streamProcessor);
 
-                const isoFile = ISOBoxer.parseBuffer(e.response);
-                const tfhd = isoFile.fetch('tfhd');
-                const trun = isoFile.fetch('trun');
-                expect(tfhd.track_ID).toBe(3);
+                const fragment = readBoxes(e.response);
+                const tfhd = fragment.find('tfhd');
+                const trun = fragment.find('trun');
+                expect(tfhd.trackId).toBe(3);
                 expect(tfhd.flags & 0x000001).toBe(0);
                 expect(tfhd.flags & 0x020000).toBe(0x020000);
-                expect(tfhd.base_data_offset).toBeUndefined();
-                expect(isoFile.fetch('traf').boxes.map((box) => box.type)).toEqual(['tfhd', 'tfdt', 'trun']);
+                expect(tfhd.baseDataOffset).toBeUndefined();
+                expect(fragment.childTypes('traf')).toEqual(['tfhd', 'tfdt', 'trun']);
                 expect(trun.flags & 0x000001).toBe(1);
-                expect(trun.data_offset).toBe(isoFile.fetch('moof').size + 8);
-                expect(Array.from(new Uint8Array(e.response, trun.data_offset, 4))).toEqual([0xA0, 0xA1, 0xA2, 0xA3]);
+                expect(trun.dataOffset).toBe(fragment.size(['moof']) + 8);
+                expect(Array.from(new Uint8Array(e.response, trun.dataOffset, 4))).toEqual([0xA0, 0xA1, 0xA2, 0xA3]);
             });
 
             it('adds a tfdt box after the tfhd box with the request start time when the fragment has none', () => {
@@ -138,12 +136,9 @@ describe('MssFragmentMoofProcessor', () => {
 
                 createUnderTest().convertFragment(e, streamProcessor);
 
-                const isoFile = ISOBoxer.parseBuffer(e.response);
-                const tfdt = isoFile.fetch('tfdt');
-                expect(tfdt.version).toBe(1);
-                expect(tfdt.flags).toBe(0);
-                expect(tfdt.baseMediaDecodeTime).toBe(123456789);
-                expect(isoFile.fetch('traf').boxes.map((box) => box.type)).toEqual(['tfhd', 'tfdt', 'trun']);
+                const fragment = readBoxes(e.response);
+                expect(fragment.find('tfdt')).toEqual({ type: 'tfdt', version: 1, flags: 0, baseMediaDecodeTime: 123456789 });
+                expect(fragment.childTypes('traf')).toEqual(['tfhd', 'tfdt', 'trun']);
             });
 
             it('keeps an existing tfdt box', () => {
@@ -152,7 +147,7 @@ describe('MssFragmentMoofProcessor', () => {
 
                 createUnderTest().convertFragment(e, streamProcessor);
 
-                expect(ISOBoxer.parseBuffer(e.response).fetch('tfdt').baseMediaDecodeTime).toBe(ts(1000));
+                expect(readBoxes(e.response).find('tfdt').baseMediaDecodeTime).toBe(ts(1000));
             });
         });
 
@@ -213,6 +208,18 @@ describe('MssFragmentMoofProcessor', () => {
 
                 expect(streamProcessor.timeline[2]).toEqual({ t: ts(4), d: ts(2), tManifest: ts(1004) });
                 expect(dashMetrics.addDVRInfo).toHaveBeenCalledWith('video', 1000, manifestInfo, { start: 0, end: 4 });
+            });
+
+            it('reads the 32-bit fields of a tfrf box of version 0', () => {
+                const streamProcessor = createStreamProcessor({ segments: [[0, 2], [2, 2]] });
+                const response = buildFragment({
+                    baseMediaDecodeTime: ts(2),
+                    addBoxes: (traf) => addTfrfBox(traf, { version: 0, entries: [[ts(4), ts(3)]] })
+                });
+
+                createUnderTest().convertFragment(createEvent(response, { startTime: 2 }), streamProcessor);
+
+                expect(timelineInSeconds(streamProcessor.timeline)).toEqual([[0, 2], [2, 2], [4, 3]]);
             });
 
             it('ignores a tfrf box without entries', () => {
@@ -381,7 +388,7 @@ describe('MssFragmentMoofProcessor', () => {
                 createUnderTest().convertFragment(e, streamProcessor);
 
                 expect(timelineInSeconds(streamProcessor.timeline)).toEqual([[0, 2]]);
-                expect(ISOBoxer.parseBuffer(e.response).fetch('tfrf')).toBeNull();
+                expect(readBoxes(e.response).findUuid(TFRF_USER_TYPE)).toBeNull();
             });
 
             describe('start-over (timeShiftBufferDepth set to the initial duration)', () => {
@@ -503,19 +510,29 @@ describe('MssFragmentMoofProcessor', () => {
                     addSepiffBox(traf, { entries: [{ iv: IV_1 }, { iv: IV_2 }] });
                 });
 
-                const isoFile = ISOBoxer.parseBuffer(response);
-                expect(isoFile.fetch('traf').boxes.map((box) => box.type)).toEqual(['tfhd', 'tfdt', 'trun', 'senc', 'saio', 'saiz']);
-                expect(isoFile.fetch('sepiff')).toBeNull();
-                const senc = isoFile.fetch('senc');
-                expect(senc.usertype).toBeUndefined();
-                expect(senc.sample_count).toBe(2);
-                expect(Array.from(senc.entry[1].InitializationVector)).toEqual(IV_2);
-                const saiz = isoFile.fetch('saiz');
-                expect(saiz).toMatchObject({ version: 0, flags: 0, default_sample_info_size: 8, sample_count: 2 });
-                const saio = isoFile.fetch('saio');
-                expect(saio).toMatchObject({ version: 0, flags: 0, entry_count: 1 });
+                const fragment = readBoxes(response);
+                expect(fragment.childTypes('traf')).toEqual(['tfhd', 'tfdt', 'trun', 'senc', 'saio', 'saiz']);
+                expect(fragment.findUuid(SEPIFF_USER_TYPE)).toBeNull();
+                expect(fragment.find('senc')).toEqual({
+                    type: 'senc',
+                    version: 0,
+                    flags: 0,
+                    ivSize: undefined,
+                    entries: [{ iv: IV_1 }, { iv: IV_2 }]
+                });
+                expect(fragment.find('saiz')).toEqual({
+                    type: 'saiz',
+                    version: 0,
+                    flags: 0,
+                    defaultSampleInfoSize: 8,
+                    sampleCount: 2,
+                    sampleInfoSizes: []
+                });
+                const saio = fragment.find('saio');
+                expect(saio).toMatchObject({ version: 0, flags: 0 });
+                expect(saio.offsets).toHaveLength(1);
                 // saio points from the start of the moof (default-base-is-moof) to the first IV
-                expect(Array.from(new Uint8Array(response, saio.offset[0], 8))).toEqual(IV_1);
+                expect(Array.from(new Uint8Array(response, saio.offsets[0], 8))).toEqual(IV_1);
             });
 
             it('sets the sample info size per sample for sub-sample encryption', () => {
@@ -526,15 +543,18 @@ describe('MssFragmentMoofProcessor', () => {
                     });
                 });
 
-                const isoFile = ISOBoxer.parseBuffer(response);
-                const saiz = isoFile.fetch('saiz');
-                expect(saiz.default_sample_info_size).toBe(0);
-                expect(saiz.sample_info_size).toEqual([16, 22]);
-                expect(isoFile.fetch('senc').entry[1].clearAndCryptedData).toEqual([
-                    { BytesOfClearData: 10, BytesOfEncryptedData: 100 },
-                    { BytesOfClearData: 5, BytesOfEncryptedData: 50 }
-                ]);
-                expect(Array.from(new Uint8Array(response, isoFile.fetch('saio').offset[0], 8))).toEqual(IV_1);
+                const fragment = readBoxes(response);
+                const saiz = fragment.find('saiz');
+                expect(saiz.defaultSampleInfoSize).toBe(0);
+                expect(saiz.sampleInfoSizes).toEqual([16, 22]);
+                expect(fragment.find('senc')).toMatchObject({
+                    flags: 2,
+                    entries: [
+                        { iv: IV_1, subsamples: [[10, 100]] },
+                        { iv: IV_2, subsamples: [[10, 100], [5, 50]] }
+                    ]
+                });
+                expect(Array.from(new Uint8Array(response, fragment.find('saio').offsets[0], 8))).toEqual(IV_1);
             });
 
             it('keeps existing saio and saiz boxes and updates the saio offset to the senc box', () => {
@@ -544,16 +564,15 @@ describe('MssFragmentMoofProcessor', () => {
                     addSepiffBox(traf, { entries: [{ iv: IV_1 }, { iv: IV_2 }] });
                 });
 
-                const isoFile = ISOBoxer.parseBuffer(response);
-                expect(isoFile.fetch('traf').boxes.map((box) => box.type)).toEqual(['tfhd', 'tfdt', 'trun', 'saio', 'saiz', 'senc']);
-                expect(Array.from(new Uint8Array(response, isoFile.fetch('saio').offset[0], 8))).toEqual(IV_1);
+                const fragment = readBoxes(response);
+                expect(fragment.childTypes('traf')).toEqual(['tfhd', 'tfdt', 'trun', 'saio', 'saiz', 'senc']);
+                expect(Array.from(new Uint8Array(response, fragment.find('saio').offsets[0], 8))).toEqual(IV_1);
             });
 
             it('does not add saio and saiz boxes to a clear fragment', () => {
                 const response = convertProtectedFragment();
 
-                const isoFile = ISOBoxer.parseBuffer(response);
-                expect(isoFile.fetch('traf').boxes.map((box) => box.type)).toEqual(['tfhd', 'tfdt', 'trun']);
+                expect(readBoxes(response).childTypes('traf')).toEqual(['tfhd', 'tfdt', 'trun']);
             });
 
             it('updates the saio offset to the senc box of a CENC fragment', () => {
@@ -563,23 +582,36 @@ describe('MssFragmentMoofProcessor', () => {
                     addSaioBox(traf, { offsets: [0] });
                 });
 
-                const isoFile = ISOBoxer.parseBuffer(response);
-                expect(isoFile.fetch('traf').boxes.map((box) => box.type)).toEqual(['tfhd', 'tfdt', 'trun', 'senc', 'saiz', 'saio']);
-                expect(Array.from(new Uint8Array(response, isoFile.fetch('saio').offset[0], 8))).toEqual(IV_1);
+                const fragment = readBoxes(response);
+                expect(fragment.childTypes('traf')).toEqual(['tfhd', 'tfdt', 'trun', 'senc', 'saiz', 'saio']);
+                expect(Array.from(new Uint8Array(response, fragment.find('saio').offsets[0], 8))).toEqual(IV_1);
             });
 
-            it('rewrites the saio offset of a fragment without senc box', () => {
+            it('keeps the version and the aux_info_type fields of an existing saio box', () => {
+                const response = convertProtectedFragment((traf) => {
+                    addSencBox(traf, { entries: [{ iv: IV_1 }, { iv: IV_2 }] });
+                    addSaizBox(traf, { defaultSize: 8, sampleCount: 2 });
+                    addSaioBox(traf, {
+                        version: 1,
+                        flags: 1,
+                        offsets: [0],
+                        auxInfoType: 0x63656E63,
+                        auxInfoTypeParameter: 7
+                    });
+                });
+
+                const saio = readBoxes(response).find('saio');
+                expect(saio).toMatchObject({ version: 1, flags: 1, auxInfoType: 0x63656E63, auxInfoTypeParameter: 7 });
+                expect(Array.from(new Uint8Array(response, saio.offsets[0], 8))).toEqual(IV_1);
+            });
+
+            it('keeps the saio offset of a fragment without senc box', () => {
                 const response = convertProtectedFragment((traf) => {
                     addSaizBox(traf, { defaultSize: 8, sampleCount: 2 });
                     addSaioBox(traf, { offsets: [1000] });
                 });
 
-                const isoFile = ISOBoxer.parseBuffer(response);
-                const moof = isoFile.fetch('moof');
-                const trafOffset = moof.boxes[0].size + 8;
-                // Current behaviour, not the intended one (#5283): without a senc box the saio offset is overwritten
-                // with the end of the traf box + 16 instead of being kept.
-                expect(isoFile.fetch('saio').offset[0]).toBe(trafOffset + isoFile.fetch('traf').size + 16);
+                expect(readBoxes(response).find('saio').offsets).toEqual([1000]);
             });
         });
     });

@@ -1,8 +1,9 @@
 import { describe, it, beforeEach, expect, vi } from 'vite-plus/test';
-import ISOBoxer from 'codem-isoboxer';
+import { createDefaultWriterConfig, writeIsoBoxes } from '@svta/cml-iso-bmff';
 import MssFragmentMoovProcessor from '../../../../src/mss/MssFragmentMoovProcessor.js';
 import MssErrors from '../../../../src/mss/errors/MssErrors.js';
 import Constants from '../../../../src/streaming/constants/Constants.js';
+import { readBoxes } from '../../helpers/MssFragmentBuilder.js';
 
 describe('MssFragmentMoovProcessor', () => {
     const TIMESCALE = 10000000;
@@ -18,13 +19,11 @@ describe('MssFragmentMoovProcessor', () => {
 
     const toHex = (bytes) => bytes.map((byte) => byte.toString(16).padStart(2, '0')).join('').toUpperCase();
     const nalus = (...units) => units.map((unit) => '00000001' + toHex(unit)).join('');
-    const fourCC = (str) => str.split('').reduce((code, char) => (code << 8) | char.charCodeAt(0), 0) >>> 0;
 
     function createUnderTest(overrides = {}) {
         return MssFragmentMoovProcessor(context).create({
             protectionController,
             constants: Constants,
-            ISOBoxer,
             ...overrides
         });
     }
@@ -63,31 +62,30 @@ describe('MssFragmentMoovProcessor', () => {
 
     function generate(representationOptions, overrides) {
         const moov = createUnderTest(overrides).generateMoov(createRepresentation(representationOptions));
-        return ISOBoxer.parseBuffer(moov);
+        return readBoxes(moov);
     }
 
-    function stsdEntry(isoFile) {
-        return isoFile.fetch('stsd').entries[0];
+    function stsdEntry(init) {
+        return init.find('stsd').boxes[0];
     }
 
-    // encv/enca: codem-isoboxer reads the codec configuration and the sinf box as one data field
-    function parseSinf(data) {
-        return ISOBoxer.parseBuffer(data.slice().buffer);
+    function writeBox(box) {
+        return writeIsoBoxes([box], createDefaultWriterConfig()).buffer;
     }
 
     function createPsshBox(systemId, data) {
-        const isoFile = ISOBoxer.createFile();
-        const pssh = ISOBoxer.createFullBox('pssh', isoFile);
-        pssh.SystemID = systemId;
-        pssh.DataSize = data.length;
-        pssh.Data = data;
-        return isoFile.write();
+        return writeBox({
+            type: 'pssh',
+            version: 0,
+            flags: 0,
+            systemId: new Uint8Array(systemId),
+            kid: [],
+            data: new Uint8Array(data)
+        });
     }
 
     function createFreeBox() {
-        const isoFile = ISOBoxer.createFile();
-        ISOBoxer.createBox('free', isoFile);
-        return isoFile.write();
+        return writeBox({ type: 'free', data: new Uint8Array(0) });
     }
 
     beforeEach(() => {
@@ -106,60 +104,65 @@ describe('MssFragmentMoovProcessor', () => {
         });
 
         it('writes an ftyp box with the iso6 brand', () => {
-            const ftyp = generate().fetch('ftyp');
-
-            expect(ftyp.major_brand).toBe('iso6');
-            expect(ftyp.minor_version).toBe(1);
-            expect(ftyp.compatible_brands).toEqual(['isom', 'iso6', 'msdh']);
+            expect(generate().find('ftyp')).toEqual({
+                type: 'ftyp',
+                majorBrand: 'iso6',
+                minorVersion: 1,
+                compatibleBrands: ['isom', 'iso6', 'msdh']
+            });
         });
 
         it('writes the box structure of a video track', () => {
-            const isoFile = generate();
+            const init = generate();
 
-            expect(isoFile.boxes.map((box) => box.type)).toEqual(['ftyp', 'moov']);
-            expect(isoFile.fetch('moov').boxes.map((box) => box.type)).toEqual(['mvhd', 'trak', 'mvex']);
-            expect(isoFile.fetch('minf').boxes.map((box) => box.type)).toEqual(['vmhd', 'dinf', 'stbl']);
-            expect(isoFile.fetch('stbl').boxes.map((box) => box.type)).toEqual(['stts', 'stsc', 'stco', 'stsz', 'stsd']);
-            expect(isoFile.fetch('dref').entries.map((entry) => [entry.type, entry.flags])).toEqual([['url ', 1]]);
+            expect(init.boxes.map((box) => box.type)).toEqual(['ftyp', 'moov']);
+            expect(init.childTypes('moov')).toEqual(['mvhd', 'trak', 'mvex']);
+            expect(init.childTypes('trak')).toEqual(['tkhd', 'mdia']);
+            expect(init.childTypes('mdia')).toEqual(['mdhd', 'hdlr', 'minf']);
+            expect(init.childTypes('minf')).toEqual(['vmhd', 'dinf', 'stbl']);
+            expect(init.childTypes('stbl')).toEqual(['stts', 'stsc', 'stco', 'stsz', 'stsd']);
+            expect(init.find('dref').boxes.map((entry) => [entry.type, entry.flags])).toEqual([['url ', 1]]);
         });
 
         it('writes the timescale, the period duration and the track id derived from the adaptation index', () => {
-            const isoFile = generate({ adaptationIndex: 2, periodDuration: 120.5 });
+            const init = generate({ adaptationIndex: 2, periodDuration: 120.5 });
 
-            expect(isoFile.fetch('mvhd')).toMatchObject({
+            expect(init.find('mvhd')).toMatchObject({
                 version: 1,
                 timescale: TIMESCALE,
                 duration: 1205000000,
-                next_track_ID: 4
+                nextTrackId: 4
             });
-            expect(isoFile.fetch('tkhd')).toMatchObject({
+            expect(init.find('tkhd')).toMatchObject({
                 version: 1,
                 flags: 7,
-                track_ID: 3,
+                trackId: 3,
                 duration: 1205000000,
                 width: 1280,
                 height: 720
             });
-            expect(isoFile.fetch('mdhd')).toMatchObject({ version: 1, timescale: TIMESCALE, duration: 1205000000 });
-            expect(isoFile.fetch('trex')).toMatchObject({ track_ID: 3, default_sample_description_index: 1 });
+            expect(init.find('mdhd')).toMatchObject({ version: 1, timescale: TIMESCALE, duration: 1205000000 });
+            expect(init.find('trex')).toMatchObject({ trackId: 3, defaultSampleDescriptionIndex: 1 });
         });
 
         it('writes the duration of a live period (infinite duration)', () => {
-            const isoFile = generate({ periodDuration: Infinity });
+            const init = generate({ periodDuration: Infinity });
 
-            // Current behaviour, not the intended one (#5283): the code sets 0xFFFFFFFFFFFFFFFF (all 1s) but that value
-            // is not representable as a Number, so codem-isoboxer writes 0.
-            expect(isoFile.fetch('mvhd').duration).toBe(0);
-            expect(isoFile.fetch('tkhd').duration).toBe(0);
-            expect(isoFile.fetch('mdhd').duration).toBe(0);
+            // Current behaviour, not the intended one (#5283): the duration of a live period is written as 0, not as
+            // 0xFFFFFFFFFFFFFFFF (all 1s).
+            expect(init.find('mvhd').duration).toBe(0);
+            expect(init.find('tkhd').duration).toBe(0);
+            expect(init.find('mdhd').duration).toBe(0);
         });
 
         [
             { lang: undefined, expected: 'und' },
-            { lang: 'fra', expected: 'fra' }
+            { lang: 'fra', expected: 'fra' },
+            { lang: 'fr', expected: 'und' },
+            { lang: 'FRA', expected: 'und' }
         ].forEach(({ lang, expected }) => {
             it(`writes the language ${expected} for the adaptation language ${lang}`, () => {
-                expect(generate({ lang }).fetch('mdhd').language).toBe(expected);
+                expect(generate({ lang }).find('mdhd').language).toBe(expected);
             });
         });
 
@@ -169,15 +172,11 @@ describe('MssFragmentMoovProcessor', () => {
             { type: 'text', codecs: 'stpp', handler: 'meta', mediaHeader: undefined, entries: [] }
         ].forEach(({ type, codecs, handler, mediaHeader, entries }) => {
             it(`writes the handler, media header and sample entries of a ${type} track`, () => {
-                const isoFile = generate({ type, codecs, codecPrivateData: '1190' });
+                const init = generate({ type, codecs, codecPrivateData: '1190' });
 
-                expect(isoFile.fetch('hdlr').handler_type).toBe(handler);
-                expect(isoFile.fetch('hdlr').name).toBe(`${type}_0`);
-                expect(isoFile.fetch('minf').boxes.map((box) => box.type)).toEqual(
-                    mediaHeader ? [mediaHeader, 'dinf', 'stbl'] : ['dinf', 'stbl']
-                );
-                expect(isoFile.fetch('stsd').entry_count).toBe(entries.length);
-                expect(isoFile.fetch('stsd').entries.map((entry) => entry.type)).toEqual(entries);
+                expect(init.find('hdlr')).toMatchObject({ handlerType: handler, name: `${type}_0` });
+                expect(init.childTypes('minf')).toEqual(mediaHeader ? [mediaHeader, 'dinf', 'stbl'] : ['dinf', 'stbl']);
+                expect(init.childTypes('stsd')).toEqual(entries);
             });
         });
 
@@ -206,11 +205,12 @@ describe('MssFragmentMoovProcessor', () => {
             expect(avc1).toMatchObject({
                 width: 1280,
                 height: 720,
-                data_reference_index: 1,
-                frame_count: 1,
+                dataReferenceIndex: 1,
+                frameCount: 1,
                 depth: 0x18
             });
-            expect(Array.from(avc1.config)).toEqual([
+            expect(avc1.boxes).toHaveLength(1);
+            expect(Array.from(avc1.boxes[0].bytes)).toEqual([
                 0, 0, 0, 27, 0x61, 0x76, 0x63, 0x43, // size, 'avcC'
                 1, 0x4D, 0x40, 0x1F, // configurationVersion, profile, compatibility and level from the SPS
                 0xFF, // lengthSizeMinusOne = 3
@@ -222,7 +222,10 @@ describe('MssFragmentMoovProcessor', () => {
         it('writes an empty avcC box when the codec private data has no SPS and PPS', () => {
             const avc1 = stsdEntry(generate({ codecPrivateData: '' }));
 
-            expect(Array.from(avc1.config)).toEqual([0, 0, 0, 15, 0x61, 0x76, 0x63, 0x43, 1, 0, 0, 0, 0xFF, 0xE0, 0]);
+            expect(Array.from(avc1.boxes[0].bytes)).toEqual([
+                0, 0, 0, 15, 0x61, 0x76, 0x63, 0x43, // size, 'avcC'
+                1, 0, 0, 0, 0xFF, 0xE0, 0 // no SPS and no PPS
+            ]);
         });
     });
 
@@ -230,8 +233,9 @@ describe('MssFragmentMoovProcessor', () => {
         it('writes the channel count and the esds box with the AudioSpecificConfig', () => {
             const mp4a = stsdEntry(generate({ type: 'audio', codecs: 'mp4a.40.2', codecPrivateData: '1190', adaptationIndex: 1 }));
 
-            expect(mp4a).toMatchObject({ channelcount: 2, samplesize: 16, data_reference_index: 1 });
-            expect(Array.from(mp4a.esds)).toEqual([
+            expect(mp4a).toMatchObject({ channelCount: 2, sampleSize: 16, dataReferenceIndex: 1 });
+            expect(mp4a.boxes).toHaveLength(1);
+            expect(Array.from(mp4a.boxes[0].bytes)).toEqual([
                 0, 0, 0, 36, 0x65, 0x73, 0x64, 0x73, 0, 0, 0, 0, // size, 'esds', version and flags
                 0x03, 22, 0, 2, 0, // ES_Descriptor, ES_ID = track id 2
                 0x04, 17, 0x40, 0x15, 0xFF, 0xFF, 0xFF, // DecoderConfigDescriptor: AAC, audio stream
@@ -243,9 +247,8 @@ describe('MssFragmentMoovProcessor', () => {
         it('writes the sample rate', () => {
             const mp4a = stsdEntry(generate({ type: 'audio', codecs: 'mp4a.40.2', codecPrivateData: '1190' }));
 
-            // Current behaviour, not the intended one (#5283): the sample rate is shifted by 16 bits before it is
-            // written as a 16.16 fixed-point value, so the integer part overflows and the field is 0 instead of 48000.
-            expect(mp4a.samplerate).toBe(0);
+            // Current behaviour, not the intended one (#5283): the field is 0 instead of 48000.
+            expect(mp4a.sampleRate).toBe(0);
         });
     });
 
@@ -255,33 +258,34 @@ describe('MssFragmentMoovProcessor', () => {
         }
 
         [
-            { type: 'video', codecs: 'avc1.4D401F', entryType: 'encv', configField: 'config', format: 'avc1' },
-            { type: 'audio', codecs: 'mp4a.40.2', entryType: 'enca', configField: 'esds', format: 'mp4a' }
-        ].forEach(({ type, codecs, entryType, configField, format }) => {
+            { type: 'video', codecs: 'avc1.4D401F', entryType: 'encv', configType: 'avcC', format: 'avc1' },
+            { type: 'audio', codecs: 'mp4a.40.2', entryType: 'enca', configType: 'esds', format: 'mp4a' }
+        ].forEach(({ type, codecs, entryType, configType, format }) => {
             it(`writes an ${entryType} sample entry with a cenc sinf box for ${type}`, () => {
-                const isoFile = generate({ type, codecs, codecPrivateData: '1190', contentProtection: protectedContent() });
+                const init = generate({ type, codecs, codecPrivateData: '1190', contentProtection: protectedContent() });
 
-                const entry = stsdEntry(isoFile);
+                const entry = stsdEntry(init);
                 expect(entry.type).toBe(entryType);
-                const sinf = parseSinf(entry[configField]);
-                expect(sinf.fetch('sinf').boxes.map((box) => box.type)).toEqual(['frma', 'schm', 'schi']);
-                expect(sinf.fetch('frma').data_format).toBe(fourCC(format));
-                expect(sinf.fetch('schm')).toMatchObject({ scheme_type: fourCC('cenc'), scheme_version: 0x00010000 });
-                expect(sinf.fetch('tenc')).toMatchObject({ default_IsEncrypted: 1, default_IV_size: 8, default_KID: KID });
+                expect(entry.boxes.map((box) => box.type)).toEqual([configType, 'sinf']);
+                expect(init.childTypes('sinf')).toEqual(['frma', 'schm', 'schi']);
+                expect(init.find('frma').dataFormat).toBe(format);
+                expect(init.find('schm')).toMatchObject({ schemeType: 'cenc', schemeVersion: 0x00010000 });
+                expect(init.find('tenc')).toMatchObject({ defaultIsProtected: 1, defaultPerSampleIvSize: 8 });
+                expect(Array.from(init.find('tenc').defaultKid)).toEqual(KID);
             });
         });
 
         it('writes a zero default KID when the content protection has no KID', () => {
-            const isoFile = generate({ contentProtection: protectedContent(null) });
+            const init = generate({ contentProtection: protectedContent(null) });
 
-            expect(parseSinf(stsdEntry(isoFile).config).fetch('tenc').default_KID).toEqual(new Array(16).fill(0));
+            expect(Array.from(init.find('tenc').defaultKid)).toEqual(new Array(16).fill(0));
         });
 
         it('writes a zero default KID when the content protection list is empty', () => {
-            const isoFile = generate({ contentProtection: [] });
+            const init = generate({ contentProtection: [] });
 
-            expect(stsdEntry(isoFile).type).toBe('encv');
-            expect(parseSinf(stsdEntry(isoFile).config).fetch('tenc').default_KID).toEqual(new Array(16).fill(0));
+            expect(stsdEntry(init).type).toBe('encv');
+            expect(Array.from(init.find('tenc').defaultKid)).toEqual(new Array(16).fill(0));
         });
 
         it('appends the pssh boxes of the supported key systems to the moov box', () => {
@@ -292,25 +296,27 @@ describe('MssFragmentMoovProcessor', () => {
                 { initData: createFreeBox() }
             ]);
 
-            const isoFile = generate({ contentProtection });
+            const init = generate({ contentProtection });
 
             expect(protectionController.getSupportedKeySystemMetadataFromContentProtection)
                 .toHaveBeenCalledWith(contentProtection);
-            expect(isoFile.fetch('moov').boxes.map((box) => box.type)).toEqual(['mvhd', 'trak', 'mvex', 'pssh']);
-            expect(isoFile.fetch('pssh')).toMatchObject({ SystemID: WIDEVINE_SYSTEM_ID, DataSize: 2, Data: [0x12, 0x10] });
+            expect(init.childTypes('moov')).toEqual(['mvhd', 'trak', 'mvex', 'pssh']);
+            const pssh = init.find('pssh');
+            expect(Array.from(pssh.systemId)).toEqual(WIDEVINE_SYSTEM_ID);
+            expect(Array.from(pssh.data)).toEqual([0x12, 0x10]);
         });
 
         it('writes no pssh box without a protection controller', () => {
-            const isoFile = generate({ contentProtection: protectedContent() }, { protectionController: undefined });
+            const init = generate({ contentProtection: protectedContent() }, { protectionController: undefined });
 
-            expect(stsdEntry(isoFile).type).toBe('encv');
-            expect(isoFile.fetch('pssh')).toBeNull();
+            expect(stsdEntry(init).type).toBe('encv');
+            expect(init.find('pssh')).toBeNull();
         });
 
         it('does not query the protection controller for clear content', () => {
-            const isoFile = generate();
+            const init = generate();
 
-            expect(stsdEntry(isoFile).type).toBe('avc1');
+            expect(stsdEntry(init).type).toBe('avc1');
             expect(protectionController.getSupportedKeySystemMetadataFromContentProtection).not.toHaveBeenCalled();
         });
     });

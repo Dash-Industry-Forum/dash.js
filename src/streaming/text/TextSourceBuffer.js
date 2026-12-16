@@ -35,8 +35,9 @@ import BoxParser from '../utils/BoxParser.js';
 import CustomTimeRanges from '../utils/CustomTimeRanges.js';
 import FactoryMaker from '../../core/FactoryMaker.js';
 import Debug from '../../core/Debug.js';
+import Utils from '../../core/Utils.js';
 import EmbeddedTextHtmlRender from './EmbeddedTextHtmlRender.js';
-import ISOBoxer from 'codem-isoboxer';
+import { readIsoBoxes, readPayl, readSttg } from '@svta/cml-iso-bmff';
 import EventBus from '../../core/EventBus.js';
 import Events from '../../core/events/Events.js';
 import MediaPlayerEvents from '../MediaPlayerEvents.js';
@@ -44,6 +45,14 @@ import DashJSError from '../vo/DashJSError.js';
 import Errors from '../../core/errors/Errors.js';
 import { Cta608Parser, extractCta608DataFromSample } from '@svta/cml-608';
 import DashConstants from '../../dash/constants/DashConstants.js';
+
+// Readers of the boxes of a WebVTT sample. The vttc box is a container box and needs no reader.
+const VTT_READ_CONFIG = {
+    readers: {
+        payl: readPayl,
+        sttg: readSttg
+    }
+};
 
 function TextSourceBuffer(config) {
     const errHandler = config.errHandler;
@@ -348,8 +357,8 @@ function TextSourceBuffer(config) {
             const start = timestampOffset + sampleStart / timescale;
             const end = start + sample.duration / timescale;
             instance.buffered.add(start, end);
-            const dataView = new DataView(bytes, sample.offset, sample.subSizes[0]);
-            let ccContent = ISOBoxer.Utils.dataViewToString(dataView, Constants.UTF8);
+            const sampleBytes = new Uint8Array(bytes, sample.offset, sample.subSizes[0]);
+            let ccContent = Utils.uint8ArrayToString(sampleBytes);
             const images = [];
             let subOffset = sample.offset + sample.subSizes[0];
 
@@ -395,11 +404,11 @@ function TextSourceBuffer(config) {
             const end = start + sample.duration / timescale;
             instance.buffered.add(start, end);
             const sampleData = bytes.slice(sample.offset, sample.offset + sample.size);
-            // There are boxes inside the sampleData, so we need a ISOBoxer to get at it.
-            const sampleBoxes = ISOBoxer.parseBuffer(sampleData);
+            // There are boxes inside the sampleData, so we need to read them to get at it.
+            const sampleBoxes = readIsoBoxes(sampleData, VTT_READ_CONFIG);
 
-            for (j = 0; j < sampleBoxes.boxes.length; j++) {
-                const box1 = sampleBoxes.boxes[j];
+            for (j = 0; j < sampleBoxes.length; j++) {
+                const box1 = sampleBoxes[j];
                 logger.debug('VTT box1: ' + box1.type);
                 if (box1.type === 'vtte') {
                     continue; //Empty box
@@ -417,7 +426,7 @@ function TextSourceBuffer(config) {
                         if (box2.type === 'payl') {
                             entry.start = sample.cts / timescale;
                             entry.end = (sample.cts + sample.duration) / timescale;
-                            entry.data = box2.cue_text;
+                            entry.data = box2.cueText;
                         }
 
                         // The styling information
@@ -448,8 +457,7 @@ function TextSourceBuffer(config) {
         let result,
             ccContent;
 
-        const dataView = new DataView(bytes, 0, bytes.byteLength);
-        ccContent = ISOBoxer.Utils.dataViewToString(dataView, Constants.UTF8);
+        ccContent = Utils.uint8ArrayToString(new Uint8Array(bytes));
 
         try {
             result = _getParser(codecType).parse(ccContent, 0);
