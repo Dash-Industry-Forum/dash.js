@@ -420,7 +420,7 @@ function DefaultProtectionModel(config) {
 
     function _closeKeySessionInternal(sessionToken) {
         if (!sessionToken || !sessionToken.session) {
-            return Promise.resolve;
+            return Promise.resolve();
         }
         const session = sessionToken.session;
 
