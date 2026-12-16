@@ -52,7 +52,6 @@ import EventBus from '../../core/EventBus.js';
 import Events from '../../core/events/Events.js';
 import FactoryMaker from '../../core/FactoryMaker.js';
 import GapController from '../controllers/GapController.js';
-import ISOBoxer from 'codem-isoboxer';
 import ManifestLoader from '../ManifestLoader.js';
 import ManifestModel from '../models/ManifestModel.js';
 import ManifestUpdater from '../ManifestUpdater.js';
@@ -586,7 +585,6 @@ function MediaPlayerWiring() {
                 debug: debug,
                 initSegmentType: HTTPRequest.INIT_SEGMENT_TYPE,
                 BASE64: BASE64,
-                ISOBoxer: ISOBoxer,
                 settings: state.settings
             });
         }

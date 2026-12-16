@@ -31,6 +31,7 @@
 
 import IsoBox from '../vo/IsoBox.js';
 import FactoryMaker from '../../core/FactoryMaker.js';
+import { filterIsoBoxes, findIsoBox } from '@svta/cml-iso-bmff';
 
 function IsoFile() {
 
@@ -43,11 +44,11 @@ function IsoFile() {
      * @memberof IsoFile#
      */
     function getBox(type) {
-        if (!type || !parsedIsoFile || !parsedIsoFile.boxes || (parsedIsoFile.boxes.length === 0) || typeof parsedIsoFile.fetch !== 'function') {
+        if (!type || !hasBoxes()) {
             return null;
         }
 
-        return convertToDashIsoBox(parsedIsoFile.fetch(type));
+        return convertToDashIsoBox(findIsoBox(parsedIsoFile.boxes, (box) => box.type === type));
     }
 
     /**
@@ -56,28 +57,15 @@ function IsoFile() {
      * @memberof IsoFile#
      */
     function getBoxes(type) {
-        let boxes = [];
-
-        if (!type || !parsedIsoFile || typeof parsedIsoFile.fetchAll !== 'function') {
-            return boxes;
+        if (!type || !hasBoxes()) {
+            return [];
         }
 
-        let boxData = parsedIsoFile.fetchAll(type);
-        let box;
-
-        for (let i = 0, ln = boxData.length; i < ln; i++) {
-            box = convertToDashIsoBox(boxData[i]);
-
-            if (box) {
-                boxes.push(box);
-            }
-        }
-
-        return boxes;
+        return filterIsoBoxes(parsedIsoFile.boxes, (box) => box.type === type).map(convertToDashIsoBox);
     }
 
     /**
-     * @param {string} value
+     * @param {object} value - The parsed file: an object with the list of the top boxes in its boxes field
      * @memberof IsoFile#
      */
     function setData(value) {
@@ -89,14 +77,15 @@ function IsoFile() {
      * @memberof IsoFile#
      */
     function getLastBox() {
-        if (!parsedIsoFile || !parsedIsoFile.boxes || !parsedIsoFile.boxes.length) {
+        if (!hasBoxes()) {
             return null;
         }
 
-        let type = parsedIsoFile.boxes[parsedIsoFile.boxes.length - 1].type;
-        let boxes = getBoxes(type);
+        return convertToDashIsoBox(parsedIsoFile.boxes[parsedIsoFile.boxes.length - 1]);
+    }
 
-        return boxes.length > 0 ? boxes[boxes.length - 1] : null;
+    function hasBoxes() {
+        return !!parsedIsoFile && Array.isArray(parsedIsoFile.boxes) && parsedIsoFile.boxes.length > 0;
     }
 
     function convertToDashIsoBox(boxData) {
@@ -104,13 +93,7 @@ function IsoFile() {
             return null;
         }
 
-        let box = new IsoBox(boxData);
-
-        if (boxData.hasOwnProperty('_incomplete')) {
-            box.isComplete = !boxData._incomplete;
-        }
-
-        return box;
+        return new IsoBox(boxData);
     }
 
     instance = {

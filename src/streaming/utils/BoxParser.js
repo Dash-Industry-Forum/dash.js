@@ -33,9 +33,40 @@ import Debug from '../../core/Debug.js';
 import IsoFile from './IsoFile.js';
 import FactoryMaker from '../../core/FactoryMaker.js';
 import Utils from '../../core/Utils.js';
-import ISOBoxer from 'codem-isoboxer';
+import {
+    createIsoBoxReadCursor,
+    readChildBoxes,
+    readEmsg,
+    readFourCc,
+    readIsoBoxSize,
+    readMdhd,
+    readMfhd,
+    readPrft,
+    readSidx,
+    readSubs,
+    readTfdt,
+    readTfhd,
+    readTrun,
+    readUint32,
+    readWideUint
+} from '@svta/cml-iso-bmff';
 
 import IsoBoxSearchInfo from '../vo/IsoBoxSearchInfo.js';
+
+// Readers of the boxes that the player uses. A container box (moov, moof, traf, ...) needs no reader.
+const READ_CONFIG = {
+    readers: {
+        emsg: readEmsg,
+        mdhd: readMdhd,
+        mfhd: readMfhd,
+        prft: readPrft,
+        sidx: readSidx,
+        subs: readSubs,
+        tfdt: readTfdt,
+        tfhd: readTfhd,
+        trun: readTrun
+    }
+};
 
 function BoxParser(/*config*/) {
 
@@ -57,16 +88,51 @@ function BoxParser(/*config*/) {
             return null;
         }
 
-        if (data.fileStart === undefined) {
-            data.fileStart = 0;
-        }
-
-        let parsedFile = ISOBoxer.parseBuffer(data);
         let dashIsoFile = IsoFile(context).create();
 
-        dashIsoFile.setData(parsedFile);
+        dashIsoFile.setData({ boxes: _readBoxes(data) });
 
         return dashIsoFile;
+    }
+
+    /**
+     * Reads the boxes and adds the offset and the size to each top box. If the data ends inside a top box, then the
+     * list ends with the type, the offset and the size of this box, flagged as incomplete.
+     * @param {ArrayBuffer|ArrayBufferView} data
+     * @returns {object[]}
+     * @private
+     */
+    function _readBoxes(data) {
+        const cursor = createIsoBoxReadCursor(data, READ_CONFIG);
+        const end = cursor.end;
+        let boxes;
+
+        try {
+            boxes = readChildBoxes(cursor);
+        } catch (e) {
+            logger.warn('Failed to parse ISO BMFF boxes: ' + e.message);
+            return [];
+        }
+
+        let offset = 0;
+        for (let i = 0; i < boxes.length; i++) {
+            boxes[i].offset = offset;
+            boxes[i].size = readIsoBoxSize(cursor.view, offset, end);
+            offset += boxes[i].size;
+        }
+
+        // 8 = size (uint32) + type (4 characters)
+        if (end - offset >= 8) {
+            cursor.pos = offset;
+            let size = readUint32(cursor);
+            const type = readFourCc(cursor);
+            if (size === 1 && end - offset >= 16) {
+                size = readWideUint(cursor, 8); // largesize
+            }
+            boxes.push({ type, offset, size, incomplete: true });
+        }
+
+        return boxes;
     }
 
     /**

@@ -33,8 +33,12 @@
  * @ignore
  */
 class IsoBox {
+    /**
+     * @param {object} boxData - A box that BoxParser returns: a box of @svta/cml-iso-bmff. A top box also has its
+     * offset and its size.
+     */
     constructor(boxData) {
-        this.offset = boxData._offset;
+        this.offset = boxData.offset;
         this.type = boxData.type;
         this.size = boxData.size;
         this.boxes = [];
@@ -43,21 +47,21 @@ class IsoBox {
                 this.boxes.push(new IsoBox(boxData.boxes[i]));
             }
         }
-        this.isComplete = true;
+        this.isComplete = !boxData.incomplete;
 
         switch (boxData.type) {
             case 'sidx':
                 this.timescale = boxData.timescale;
-                this.earliest_presentation_time = boxData.earliest_presentation_time;
-                this.first_offset = boxData.first_offset;
+                this.earliest_presentation_time = boxData.earliestPresentationTime;
+                this.first_offset = boxData.firstOffset;
                 this.references = boxData.references;
                 if (boxData.references) {
                     this.references = [];
                     for (let i = 0; i < boxData.references.length; i++) {
                         let reference = {
-                            reference_type: boxData.references[i].reference_type,
-                            referenced_size: boxData.references[i].referenced_size,
-                            subsegment_duration: boxData.references[i].subsegment_duration
+                            reference_type: boxData.references[i].referenceType,
+                            referenced_size: boxData.references[i].referencedSize,
+                            subsegment_duration: boxData.references[i].subsegmentDuration
                         };
                         this.references.push(reference);
                     }
@@ -68,29 +72,48 @@ class IsoBox {
                 this.version = boxData.version === 1 ? 1 : 0;
                 this.value = boxData.value;
                 this.timescale = boxData.timescale;
-                this.scheme_id_uri = boxData.scheme_id_uri;
+                this.scheme_id_uri = boxData.schemeIdUri;
                 this.presentation_time_delta = boxData.version === 1
-                    ? boxData.presentation_time
-                    : boxData.presentation_time_delta;
-                this.event_duration = boxData.event_duration;
-                this.message_data = boxData.message_data;
+                    ? boxData.presentationTime
+                    : boxData.presentationTimeDelta;
+                this.event_duration = boxData.eventDuration;
+                this.message_data = boxData.messageData;
                 break;
             case 'mdhd':
                 this.timescale = boxData.timescale;
                 break;
             case 'mfhd':
-                this.sequence_number = boxData.sequence_number;
+                this.sequence_number = boxData.sequenceNumber;
                 break;
             case 'subs':
-                this.entry_count = boxData.entry_count;
-                this.entries = boxData.entries;
+                if (boxData.entries) {
+                    this.entry_count = boxData.entries.length;
+                    this.entries = [];
+                    for (let i = 0; i < boxData.entries.length; i++) {
+                        let subsamples = boxData.entries[i].subsamples;
+                        let entry = {
+                            sample_delta: boxData.entries[i].sampleDelta,
+                            subsample_count: subsamples.length,
+                            subsamples: []
+                        };
+                        for (let j = 0; j < subsamples.length; j++) {
+                            entry.subsamples.push({
+                                subsample_size: subsamples[j].subsampleSize,
+                                subsample_priority: subsamples[j].subsamplePriority,
+                                discardable: subsamples[j].discardable,
+                                codec_specific_parameters: subsamples[j].codecSpecificParameters
+                            });
+                        }
+                        this.entries.push(entry);
+                    }
+                }
                 break;
             case 'tfhd':
-                this.base_data_offset = boxData.base_data_offset;
-                this.sample_description_index = boxData.sample_description_index;
-                this.default_sample_duration = boxData.default_sample_duration;
-                this.default_sample_size = boxData.default_sample_size;
-                this.default_sample_flags = boxData.default_sample_flags;
+                this.base_data_offset = boxData.baseDataOffset;
+                this.sample_description_index = boxData.sampleDescriptionIndex;
+                this.default_sample_duration = boxData.defaultSampleDuration;
+                this.default_sample_size = boxData.defaultSampleSize;
+                this.default_sample_flags = boxData.defaultSampleFlags;
                 this.flags = boxData.flags;
                 break;
             case 'tfdt':
@@ -99,29 +122,29 @@ class IsoBox {
                 this.flags = boxData.flags;
                 break;
             case 'trun':
-                this.sample_count = boxData.sample_count;
-                this.first_sample_flags = boxData.first_sample_flags;
-                this.data_offset = boxData.data_offset;
+                // A trun box with no field per sample has the number of samples in sampleCount, and no samples list
+                this.sample_count = boxData.samples ? boxData.samples.length : boxData.sampleCount;
+                this.first_sample_flags = boxData.firstSampleFlags;
+                this.data_offset = boxData.dataOffset;
                 this.flags = boxData.flags;
-                this.samples = boxData.samples;
-                if (boxData.samples) {
+                if (this.sample_count !== undefined) {
                     this.samples = [];
-                    for (let i = 0, ln = boxData.samples.length; i < ln; i++) {
-                        let sample = {
-                            sample_size: boxData.samples[i].sample_size,
-                            sample_duration: boxData.samples[i].sample_duration,
-                            sample_composition_time_offset: boxData.samples[i].sample_composition_time_offset
-                        };
+                    for (let i = 0, ln = this.sample_count; i < ln; i++) {
+                        let sample = boxData.samples ? {
+                            sample_size: boxData.samples[i].sampleSize,
+                            sample_duration: boxData.samples[i].sampleDuration,
+                            sample_composition_time_offset: boxData.samples[i].sampleCompositionTimeOffset
+                        } : {};
                         this.samples.push(sample);
                     }
                 }
                 break;
             case 'prft':
                 this.version = boxData.version;
-                this.reference_track_ID = boxData.reference_track_ID;
-                this.ntp_timestamp_sec = boxData.ntp_timestamp_sec;
-                this.ntp_timestamp_frac = boxData.ntp_timestamp_frac;
-                this.media_time = boxData.media_time;
+                this.reference_track_ID = boxData.referenceTrackId;
+                this.ntp_timestamp_sec = boxData.ntpTimestampSec;
+                this.ntp_timestamp_frac = boxData.ntpTimestampFrac;
+                this.media_time = boxData.mediaTime;
                 this.flags = boxData.flags;
                 break;
         }

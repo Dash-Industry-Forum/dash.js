@@ -2,8 +2,9 @@ import { describe, it, expect } from 'vite-plus/test';
 import IsoBox from '../../../../src/streaming/vo/IsoBox.js';
 
 describe('IsoBox', () => {
+    // boxData is a box of @svta/cml-iso-bmff. BoxParser adds the offset and the size to a top box.
     function createUnderTest(overrides = {}) {
-        return new IsoBox({ _offset: 8, type: 'free', size: 16, ...overrides });
+        return new IsoBox({ offset: 8, type: 'free', size: 16, ...overrides });
     }
 
     describe('constructor', () => {
@@ -13,20 +14,26 @@ describe('IsoBox', () => {
             expect({ ...isoBox }).toEqual({ offset: 8, type: 'free', size: 16, boxes: [], isComplete: true });
         });
 
+        it('marks a truncated box as not complete', () => {
+            const isoBox = createUnderTest({ incomplete: true });
+
+            expect(isoBox.isComplete).toBe(false);
+        });
+
         it('wraps the child boxes in IsoBox instances, recursively', () => {
             const isoBox = createUnderTest({
                 type: 'moof',
                 boxes: [
-                    { _offset: 16, type: 'mfhd', size: 16, sequence_number: 3 },
-                    { _offset: 32, type: 'traf', size: 40, boxes: [{ _offset: 40, type: 'tfdt', size: 20 }] }
+                    { type: 'mfhd', sequenceNumber: 3 },
+                    { type: 'traf', boxes: [{ type: 'tfdt', baseMediaDecodeTime: 40 }] }
                 ]
             });
 
             expect(isoBox.boxes).toHaveLength(2);
             expect(isoBox.boxes[0]).toBeInstanceOf(IsoBox);
-            expect(isoBox.boxes[0]).toEqual(expect.objectContaining({ offset: 16, type: 'mfhd', sequence_number: 3 }));
+            expect(isoBox.boxes[0]).toEqual(expect.objectContaining({ type: 'mfhd', sequence_number: 3 }));
             expect(isoBox.boxes[1].boxes[0]).toBeInstanceOf(IsoBox);
-            expect(isoBox.boxes[1].boxes[0]).toEqual(expect.objectContaining({ offset: 40, type: 'tfdt' }));
+            expect(isoBox.boxes[1].boxes[0]).toEqual(expect.objectContaining({ type: 'tfdt', baseMediaDecodeTime: 40 }));
         });
 
         [
@@ -37,24 +44,40 @@ describe('IsoBox', () => {
             },
             {
                 type: 'mfhd',
-                data: { sequence_number: 7 },
+                data: { sequenceNumber: 7 },
                 expected: { sequence_number: 7 }
             },
             {
                 type: 'subs',
-                data: { entry_count: 1, entries: [{ sample_delta: 1 }] },
-                expected: { entry_count: 1, entries: [{ sample_delta: 1 }] }
+                data: {
+                    entries: [{
+                        sampleDelta: 1,
+                        subsamples: [
+                            { subsampleSize: 10, subsamplePriority: 2, discardable: 1, codecSpecificParameters: 3 }
+                        ]
+                    }]
+                },
+                expected: {
+                    entry_count: 1,
+                    entries: [{
+                        sample_delta: 1,
+                        subsample_count: 1,
+                        subsamples: [
+                            { subsample_size: 10, subsample_priority: 2, discardable: 1, codec_specific_parameters: 3 }
+                        ]
+                    }]
+                }
             },
             {
                 type: 'tfhd',
                 data: {
-                    base_data_offset: 100,
-                    sample_description_index: 1,
-                    default_sample_duration: 512,
-                    default_sample_size: 2048,
-                    default_sample_flags: 0x10000,
+                    baseDataOffset: 100,
+                    sampleDescriptionIndex: 1,
+                    defaultSampleDuration: 512,
+                    defaultSampleSize: 2048,
+                    defaultSampleFlags: 0x10000,
                     flags: 0x38,
-                    track_ID: 1
+                    trackId: 1
                 },
                 expected: {
                     base_data_offset: 100,
@@ -74,10 +97,10 @@ describe('IsoBox', () => {
                 type: 'prft',
                 data: {
                     version: 0,
-                    reference_track_ID: 1,
-                    ntp_timestamp_sec: 3900000000,
-                    ntp_timestamp_frac: 2147483648,
-                    media_time: 45000,
+                    referenceTrackId: 1,
+                    ntpTimestampSec: 3900000000,
+                    ntpTimestampFrac: 2147483648,
+                    mediaTime: 45000,
                     flags: 24
                 },
                 expected: {
@@ -100,15 +123,15 @@ describe('IsoBox', () => {
         describe('sidx', () => {
             it('copies the reference type, size and subsegment duration of each reference', () => {
                 const references = [
-                    { reference_type: 0, referenced_size: 1000, subsegment_duration: 90000, starts_with_SAP: 1 },
-                    { reference_type: 1, referenced_size: 2000, subsegment_duration: 45000, SAP_type: 1 }
+                    { referenceType: 0, referencedSize: 1000, subsegmentDuration: 90000, startsWithSap: 1 },
+                    { referenceType: 1, referencedSize: 2000, subsegmentDuration: 45000, sapType: 1 }
                 ];
 
                 const isoBox = createUnderTest({
                     type: 'sidx',
                     timescale: 90000,
-                    earliest_presentation_time: 0,
-                    first_offset: 0,
+                    earliestPresentationTime: 0,
+                    firstOffset: 0,
                     references
                 });
 
@@ -136,11 +159,11 @@ describe('IsoBox', () => {
                 id: 5,
                 value: '1',
                 timescale: 1000,
-                scheme_id_uri: 'urn:mpeg:dash:event:2012',
-                presentation_time_delta: 100,
-                presentation_time: 50000,
-                event_duration: 2000,
-                message_data: new Uint8Array([1, 2, 3])
+                schemeIdUri: 'urn:mpeg:dash:event:2012',
+                presentationTimeDelta: 100,
+                presentationTime: 50000,
+                eventDuration: 2000,
+                messageData: new Uint8Array([1, 2, 3])
             };
 
             [
@@ -160,7 +183,7 @@ describe('IsoBox', () => {
                         timescale: 1000,
                         scheme_id_uri: 'urn:mpeg:dash:event:2012',
                         event_duration: 2000,
-                        message_data: emsgData.message_data
+                        message_data: emsgData.messageData
                     }));
                 });
             });
@@ -169,15 +192,14 @@ describe('IsoBox', () => {
         describe('trun', () => {
             it('copies the size, duration and composition time offset of each sample', () => {
                 const samples = [
-                    { sample_size: 100, sample_duration: 512, sample_composition_time_offset: 0, sample_flags: 1 },
-                    { sample_size: 200, sample_duration: 1024, sample_composition_time_offset: 512 }
+                    { sampleSize: 100, sampleDuration: 512, sampleCompositionTimeOffset: 0, sampleFlags: 1 },
+                    { sampleSize: 200, sampleDuration: 1024, sampleCompositionTimeOffset: 512 }
                 ];
 
                 const isoBox = createUnderTest({
                     type: 'trun',
-                    sample_count: 2,
-                    first_sample_flags: 0x2000000,
-                    data_offset: 120,
+                    firstSampleFlags: 0x2000000,
+                    dataOffset: 120,
                     flags: 0x305,
                     samples
                 });
@@ -195,11 +217,18 @@ describe('IsoBox', () => {
                 expect(isoBox.samples).not.toBe(samples);
             });
 
-            it('keeps the samples undefined when the box has none', () => {
-                const isoBox = createUnderTest({ type: 'trun', sample_count: 0 });
+            it('creates one sample with no field per sample of a box that has only a sample count', () => {
+                const isoBox = createUnderTest({ type: 'trun', sampleCount: 2 });
+
+                expect(isoBox.sample_count).toBe(2);
+                expect(isoBox.samples).toEqual([{}, {}]);
+            });
+
+            it('keeps the samples undefined when the box has no samples and no sample count', () => {
+                const isoBox = createUnderTest({ type: 'trun' });
 
                 expect(isoBox.samples).toBeUndefined();
-                expect(isoBox.sample_count).toBe(0);
+                expect(isoBox.sample_count).toBeUndefined();
             });
         });
     });
@@ -209,9 +238,9 @@ describe('IsoBox', () => {
             return createUnderTest({
                 type: 'moof',
                 boxes: [
-                    { _offset: 16, type: 'mfhd', size: 16 },
-                    { _offset: 32, type: 'traf', size: 40 },
-                    { _offset: 72, type: 'traf', size: 48 }
+                    { type: 'mfhd' },
+                    { type: 'traf', boxes: [{ type: 'tfhd' }] },
+                    { type: 'traf', boxes: [] }
                 ]
             });
         }

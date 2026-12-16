@@ -30,6 +30,70 @@
  */
 import MssErrors from './errors/MssErrors.js';
 import FactoryMaker from '../core/FactoryMaker.js';
+import {
+    readIsoBoxes,
+    TKHD_TRACK_ENABLED,
+    TKHD_TRACK_IN_MOVIE,
+    TKHD_TRACK_IN_PREVIEW,
+    writeAvc1,
+    writeDref,
+    writeEnca,
+    writeEncv,
+    writeFrma,
+    writeFtyp,
+    writeHdlr,
+    writeIsoBoxes,
+    writeMdhd,
+    writeMp4a,
+    writeMvhd,
+    writeSchm,
+    writeSmhd,
+    writeStco,
+    writeStsc,
+    writeStsd,
+    writeStsz,
+    writeStts,
+    writeTenc,
+    writeTkhd,
+    writeTrex,
+    writeUrl,
+    writeVmhd
+} from '@svta/cml-iso-bmff';
+
+// Writers of the boxes of the generated initialization segment. Container boxes (moov, trak, ...) need no writer.
+const WRITE_CONFIG = {
+    writers: {
+        avc1: writeAvc1,
+        dref: writeDref,
+        enca: writeEnca,
+        encv: writeEncv,
+        frma: writeFrma,
+        ftyp: writeFtyp,
+        hdlr: writeHdlr,
+        mdhd: writeMdhd,
+        mp4a: writeMp4a,
+        mvhd: writeMvhd,
+        schm: writeSchm,
+        smhd: writeSmhd,
+        stco: writeStco,
+        stsc: writeStsc,
+        stsd: writeStsd,
+        stsz: writeStsz,
+        stts: writeStts,
+        tenc: writeTenc,
+        tkhd: writeTkhd,
+        trex: writeTrex,
+        url: writeUrl,
+        vmhd: writeVmhd
+    }
+};
+
+// Provides a transformation matrix for the video; (u,v,w) are restricted here to (0,0,1)
+const UNITY_MATRIX = [
+    1, 0, 0,
+    0, 1, 0,
+    0, 0, 1
+];
 
 /**
  * @module MssFragmentMoovProcessor
@@ -41,7 +105,6 @@ function MssFragmentMoovProcessor(config) {
     const NALUTYPE_SPS = 7;
     const NALUTYPE_PPS = 8;
     const constants = config.constants;
-    const ISOBoxer = config.ISOBoxer;
 
     let protectionController = config.protectionController;
     let instance,
@@ -52,272 +115,224 @@ function MssFragmentMoovProcessor(config) {
         timescale,
         trackId;
 
-    function createFtypBox(isoFile) {
-        let ftyp = ISOBoxer.createBox('ftyp', isoFile);
-        ftyp.major_brand = 'iso6';
-        ftyp.minor_version = 1; // is an informative integer for the minor version of the major brand
-        ftyp.compatible_brands = []; //is a list, to the end of the box, of brands isom, iso6 and msdh
-        ftyp.compatible_brands[0] = 'isom'; // => decimal ASCII value for isom
-        ftyp.compatible_brands[1] = 'iso6'; // => decimal ASCII value for iso6
-        ftyp.compatible_brands[2] = 'msdh'; // => decimal ASCII value for msdh
-
-        return ftyp;
+    function createFtypBox() {
+        return {
+            type: 'ftyp',
+            majorBrand: 'iso6',
+            minorVersion: 1, // is an informative integer for the minor version of the major brand
+            compatibleBrands: ['isom', 'iso6', 'msdh'] //is a list, to the end of the box, of brands isom, iso6 and msdh
+        };
     }
 
-    function createMoovBox(isoFile) {
-
-        // moov box
-        let moov = ISOBoxer.createBox('moov', isoFile);
-
-        // moov/mvhd
-        createMvhdBox(moov);
-
-        // moov/trak
-        let trak = ISOBoxer.createBox('trak', moov);
-
-        // moov/trak/tkhd
-        createTkhdBox(trak);
-
-        // moov/trak/mdia
-        let mdia = ISOBoxer.createBox('mdia', trak);
-
-        // moov/trak/mdia/mdhd
-        createMdhdBox(mdia);
-
-        // moov/trak/mdia/hdlr
-        createHdlrBox(mdia);
-
+    function createMoovBox() {
         // moov/trak/mdia/minf
-        let minf = ISOBoxer.createBox('minf', mdia);
+        const minf = { type: 'minf', boxes: [] };
 
         switch (adaptationSet.type) {
             case constants.VIDEO:
                 // moov/trak/mdia/minf/vmhd
-                createVmhdBox(minf);
+                minf.boxes.push(createVmhdBox());
                 break;
             case constants.AUDIO:
                 // moov/trak/mdia/minf/smhd
-                createSmhdBox(minf);
+                minf.boxes.push(createSmhdBox());
                 break;
             default:
                 break;
         }
 
         // moov/trak/mdia/minf/dinf
-        let dinf = ISOBoxer.createBox('dinf', minf);
-
-        // moov/trak/mdia/minf/dinf/dref
-        createDrefBox(dinf);
+        minf.boxes.push({ type: 'dinf', boxes: [createDrefBox()] });
 
         // moov/trak/mdia/minf/stbl
-        let stbl = ISOBoxer.createBox('stbl', minf);
+        minf.boxes.push({
+            type: 'stbl',
+            boxes: [
+                // Create empty stts, stsc, stco and stsz boxes
+                { type: 'stts', version: 0, flags: 0, entries: [] },
+                { type: 'stsc', version: 0, flags: 0, entries: [] },
+                { type: 'stco', version: 0, flags: 0, chunkOffset: [] },
+                { type: 'stsz', version: 0, flags: 0, sampleSize: 0, entrySize: [] },
+                createStsdBox()
+            ]
+        });
 
-        // Create empty stts, stsc, stco and stsz boxes
-        // Use data field as for codem-isoboxer unknown boxes for setting fields value
-
-        // moov/trak/mdia/minf/stbl/stts
-        let stts = ISOBoxer.createFullBox('stts', stbl);
-        stts._data = [0, 0, 0, 0, 0, 0, 0, 0]; // version = 0, flags = 0, entry_count = 0
-
-        // moov/trak/mdia/minf/stbl/stsc
-        let stsc = ISOBoxer.createFullBox('stsc', stbl);
-        stsc._data = [0, 0, 0, 0, 0, 0, 0, 0]; // version = 0, flags = 0, entry_count = 0
-
-        // moov/trak/mdia/minf/stbl/stco
-        let stco = ISOBoxer.createFullBox('stco', stbl);
-        stco._data = [0, 0, 0, 0, 0, 0, 0, 0]; // version = 0, flags = 0, entry_count = 0
-
-        // moov/trak/mdia/minf/stbl/stsz
-        let stsz = ISOBoxer.createFullBox('stsz', stbl);
-        stsz._data = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]; // version = 0, flags = 0, sample_size = 0, sample_count = 0
-
-        // moov/trak/mdia/minf/stbl/stsd
-        createStsdBox(stbl);
-
-        // moov/mvex
-        let mvex = ISOBoxer.createBox('mvex', moov);
-
-        // moov/mvex/trex
-        createTrexBox(mvex);
+        const moov = {
+            type: 'moov',
+            boxes: [
+                createMvhdBox(),
+                {
+                    type: 'trak',
+                    boxes: [
+                        createTkhdBox(),
+                        { type: 'mdia', boxes: [createMdhdBox(), createHdlrBox(), minf] }
+                    ]
+                },
+                { type: 'mvex', boxes: [createTrexBox()] }
+            ]
+        };
 
         if (contentProtection && protectionController) {
             let supportedKS = protectionController.getSupportedKeySystemMetadataFromContentProtection(
                 contentProtection
             );
-            createProtectionSystemSpecificHeaderBox(moov, supportedKS);
+            appendProtectionSystemSpecificHeaderBoxes(moov, supportedKS);
         }
+
+        return moov;
     }
 
-    function createMvhdBox(moov) {
-
-        let mvhd = ISOBoxer.createFullBox('mvhd', moov);
-
-        mvhd.version = 1; // version = 1  in order to have 64bits duration value
-
-        mvhd.creation_time = 0; // the creation time of the presentation => ignore (set to 0)
-        mvhd.modification_time = 0; // the most recent time the presentation was modified => ignore (set to 0)
-        mvhd.timescale = timescale; // the time-scale for the entire presentation => 10000000 for MSS
-        // the length of the presentation (in the indicated timescale) =>  take duration of period
-        mvhd.duration = period.duration === Infinity ? 0xFFFFFFFFFFFFFFFF : Math.round(period.duration * timescale);
-        mvhd.rate = 1.0; // 16.16 number, '1.0' = normal playback
-        mvhd.volume = 1.0; // 8.8 number, '1.0' = full volume
-        mvhd.reserved1 = 0;
-        mvhd.reserved2 = [0x0, 0x0];
-        mvhd.matrix = [
-            1, 0, 0, // provides a transformation matrix for the video;
-            0, 1, 0, // (u,v,w) are restricted here to (0,0,1)
-            0, 0, 16384
-        ];
-        mvhd.pre_defined = [0, 0, 0, 0, 0, 0];
-        // indicates a value to use for the track ID of the next track to be added to this presentation
-        mvhd.next_track_ID = trackId + 1;
-
-        return mvhd;
+    function getDuration() {
+        // The length of the presentation (in the indicated timescale) => take duration of period.
+        // A duration that cannot be determined (live) is set to 0.
+        return period.duration === Infinity ? 0 : toUint(Math.round(period.duration * timescale));
     }
 
-    function createTkhdBox(trak) {
-
-        let tkhd = ISOBoxer.createFullBox('tkhd', trak);
-
-        tkhd.version = 1; // version = 1  in order to have 64bits duration value
-        tkhd.flags = 0x1 | // Track_enabled (0x000001): Indicates that the track is enabled
-            0x2 | // Track_in_movie (0x000002):  Indicates that the track is used in the presentation
-            0x4; // Track_in_preview (0x000004):  Indicates that the track is used when previewing the presentation
-
-        tkhd.creation_time = 0; // the creation time of the presentation => ignore (set to 0)
-        tkhd.modification_time = 0; // the most recent time the presentation was modified => ignore (set to 0)
-        tkhd.track_ID = trackId; // uniquely identifies this track over the entire life-time of this presentation
-        tkhd.reserved1 = 0;
-        // the duration of this track (in the timescale indicated in the Movie Header Box) =>  take duration of period
-        tkhd.duration = period.duration === Infinity ? 0xFFFFFFFFFFFFFFFF : Math.round(period.duration * timescale);
-        tkhd.reserved2 = [0x0, 0x0];
-        // specifies the front-to-back ordering of video tracks; tracks with lower numbers are closer to the viewer
-        // => 0 since only one video track
-        tkhd.layer = 0;
-        tkhd.alternate_group = 0; // specifies a group or collection of tracks => ignore
-        tkhd.volume = 1.0; // '1.0' = full volume
-        tkhd.reserved3 = 0;
-        tkhd.matrix = [
-            1, 0, 0, // provides a transformation matrix for the video;
-            0, 1, 0, // (u,v,w) are restricted here to (0,0,1)
-            0, 0, 16384
-        ];
-        tkhd.width = representation.width; // visual presentation width
-        tkhd.height = representation.height; // visual presentation height
-
-        return tkhd;
+    function createMvhdBox() {
+        return {
+            type: 'mvhd',
+            version: 1, // version = 1  in order to have 64bits duration value
+            flags: 0,
+            creationTime: 0, // the creation time of the presentation => ignore (set to 0)
+            modificationTime: 0, // the most recent time the presentation was modified => ignore (set to 0)
+            timescale: toUint(timescale), // the time-scale for the entire presentation => 10000000 for MSS
+            duration: getDuration(),
+            rate: 1.0, // 16.16 number, '1.0' = normal playback
+            volume: 1.0, // 8.8 number, '1.0' = full volume
+            matrix: UNITY_MATRIX,
+            // indicates a value to use for the track ID of the next track to be added to this presentation
+            nextTrackId: trackId + 1
+        };
     }
 
-    function createMdhdBox(mdia) {
-
-        let mdhd = ISOBoxer.createFullBox('mdhd', mdia);
-
-        mdhd.version = 1; // version = 1  in order to have 64bits duration value
-
-        mdhd.creation_time = 0; // the creation time of the presentation => ignore (set to 0)
-        mdhd.modification_time = 0; // the most recent time the presentation was modified => ignore (set to 0)
-        mdhd.timescale = timescale; // the time-scale for the entire presentation
-        // the duration of this media (in the scale of the timescale). If the duration cannot be determined then
-        // duration is set to all 1s.
-        mdhd.duration = period.duration === Infinity ? 0xFFFFFFFFFFFFFFFF : Math.round(period.duration * timescale);
-        mdhd.language = adaptationSet.lang || 'und'; // declares the language code for this media
-        mdhd.pre_defined = 0;
-
-        return mdhd;
+    function createTkhdBox() {
+        return {
+            type: 'tkhd',
+            version: 1, // version = 1  in order to have 64bits duration value
+            flags: TKHD_TRACK_ENABLED | TKHD_TRACK_IN_MOVIE | TKHD_TRACK_IN_PREVIEW,
+            creationTime: 0, // the creation time of the presentation => ignore (set to 0)
+            modificationTime: 0, // the most recent time the presentation was modified => ignore (set to 0)
+            trackId: trackId, // uniquely identifies this track over the entire life-time of this presentation
+            // the duration of this track (in the timescale indicated in the Movie Header Box) => take duration of
+            // period
+            duration: getDuration(),
+            // specifies the front-to-back ordering of video tracks; tracks with lower numbers are closer to the viewer
+            // => 0 since only one video track
+            layer: 0,
+            alternateGroup: 0, // specifies a group or collection of tracks => ignore
+            volume: 1.0, // '1.0' = full volume
+            matrix: UNITY_MATRIX,
+            width: toUint(representation.width), // visual presentation width
+            height: toUint(representation.height) // visual presentation height
+        };
     }
 
-    function createHdlrBox(mdia) {
+    function createMdhdBox() {
+        return {
+            type: 'mdhd',
+            version: 1, // version = 1  in order to have 64bits duration value
+            flags: 0,
+            creationTime: 0, // the creation time of the presentation => ignore (set to 0)
+            modificationTime: 0, // the most recent time the presentation was modified => ignore (set to 0)
+            timescale: toUint(timescale), // the time-scale for the entire presentation
+            duration: getDuration(), // the duration of this media (in the scale of the timescale)
+            language: getLanguage() // declares the language code for this media
+        };
+    }
 
-        let hdlr = ISOBoxer.createFullBox('hdlr', mdia);
+    function getLanguage() {
+        // The mdhd box stores an ISO-639-2/T language code: three lowercase letters
+        const lang = adaptationSet.lang;
 
-        hdlr.pre_defined = 0;
+        return typeof lang === 'string' && /^[a-z]{3}$/.test(lang) ? lang : 'und';
+    }
+
+    function createHdlrBox() {
+        let handlerType;
+
         switch (adaptationSet.type) {
             case constants.VIDEO:
-                hdlr.handler_type = 'vide';
+                handlerType = 'vide';
                 break;
             case constants.AUDIO:
-                hdlr.handler_type = 'soun';
+                handlerType = 'soun';
                 break;
             default:
-                hdlr.handler_type = 'meta';
+                handlerType = 'meta';
                 break;
         }
-        hdlr.name = representation.id;
-        hdlr.reserved = [0, 0, 0];
 
-        return hdlr;
+        return {
+            type: 'hdlr',
+            version: 0,
+            flags: 0,
+            handlerType: handlerType,
+            name: String(representation.id)
+        };
     }
 
-    function createVmhdBox(minf) {
-
-        let vmhd = ISOBoxer.createFullBox('vmhd', minf);
-
-        vmhd.flags = 1;
-
-        // specifies a composition mode for this video track, from the following enumerated set, which may be
-        // extended by derived specifications: copy = 0 copy over the existing image
-        vmhd.graphicsmode = 0;
-        vmhd.opcolor = [0, 0, 0]; // is a set of 3 colour values (red, green, blue) available for use by graphics modes
-
-        return vmhd;
+    function createVmhdBox() {
+        return {
+            type: 'vmhd',
+            version: 0,
+            flags: 1,
+            // specifies a composition mode for this video track, from the following enumerated set, which may be
+            // extended by derived specifications: copy = 0 copy over the existing image
+            graphicsMode: 0,
+            opColor: [0, 0, 0] // is a set of 3 colour values (red, green, blue) available for use by graphics modes
+        };
     }
 
-    function createSmhdBox(minf) {
-
-        let smhd = ISOBoxer.createFullBox('smhd', minf);
-
-        smhd.flags = 1;
-
-        // is a fixed-point 8.8 number that places mono audio tracks in a stereo space; 0 is centre (the normal
-        // value); full left is -1.0 and full right is 1.0.
-        smhd.balance = 0;
-        smhd.reserved = 0;
-
-        return smhd;
+    function createSmhdBox() {
+        return {
+            type: 'smhd',
+            version: 0,
+            flags: 1,
+            // is a fixed-point 8.8 number that places mono audio tracks in a stereo space; 0 is centre (the normal
+            // value); full left is -1.0 and full right is 1.0.
+            balance: 0
+        };
     }
 
-    function createDrefBox(dinf) {
-
-        let dref = ISOBoxer.createFullBox('dref', dinf);
-
-        dref.entry_count = 1;
-        dref.entries = [];
-
-        let url = ISOBoxer.createFullBox('url ', dref, false);
-        url.location = '';
-        url.flags = 1;
-
-        dref.entries.push(url);
-
-        return dref;
+    function createDrefBox() {
+        return {
+            type: 'dref',
+            version: 0,
+            flags: 0,
+            boxes: [
+                { type: 'url ', version: 0, flags: 1 } // flags = 1 => the media data is in the same file, no location
+            ]
+        };
     }
 
-    function createStsdBox(stbl) {
+    function createStsdBox() {
+        const stsd = {
+            type: 'stsd',
+            version: 0,
+            flags: 0,
+            boxes: []
+        };
 
-        let stsd = ISOBoxer.createFullBox('stsd', stbl);
-
-        stsd.entries = [];
         switch (adaptationSet.type) {
             case constants.VIDEO:
             case constants.AUDIO:
-                stsd.entries.push(createSampleEntry(stsd));
+                stsd.boxes.push(createSampleEntry());
                 break;
             default:
                 break;
         }
 
-        stsd.entry_count = stsd.entries.length; // is an integer that counts the actual entries
         return stsd;
     }
 
-    function createSampleEntry(stsd) {
+    function createSampleEntry() {
         let codec = representation.codecs.substring(0, representation.codecs.indexOf('.'));
 
         switch (codec) {
             case 'avc1':
-                return createAVCVisualSampleEntry(stsd, codec);
+                return createAVCVisualSampleEntry(codec);
             case 'mp4a':
-                return createMP4AudioSampleEntry(stsd, codec);
+                return createMP4AudioSampleEntry(codec);
             default:
                 throw {
                     code: MssErrors.MSS_UNSUPPORTED_CODEC_CODE,
@@ -329,50 +344,27 @@ function MssFragmentMoovProcessor(config) {
         }
     }
 
-    function createAVCVisualSampleEntry(stsd, codec) {
-        let avc1;
+    function createAVCVisualSampleEntry(codec) {
+        const avc1 = {
+            type: contentProtection ? 'encv' : 'avc1',
 
-        if (contentProtection) {
-            avc1 = ISOBoxer.createBox('encv', stsd, false);
-        } else {
-            avc1 = ISOBoxer.createBox('avc1', stsd, false);
-        }
+            // SampleEntry fields
+            dataReferenceIndex: 1,
 
-        // SampleEntry fields
-        avc1.reserved1 = [0x0, 0x0, 0x0, 0x0, 0x0, 0x0];
-        avc1.data_reference_index = 1;
+            // VisualSampleEntry fields
+            width: toUint(representation.width),
+            height: toUint(representation.height),
+            horizResolution: 72, // 72 dpi
+            vertResolution: 72, // 72 dpi
+            frameCount: 1, // 1 compressed video frame per sample
+            compressorName: 'AVC Coding',
+            depth: 0x0018, // 0x0018 – images are in colour with no alpha.
+            boxes: [createAVC1ConfigurationRecord()]
+        };
 
-        // VisualSampleEntry fields
-        avc1.pre_defined1 = 0;
-        avc1.reserved2 = 0;
-        avc1.pre_defined2 = [0, 0, 0];
-        avc1.height = representation.height;
-        avc1.width = representation.width;
-        avc1.horizresolution = 72; // 72 dpi
-        avc1.vertresolution = 72; // 72 dpi
-        avc1.reserved3 = 0;
-        avc1.frame_count = 1; // 1 compressed video frame per sample
-        avc1.compressorname = [
-            0x0A, 0x41, 0x56, 0x43, 0x20, 0x43, 0x6F, 0x64, // = 'AVC Coding';
-            0x69, 0x6E, 0x67, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
-        ];
-        avc1.depth = 0x0018; // 0x0018 – images are in colour with no alpha.
-        avc1.pre_defined3 = 65535;
-        avc1.config = createAVC1ConfigurationRecord();
         if (contentProtection) {
             // Create and add Protection Scheme Info Box
-            let sinf = ISOBoxer.createBox('sinf', avc1);
-
-            // Create and add Original Format Box => indicate codec type of the encrypted content
-            createOriginalFormatBox(sinf, codec);
-
-            // Create and add Scheme Type box
-            createSchemeTypeBox(sinf);
-
-            // Create and add Scheme Information Box
-            createSchemeInformationBox(sinf);
+            avc1.boxes.push(createProtectionSchemeInfoBox(codec));
         }
 
         return avc1;
@@ -453,44 +445,34 @@ function MssFragmentMoovProcessor(config) {
         return avcC;
     }
 
-    function createMP4AudioSampleEntry(stsd, codec) {
-        let mp4a;
+    function createMP4AudioSampleEntry(codec) {
+        const mp4a = {
+            type: contentProtection ? 'enca' : 'mp4a',
 
-        if (contentProtection) {
-            mp4a = ISOBoxer.createBox('enca', stsd, false);
-        } else {
-            mp4a = ISOBoxer.createBox('mp4a', stsd, false);
-        }
+            // SampleEntry fields
+            dataReferenceIndex: 1,
 
-        // SampleEntry fields
-        mp4a.reserved1 = [0x0, 0x0, 0x0, 0x0, 0x0, 0x0];
-        mp4a.data_reference_index = 1;
-
-        // AudioSampleEntry fields
-        mp4a.reserved2 = [0x0, 0x0];
-        mp4a.channelcount = representation.audioChannels;
-        mp4a.samplesize = 16;
-        mp4a.pre_defined = 0;
-        mp4a.reserved_3 = 0;
-        mp4a.samplerate = representation.audioSamplingRate << 16;
-
-        mp4a.esds = createMPEG4AACESDescriptor();
+            // AudioSampleEntry fields
+            channelCount: toUint(representation.audioChannels),
+            sampleSize: 16,
+            sampleRate: getSampleRate(),
+            boxes: [createMPEG4AACESDescriptor()]
+        };
 
         if (contentProtection) {
             // Create and add Protection Scheme Info Box
-            let sinf = ISOBoxer.createBox('sinf', mp4a);
-
-            // Create and add Original Format Box => indicate codec type of the encrypted content
-            createOriginalFormatBox(sinf, codec);
-
-            // Create and add Scheme Type box
-            createSchemeTypeBox(sinf);
-
-            // Create and add Scheme Information Box
-            createSchemeInformationBox(sinf);
+            mp4a.boxes.push(createProtectionSchemeInfoBox(codec));
         }
 
         return mp4a;
+    }
+
+    function getSampleRate() {
+        // The samplerate field is a 16.16 number, so a sampling rate of 65536 Hz or more does not fit the field and
+        // is set to 0. The decoder then uses the sampling rate of the AudioSpecificConfig in the esds box.
+        const sampleRate = toUint(representation.audioSamplingRate);
+
+        return sampleRate < 0x10000 ? sampleRate : 0;
     }
 
     function createMPEG4AACESDescriptor() {
@@ -551,67 +533,66 @@ function MssFragmentMoovProcessor(config) {
         return esds;
     }
 
-    function createOriginalFormatBox(sinf, codec) {
-        let frma = ISOBoxer.createBox('frma', sinf);
-        frma.data_format = stringToCharCode(codec);
+    function createProtectionSchemeInfoBox(codec) {
+        return {
+            type: 'sinf',
+            boxes: [
+                // Original Format Box => indicate codec type of the encrypted content
+                { type: 'frma', dataFormat: codec },
+                // Scheme Type box
+                {
+                    type: 'schm',
+                    version: 0,
+                    flags: 0,
+                    schemeType: 'cenc', // 'cenc' => common encryption
+                    schemeVersion: 0x00010000 // version set to 0x00010000 (Major version 1, Minor version 0)
+                },
+                // Scheme Information Box
+                { type: 'schi', boxes: [createTrackEncryptionBox()] }
+            ]
+        };
     }
 
-    function createSchemeTypeBox(sinf) {
-        let schm = ISOBoxer.createFullBox('schm', sinf);
-
-        schm.flags = 0;
-        schm.version = 0;
-        schm.scheme_type = 0x63656E63; // 'cenc' => common encryption
-        schm.scheme_version = 0x00010000; // version set to 0x00010000 (Major version 1, Minor version 0)
-    }
-
-    function createSchemeInformationBox(sinf) {
-        let schi = ISOBoxer.createBox('schi', sinf);
-
-        // Create and add Track Encryption Box
-        createTrackEncryptionBox(schi);
-    }
-
-    function createProtectionSystemSpecificHeaderBox(moov, keySystems) {
+    function appendProtectionSystemSpecificHeaderBoxes(moov, keySystems) {
         let pssh_bytes,
             pssh,
-            i,
-            parsedBuffer;
+            i;
 
         for (i = 0; i < keySystems.length; i += 1) {
             pssh_bytes = keySystems[i].initData;
             if (pssh_bytes) {
-                parsedBuffer = ISOBoxer.parseBuffer(pssh_bytes);
-                pssh = parsedBuffer.fetch('pssh');
+                // No reader is set, so the pssh box is a raw box and its bytes are copied as they are
+                pssh = readIsoBoxes(pssh_bytes).find((box) => box.type === 'pssh');
                 if (pssh) {
-                    ISOBoxer.Utils.appendBox(moov, pssh);
+                    moov.boxes.push(pssh);
                 }
             }
         }
     }
 
-    function createTrackEncryptionBox(schi) {
-        let tenc = ISOBoxer.createFullBox('tenc', schi);
-
-        tenc.flags = 0;
-        tenc.version = 0;
-
-        tenc.default_IsEncrypted = 0x1;
-        tenc.default_IV_size = 8;
-        tenc.default_KID = (contentProtection && (contentProtection.length) > 0 && contentProtection[0]['cenc:default_KID']) ?
-            contentProtection[0]['cenc:default_KID'] : [0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0];
+    function createTrackEncryptionBox() {
+        return {
+            type: 'tenc',
+            version: 0,
+            flags: 0,
+            defaultIsProtected: 0x1,
+            defaultPerSampleIvSize: 8,
+            defaultKid: (contentProtection && (contentProtection.length) > 0 && contentProtection[0]['cenc:default_KID']) ?
+                contentProtection[0]['cenc:default_KID'] : [0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0]
+        };
     }
 
-    function createTrexBox(moov) {
-        let trex = ISOBoxer.createFullBox('trex', moov);
-
-        trex.track_ID = trackId;
-        trex.default_sample_description_index = 1;
-        trex.default_sample_duration = 0;
-        trex.default_sample_size = 0;
-        trex.default_sample_flags = 0;
-
-        return trex;
+    function createTrexBox() {
+        return {
+            type: 'trex',
+            version: 0,
+            flags: 0,
+            trackId: trackId,
+            defaultSampleDescriptionIndex: 1,
+            defaultSampleDuration: 0,
+            defaultSampleSize: 0,
+            defaultSampleFlags: 0
+        };
     }
 
     function hexStringtoBuffer(str) {
@@ -624,23 +605,15 @@ function MssFragmentMoovProcessor(config) {
         return buf;
     }
 
-    function stringToCharCode(str) {
-        let code = 0;
-        let i;
-
-        for (i = 0; i < str.length; i += 1) {
-            code |= str.charCodeAt(i) << ((str.length - i - 1) * 8);
-        }
-        return code;
+    // Returns the value as an unsigned integer, or 0 for a value that is missing or not a number
+    function toUint(value) {
+        return value > 0 && isFinite(value) ? Math.floor(value) : 0;
     }
 
     function generateMoov(rep) {
         if (!rep || !rep.adaptation) {
             return;
         }
-
-        let isoFile,
-            arrayBuffer;
 
         representation = rep;
         adaptationSet = representation.adaptation;
@@ -653,13 +626,7 @@ function MssFragmentMoovProcessor(config) {
         timescale = period.mpd.manifest.Period[period.index].AdaptationSet[adaptationSet.index].SegmentTemplate
             .timescale;
 
-        isoFile = ISOBoxer.createFile();
-        createFtypBox(isoFile);
-        createMoovBox(isoFile);
-
-        arrayBuffer = isoFile.write();
-
-        return arrayBuffer;
+        return writeIsoBoxes([createFtypBox(), createMoovBox()], WRITE_CONFIG).buffer;
     }
 
     instance = {
