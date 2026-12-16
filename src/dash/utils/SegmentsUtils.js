@@ -70,7 +70,8 @@ function _createSinglePartialSegment(data, subNumberOfPartialSegmentToRequest) {
         isDynamic,
         mediaTimeInSeconds: data.mediaTimeInSeconds +
             subNumberOfPartialSegmentToRequest * partialSegmentDurationInSeconds,
-        index
+        index,
+        replacementNumber: data.replacementNumber
     }
     const segmentData = _getCommonSegmentData(inputData);
     partialSegment.assignAttributes(segmentData);
@@ -101,6 +102,7 @@ function _getCommonSegmentData(data) {
         timelineConverter,
         isDynamic,
         index,
+        replacementNumber,
     } = data;
 
     const segmentData = {
@@ -114,7 +116,7 @@ function _getCommonSegmentData(data) {
         index: index,
         mediaStartTime: mediaTimeInSeconds,
         presentationStartTime: presentationStartTime,
-        replacementNumber: representation.startNumber + index,
+        replacementNumber: replacementNumber ?? representation.startNumber + index,
         representation: representation,
     }
     segmentData.wallStartTime = timelineConverter.calcWallTimeForSegment(segmentData, isDynamic);
@@ -240,6 +242,7 @@ function getTimeBasedSegment(data) {
         durationInTimescale,
         fTimescale,
         index,
+        replacementNumber,
         subNumberOfPartialSegmentToRequest,
         isDynamic,
         mediaRange,
@@ -264,6 +267,7 @@ function getTimeBasedSegment(data) {
         timelineConverter,
         isDynamic,
         index,
+        replacementNumber,
         totalNumberOfPartialSegments,
         subNumberOfPartialSegmentToRequest,
         mediaUrl,

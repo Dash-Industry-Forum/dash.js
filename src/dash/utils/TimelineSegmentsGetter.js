@@ -94,7 +94,8 @@ function TimelineSegmentsGetter(config, isDynamic) {
                 segmentURL,
                 currentSElement,
                 sElementCounterIncludingRepeats,
-                sElementCounter
+                sElementCounter,
+                segmentNumber
             } = data
             const targetDurationInTimescale = currentSElement.d;
             const fTimescale = representation.timescale;
@@ -113,6 +114,7 @@ function TimelineSegmentsGetter(config, isDynamic) {
                     fTimescale,
                     requiredMediaTimeInTimescaleUnits,
                     sElementCounterIncludingRepeats,
+                    segmentNumber,
                 });
                 return true;
             }
@@ -130,7 +132,8 @@ function TimelineSegmentsGetter(config, isDynamic) {
                 durationInTimescale,
                 fTimescale,
                 requiredMediaTimeInTimescaleUnits,
-                sElementCounterIncludingRepeats
+                sElementCounterIncludingRepeats,
+                segmentNumber
             } = data
             let mediaUrl = _getMediaUrl(segmentBase, segmentURL, sElementCounter);
             let mediaRange = _getMediaRange(currentSElement, segmentURL, sElementCounter);
@@ -152,6 +155,7 @@ function TimelineSegmentsGetter(config, isDynamic) {
                 mediaUrl,
                 mediaRange,
                 index: sElementCounterIncludingRepeats,
+                replacementNumber: segmentNumber,
                 tManifest: currentSElement.tManifest,
                 totalNumberOfPartialSegments,
                 subNumberOfPartialSegmentToRequest
@@ -241,6 +245,7 @@ function TimelineSegmentsGetter(config, isDynamic) {
 
         let mediaTime = 0;
         let sElementCounterIncludingRepeats = -1;
+        let segmentNumber = representation.startNumber - 1;
         let parsedSElements,
             currentSElement,
             sElementCounter,
@@ -266,6 +271,11 @@ function TimelineSegmentsGetter(config, isDynamic) {
                 mediaTime = currentSElement.t;
             }
 
+            // S@n is the segment number of the first segment of the series; later segments continue from it
+            if (currentSElement.hasOwnProperty('n')) {
+                segmentNumber = currentSElement.n - 1;
+            }
+
             // This is a special case: "A negative value of the @r attribute of the S element indicates that the
             // duration indicated in @d attribute repeats until the start of the next S element, the end of the Period
             // or until the next MPD update."
@@ -278,6 +288,7 @@ function TimelineSegmentsGetter(config, isDynamic) {
 
             for (j = 0; j <= repeat && !breakIterator; j++) {
                 sElementCounterIncludingRepeats++;
+                segmentNumber++;
 
                 breakIterator = iterFunc({
                     mediaTime,
@@ -285,7 +296,8 @@ function TimelineSegmentsGetter(config, isDynamic) {
                     segmentURL,
                     currentSElement,
                     sElementCounterIncludingRepeats,
-                    sElementCounter
+                    sElementCounter,
+                    segmentNumber
                 });
 
                 if (breakIterator) {
