@@ -222,6 +222,7 @@ function ProtectionKeyController() {
     ) {
         let contentProtectionElement, keySystem, ksIdx, cpIdx;
         let supportedKS = [];
+        let supportedKSWithProtData = [];
 
         if (!contentProtectionElements || !contentProtectionElements.length) {
             return supportedKS
@@ -250,7 +251,7 @@ function ProtectionKeyController() {
                     })
 
                     if (protData) {
-                        supportedKS.unshift(keySystemMetadata);
+                        supportedKSWithProtData.push(keySystemMetadata);
                     } else {
                         supportedKS.push(keySystemMetadata);
                     }
@@ -258,7 +259,7 @@ function ProtectionKeyController() {
             }
         }
 
-        return supportedKS;
+        return supportedKSWithProtData.concat(supportedKS);
     }
 
     /**
