@@ -19,7 +19,8 @@ describe('VttCustomRenderingParser', () => {
             parse: vi.fn(function () {
                 cuesToReport.forEach((cue) => this.oncue(cue));
                 return this;
-            })
+            }),
+            flush: vi.fn()
         };
         const WebVTT = {
             Parser: vi.fn(function () {
@@ -57,44 +58,18 @@ describe('VttCustomRenderingParser', () => {
     });
 
     describe('setup', () => {
-        it('creates a vtt.js parser on the window with the vttjs namespace and a string decoder', () => {
-            const { WebVTT, decoder } = installFakeWebVtt();
-
-            createUnderTest();
-
-            expect(WebVTT.Parser).toHaveBeenCalledOnce();
-            expect(WebVTT.Parser).toHaveBeenCalledWith(window, window.vttjs, decoder);
-        });
-
-        it('does not throw when creating the vtt.js parser throws', () => {
+        it('does not create a vtt.js parser or string decoder before parse is called', () => {
             const { WebVTT } = installFakeWebVtt();
-            WebVTT.Parser.mockImplementation(() => {
-                throw new Error('vtt.js failure');
-            });
-
-            expect(() => createUnderTest()).not.toThrow();
-        });
-
-        it('does not create a string decoder when window.WebVTT has no Parser', () => {
-            const StringDecoder = vi.fn();
-            window.WebVTT = { StringDecoder };
 
             createUnderTest();
 
-            expect(StringDecoder).not.toHaveBeenCalled();
+            expect(WebVTT.Parser).not.toHaveBeenCalled();
+            expect(WebVTT.StringDecoder).not.toHaveBeenCalled();
         });
 
         [
             { name: 'window.WebVTT is not defined', install: () => {} },
-            { name: 'window.WebVTT has no Parser', install: () => { window.WebVTT = { StringDecoder: vi.fn() }; } },
-            {
-                name: 'creating the vtt.js parser throws',
-                install: () => {
-                    installFakeWebVtt().WebVTT.Parser.mockImplementation(() => {
-                        throw new Error('vtt.js failure');
-                    });
-                }
-            }
+            { name: 'window.WebVTT has no Parser', install: () => { window.WebVTT = { StringDecoder: vi.fn() }; } }
         ].forEach(({ name, install }) => {
             it(`makes parse throw a TypeError when ${name}`, () => {
                 install();
@@ -104,15 +79,29 @@ describe('VttCustomRenderingParser', () => {
             });
         });
 
-        it('makes parse throw a TypeError when vtt.js is loaded only after the instance was created', () => {
+        it('works when vtt.js is loaded only after the instance was created', () => {
             const parser = createUnderTest();
-            installFakeWebVtt();
+            installFakeWebVtt([createCue()]);
 
-            expect(() => parser.parse('WEBVTT')).toThrow(TypeError);
+            const cues = parser.parse('WEBVTT');
+
+            expect(cues).toHaveLength(1);
         });
     });
 
     describe('parse', () => {
+        it('creates a new vtt.js parser on the window with the vttjs namespace and a string decoder on each call and flushes it', () => {
+            const { WebVTT, vttParser, decoder } = installFakeWebVtt();
+            const parser = createUnderTest();
+
+            parser.parse('WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello\n');
+            parser.parse('WEBVTT\n\n00:00:03.000 --> 00:00:04.000\nWorld\n');
+
+            expect(WebVTT.Parser).toHaveBeenCalledTimes(2);
+            expect(WebVTT.Parser).toHaveBeenCalledWith(window, window.vttjs, decoder);
+            expect(vttParser.flush).toHaveBeenCalledTimes(2);
+        });
+
         it('passes the data to the vtt.js parser', () => {
             const { vttParser } = installFakeWebVtt();
             const parser = createUnderTest();
@@ -200,39 +189,32 @@ describe('VttCustomRenderingParser', () => {
             }));
         });
 
-        it('withholds the last cue of a file that does not end with an empty line', () => {
+        it('returns all cues of a file that does not end with an empty line', () => {
             const parser = createUnderTest();
 
             const cues = parser.parse('WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nfirst\n\n00:00:03.000 --> 00:00:04.000\nsecond\n');
 
-            // Current behaviour, not the intended one (#5268): parse() never calls vtt.js flush(), so the last cue
-            // stays pending
-            expect(cues.map((cue) => cue.data)).toEqual(['first']);
+            expect(cues.map((cue) => cue.data)).toEqual(['first', 'second']);
         });
 
-        it('returns the pending cue of the previous file with the next file and adds the next WEBVTT line to its text', () => {
+        it('does not leak cues from the previous file into the next file', () => {
             const parser = createUnderTest();
             parser.parse('WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nfirst\n\n00:00:03.000 --> 00:00:04.000\nsecond\n');
 
             const cues = parser.parse('WEBVTT\n\n00:00:05.000 --> 00:00:06.000\nthird\n\n');
 
-            // Current behaviour, not the intended one (#5268): the one vtt.js parser of the context keeps its state
-            // between files
             expect(cues.map((cue) => [cue.start, cue.end, cue.data])).toEqual([
-                [3, 4, 'second\nWEBVTT'],
                 [5, 6, 'third']
             ]);
         });
 
-        it('drops the first cue of a file when the previous file ended with an empty line', () => {
+        it('parses all cues of a file after a previous file ended with an empty line', () => {
             const parser = createUnderTest();
             parser.parse('WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nfirst\n\n');
 
             const cues = parser.parse('WEBVTT\n\n00:00:03.000 --> 00:00:04.000\nsecond\n\n00:00:05.000 --> 00:00:06.000\nthird\n\n');
 
-            // Current behaviour, not the intended one (#5268): vtt.js reads the second WEBVTT line as a cue
-            // identifier and discards the first cue as malformed
-            expect(cues.map((cue) => cue.data)).toEqual(['third']);
+            expect(cues.map((cue) => cue.data)).toEqual(['second', 'third']);
         });
     });
 });
