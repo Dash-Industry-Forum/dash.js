@@ -156,7 +156,8 @@ function C2paScanner(config) {
     }
 
     function _toSegmentInput(response) {
-        const request = response && response.request && response.request.customData && response.request.customData.request;
+        const customData = response && response.request && response.request.customData;
+        const request = customData && customData.request;
         if (!request || !_hasSegmentBytes(response.data)) {
             return null;
         }
@@ -207,11 +208,13 @@ function C2paScanner(config) {
      * Copies the segment bytes into a private buffer. This copy is mandatory: dash.js
      * transfers the original ArrayBuffer to MSE after the response handler resolves, which
      * detaches it, so any asynchronous validation must read from an independent copy.
-     * @param {ArrayBuffer|Uint8Array} data
+     * @param {ArrayBuffer|ArrayBufferView} data
      * @returns {Uint8Array}
      */
     function _copySegmentBytes(data) {
-        const view = data instanceof Uint8Array ? data : new Uint8Array(data);
+        const view = ArrayBuffer.isView(data)
+            ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+            : new Uint8Array(data);
         const copy = new Uint8Array(view.byteLength);
         copy.set(view);
         return copy;

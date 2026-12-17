@@ -681,7 +681,8 @@ describe('C2paValidationCoordinator', function () {
             await coordinator.handleSegment(mediaInput('stream3', 2000));
 
             const validated = eventsOfType(events, MediaPlayerEvents.C2PA_SEGMENT_VALIDATED);
-            expect(validated.map((record) => [record.segmentNumber, record.status, record.missingCount])).to.deep.equal([
+            const rows = validated.map((record) => [record.segmentNumber, record.status, record.missingCount]);
+            expect(rows).to.deep.equal([
                 [10, 'valid', null],
                 [NaN, 'missing', 489],
                 [500, 'valid', null]
@@ -729,7 +730,8 @@ describe('C2paValidationCoordinator', function () {
             await coordinator.handleSegment(initInput('stream3'));
             await coordinator.handleSegment(mediaInput('stream3', 289));
 
-            const statuses = eventsOfType(events, MediaPlayerEvents.C2PA_SEGMENT_VALIDATED).map((record) => record.status);
+            const statuses = eventsOfType(events, MediaPlayerEvents.C2PA_SEGMENT_VALIDATED)
+                .map((record) => record.status);
             expect(statuses).to.deep.equal(['valid', 'valid']);
         });
 
@@ -743,7 +745,8 @@ describe('C2paValidationCoordinator', function () {
 
             await coordinator.handleSegment(mediaInput('stream3', 289));
 
-            const statuses = eventsOfType(events, MediaPlayerEvents.C2PA_SEGMENT_VALIDATED).map((record) => record.status);
+            const statuses = eventsOfType(events, MediaPlayerEvents.C2PA_SEGMENT_VALIDATED)
+                .map((record) => record.status);
             expect(statuses).to.deep.equal(['valid', 'valid']);
         });
 
@@ -764,7 +767,8 @@ describe('C2paValidationCoordinator', function () {
             await coordinator.handleSegment(mediaInput('stream3', 289));
             await coordinator.handleSegment(audioMediaInput('stream-audio', 500));
 
-            const statuses = eventsOfType(events, MediaPlayerEvents.C2PA_SEGMENT_VALIDATED).map((record) => record.status);
+            const statuses = eventsOfType(events, MediaPlayerEvents.C2PA_SEGMENT_VALIDATED)
+                .map((record) => record.status);
             expect(statuses).to.deep.equal(['valid', 'valid', 'valid', 'valid']);
         });
     });

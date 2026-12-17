@@ -68,7 +68,8 @@ function C2paController() {
      * @param {Object} config
      * @param {Object} config.settings dash.js Settings (read for `streaming.c2pa`).
      * @param {Object} config.eventBus dash.js EventBus.
-     * @param {Object} config.customParametersModel Exposes add/removeResponseInterceptor and getC2paContinuityValidator.
+     * @param {Object} config.customParametersModel Exposes add/removeResponseInterceptor and
+     * getC2paContinuityValidator.
      */
     function setConfig(config) {
         if (!config) {

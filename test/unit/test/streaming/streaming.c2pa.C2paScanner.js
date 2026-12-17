@@ -386,10 +386,15 @@ describe('C2paScanner', function () {
                 settings: {get: () => ({streaming: {c2pa: {method: 'auto'}}})},
                 isCryptoAvailable: () => true,
                 loadEngine: () => Promise.resolve({
-                    validateC2paInitSegment: async () => ({isValid: true, sessionKeys: [sessionKey], manifest: {}, errorCodes: []}),
+                    validateC2paInitSegment: async () => (
+                        {isValid: true, sessionKeys: [sessionKey], manifest: {}, errorCodes: []}
+                    ),
                     validateC2paSegment: async (bytes, sessionKeys) => {
                         sessionKeysSeen.push(sessionKeys);
-                        return {result: {isValid: true, sequenceNumber: sessionKeysSeen.length, errorCodes: []}, nextSequenceState: {}};
+                        return {
+                            result: {isValid: true, sequenceNumber: sessionKeysSeen.length, errorCodes: []},
+                            nextSequenceState: {}
+                        };
                     }
                 })
             });

@@ -292,7 +292,8 @@ function C2paValidationCoordinator(config) {
         if (record.status === STATUS_VALID && typeof sequenceNumber === 'number' && !isNaN(sequenceNumber)) {
             const sequence = sequenceTracker.check(input.trackKey, sequenceNumber);
             if (sequence.missingCount > MAX_REPORTED_MISSING_SEGMENTS) {
-                _emitSegmentValidated(_sequenceRecord(input, STATUS_MISSING, record.method, NaN, sequence.missingCount));
+                const missingRecord = _sequenceRecord(input, STATUS_MISSING, record.method, NaN, sequence.missingCount);
+                _emitSegmentValidated(missingRecord);
             } else {
                 sequence.missing.forEach((missingNumber) => {
                     _emitSegmentValidated(_sequenceRecord(input, STATUS_MISSING, record.method, missingNumber));
@@ -393,7 +394,8 @@ function C2paValidationCoordinator(config) {
         if (state) {
             state.sequenceState = outcome.nextSequenceState;
         }
-        _emitValidatedWithSequence(input, _toVsiSegmentRecord(input, outcome.result, state), _signedSequenceNumberOf(outcome.result));
+        const segmentRecord = _toVsiSegmentRecord(input, outcome.result, state);
+        _emitValidatedWithSequence(input, segmentRecord, _signedSequenceNumberOf(outcome.result));
     }
 
     async function _validateManifestBoxSegment(input, state, forced, gen) {
@@ -411,7 +413,9 @@ function C2paValidationCoordinator(config) {
 
         let outcome;
         try {
-            outcome = await engine.validateC2paManifestBoxSegment(input.bytes, lastManifestId, manifestBoxState, options);
+            outcome = await engine.validateC2paManifestBoxSegment(
+                input.bytes, lastManifestId, manifestBoxState, options
+            );
         } catch (e) {
             if (!_isCurrent(gen)) {
                 return;
@@ -441,7 +445,8 @@ function C2paValidationCoordinator(config) {
             state.lastManifestId = outcome.nextManifestId;
             state.manifestBoxState = outcome.nextState;
         }
-        _emitValidatedWithSequence(input, _toManifestBoxSegmentRecord(input, outcome), _signedSequenceNumberOf(outcome.result));
+        const segmentRecord = _toManifestBoxSegmentRecord(input, outcome);
+        _emitValidatedWithSequence(input, segmentRecord, _signedSequenceNumberOf(outcome.result));
     }
 
     function _forcedMismatchRecord(input, method) {
