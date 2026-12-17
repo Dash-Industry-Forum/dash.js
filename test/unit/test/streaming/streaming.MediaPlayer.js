@@ -877,4 +877,15 @@ describe('MediaPlayer', () => {
             expect(player.getBufferLength(type)).toBeNaN();
         });
     });
+
+    describe('reset and reuse', () => {
+        it('accepts a new view and source after reset', () => {
+            player.initialize(videoElementMock, dummyUrl, false);
+            player.reset();
+
+            player.attachView(videoElementMock);
+            expect(() => player.attachSource(dummyUrl)).not.toThrow();
+            expect(player.isReady()).toBe(true);
+        });
+    });
 });
