@@ -496,11 +496,15 @@ function DashMetrics(config) {
      * @ignore
      */
     function updatePlayListTraceMetrics(traceToUpdate) {
-        if (playListTraceMetrics) {
-            for (let field in playListTraceMetrics) {
+        // A closed trace was already pushed to the PlayList and must not change
+        if (!playListTraceMetrics || playListTraceMetricsClosed) {
+            return;
+        }
+        Object.keys(traceToUpdate).forEach((field) => {
+            if (Object.prototype.hasOwnProperty.call(playListTraceMetrics, field)) {
                 playListTraceMetrics[field] = traceToUpdate[field];
             }
-        }
+        });
     }
 
     /**

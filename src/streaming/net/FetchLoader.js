@@ -54,6 +54,25 @@ function FetchLoader() {
     }
 
     /**
+     * Returns the configured download time calculation mode. An unknown value, for example the removed AAST mode,
+     * falls back to moof parsing so that throughput is not measured over the whole duration of a chunked request.
+     * @return {string}
+     * @private
+     */
+    function _getCalculationMode() {
+        const configuredMode = settings.get().streaming.abr.throughput.lowLatencyDownloadTimeCalculationMode;
+        const supportedModes = Object.values(Constants.LOW_LATENCY_DOWNLOAD_TIME_CALCULATION_MODE);
+
+        if (supportedModes.includes(configuredMode)) {
+            return configuredMode;
+        }
+
+        const fallbackMode = Constants.LOW_LATENCY_DOWNLOAD_TIME_CALCULATION_MODE.MOOF_PARSING;
+        logger.warn(`[FetchLoader] Unknown lowLatencyDownloadTimeCalculationMode "${configuredMode}", using ${fallbackMode}`);
+        return fallbackMode;
+    }
+
+    /**
      * Load request<br>
      * With HTTP responses that use chunked transfer encoding, the promise returned by fetch will resolve as soon as the
      * response's headers are received.
@@ -88,7 +107,7 @@ function FetchLoader() {
         let mdatEndTimeData = [];
         let lastChunkWasFinished = true;
 
-        const calculationMode = settings.get().streaming.abr.throughput.lowLatencyDownloadTimeCalculationMode;
+        const calculationMode = _getCalculationMode();
 
         /**
          * Callback function for ReadableStreamDefaultReader

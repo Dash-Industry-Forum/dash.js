@@ -1,0 +1,245 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Schedule → load → append loop",
+    "output": ".archify/sequence-playback-loop-20261201-094626/playback-loop.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/Dash-Industry-Forum/dash.js.git",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "d95b0192a2dbd5d6a1b168706fce07d4877e8590"
+    },
+    "viewBox": [
+      850,
+      548
+    ],
+    "legend": {
+      "entries": {
+        "emphasis": {
+          "label": "request / data path"
+        },
+        "dashed": {
+          "label": "EventBus event"
+        },
+        "return": {
+          "label": "return"
+        },
+        "default": {
+          "label": "call"
+        }
+      }
+    }
+  },
+  "participants": [
+    {
+      "id": "abr",
+      "type": "backend",
+      "label": "ABR",
+      "sublabel": "AbrController",
+      "explanation": "checkPlaybackQuality builds a rules context and asks ABRRulesCollection for the best switch request; it returns true when the Representation changes.",
+      "sources": [
+        {
+          "path": "src/streaming/controllers/AbrController.js",
+          "line": 824,
+          "end_line": 845
+        }
+      ]
+    },
+    {
+      "id": "sched",
+      "type": "backend",
+      "label": "Scheduler",
+      "sublabel": "ScheduleController",
+      "explanation": "_schedule runs on a timer. If another request is due it asks AbrController for the quality and, when the quality is unchanged, fires MEDIA_FRAGMENT_NEEDED (or INIT_FRAGMENT_NEEDED after a quality or track switch).",
+      "sources": [
+        {
+          "path": "src/streaming/controllers/ScheduleController.js",
+          "line": 130,
+          "end_line": 206
+        }
+      ]
+    },
+    {
+      "id": "sp",
+      "type": "backend",
+      "label": "Processor",
+      "sublabel": "StreamProcessor",
+      "explanation": "Handles MEDIA_FRAGMENT_NEEDED: gets the next request from DashHandler and hands it to FragmentModel. After BYTES_APPENDED_END_FRAGMENT it restarts the schedule timer unless a switch is in progress.",
+      "sources": [
+        {
+          "path": "src/streaming/StreamProcessor.js",
+          "line": 453,
+          "end_line": 488
+        },
+        {
+          "path": "src/streaming/StreamProcessor.js",
+          "line": 686,
+          "end_line": 700
+        },
+        {
+          "path": "src/streaming/StreamProcessor.js",
+          "line": 774,
+          "end_line": 793
+        }
+      ]
+    },
+    {
+      "id": "handler",
+      "type": "backend",
+      "label": "DashHandler",
+      "sublabel": "segment URLs",
+      "explanation": "Builds the FragmentRequest for the next segment of the current Representation: URL from templates or timelines, byte range and timing.",
+      "sources": [
+        {
+          "path": "src/dash/DashHandler.js",
+          "line": 317,
+          "end_line": 329
+        }
+      ]
+    },
+    {
+      "id": "fragment",
+      "type": "backend",
+      "label": "Loader",
+      "sublabel": "FragmentModel",
+      "explanation": "FragmentModel.executeRequest calls FragmentLoader.load, which loads through URLLoader and HTTPLoader (XHR, or fetch for low-latency segments). When the loader reports LOADING_COMPLETED, FragmentModel fires FRAGMENT_LOADING_COMPLETED, and FragmentController turns the bytes into a chunk and fires INIT_FRAGMENT_LOADED or MEDIA_FRAGMENT_LOADED.",
+      "sources": [
+        {
+          "path": "src/streaming/models/FragmentModel.js",
+          "line": 202,
+          "end_line": 220
+        },
+        {
+          "path": "src/streaming/controllers/FragmentController.js",
+          "line": 129,
+          "end_line": 157
+        },
+        {
+          "path": "src/streaming/net/HTTPLoader.js",
+          "line": 613,
+          "end_line": 635
+        }
+      ]
+    },
+    {
+      "id": "cdn",
+      "type": "cloud",
+      "label": "CDN",
+      "sublabel": "segments"
+    },
+    {
+      "id": "buffer",
+      "type": "backend",
+      "label": "Buffer",
+      "sublabel": "BufferController",
+      "explanation": "Listens to MEDIA_FRAGMENT_LOADED and appends the chunk through SourceBufferSink, which calls SourceBuffer.appendBuffer on the MSE SourceBuffer. Once the append has finished it fires BYTES_APPENDED_END_FRAGMENT.",
+      "sources": [
+        {
+          "path": "src/streaming/controllers/BufferController.js",
+          "line": 342,
+          "end_line": 360
+        },
+        {
+          "path": "src/streaming/controllers/BufferController.js",
+          "line": 377,
+          "end_line": 420
+        },
+        {
+          "path": "src/streaming/SourceBufferSink.js",
+          "line": 405,
+          "end_line": 415
+        }
+      ]
+    }
+  ],
+  "messages": [
+    {
+      "id": "check-quality",
+      "from": "sched",
+      "to": "abr",
+      "y": 165,
+      "label": "checkPlaybackQuality"
+    },
+    {
+      "id": "no-switch",
+      "from": "abr",
+      "to": "sched",
+      "y": 193,
+      "label": "no switch",
+      "variant": "return"
+    },
+    {
+      "id": "fragment-needed",
+      "from": "sched",
+      "to": "sp",
+      "y": 221,
+      "label": "MEDIA_FRAGMENT_NEEDED",
+      "variant": "dashed"
+    },
+    {
+      "id": "next-request",
+      "from": "sp",
+      "to": "handler",
+      "y": 249,
+      "label": "getNextSegmentRequest"
+    },
+    {
+      "id": "request",
+      "from": "handler",
+      "to": "sp",
+      "y": 277,
+      "label": "FragmentRequest",
+      "variant": "return"
+    },
+    {
+      "id": "execute",
+      "from": "sp",
+      "to": "fragment",
+      "y": 305,
+      "label": "executeRequest",
+      "variant": "emphasis"
+    },
+    {
+      "id": "get",
+      "from": "fragment",
+      "to": "cdn",
+      "y": 333,
+      "label": "HTTP GET",
+      "variant": "emphasis"
+    },
+    {
+      "id": "bytes",
+      "from": "cdn",
+      "to": "fragment",
+      "y": 361,
+      "label": "segment bytes",
+      "variant": "return"
+    },
+    {
+      "id": "media-loaded",
+      "from": "fragment",
+      "to": "buffer",
+      "y": 389,
+      "label": "MEDIA_FRAGMENT_LOADED",
+      "variant": "dashed"
+    },
+    {
+      "id": "bytes-appended",
+      "from": "buffer",
+      "to": "sp",
+      "y": 417,
+      "label": "BYTES_APPENDED_END_FRAGMENT",
+      "variant": "dashed"
+    },
+    {
+      "id": "restart",
+      "from": "sp",
+      "to": "sched",
+      "y": 445,
+      "label": "startScheduleTimer(0)"
+    }
+  ]
+}

@@ -1,1180 +1,711 @@
+import { describe, it, beforeEach, afterEach, expect, vi } from 'vite-plus/test';
+import { fakeXhr } from 'nise';
 import SpecHelper from '../../helpers/SpecHelper.js';
 import VideoElementMock from '../../mocks/VideoElementMock.js';
 import StreamControllerMock from '../../mocks/StreamControllerMock.js';
 import CapabilitiesMock from '../../mocks/CapabilitiesMock.js';
 import PlaybackControllerMock from '../../mocks/PlaybackControllerMock.js';
 import AbrControllerMock from '../../mocks/AbrControllerMock.js';
-import MediaPlayer from './../../../../src/streaming/MediaPlayer.js';
-import VideoModel from './../../../../src/streaming/models/VideoModel.js';
-import MediaPlayerModelMock from '../../mocks//MediaPlayerModelMock.js';
+import MediaPlayerModelMock from '../../mocks/MediaPlayerModelMock.js';
 import MediaControllerMock from '../../mocks/MediaControllerMock.js';
 import ThroughputControllerMock from '../../mocks/ThroughputControllerMock.js';
-import ObjectUtils from './../../../../src/streaming/utils/ObjectUtils.js';
-import Constants from '../../../../src/streaming/constants/Constants.js';
-import Settings from '../../../../src/core/Settings.js';
-import ABRRulesCollection from '../../../../src/streaming/rules/abr/ABRRulesCollection.js';
+import DashMetricsMock from '../../mocks/DashMetricsMock.js';
+import MediaPlayer from '../../../../src/streaming/MediaPlayer.js';
+import VideoModel from '../../../../src/streaming/models/VideoModel.js';
 import CustomParametersModel from '../../../../src/streaming/models/CustomParametersModel.js';
-
-import sinon from 'sinon';
-import {expect} from 'chai';
+import Constants from '../../../../src/streaming/constants/Constants.js';
+import ABRRulesCollection from '../../../../src/streaming/rules/abr/ABRRulesCollection.js';
+import DashMetrics from '../../../../src/dash/DashMetrics.js';
+import ThroughputController from '../../../../src/streaming/controllers/ThroughputController.js';
+import Debug from '../../../../src/core/Debug.js';
+import Settings from '../../../../src/core/Settings.js';
 import EventBus from '../../../../src/core/EventBus.js';
 import Events from '../../../../src/core/events/Events.js';
-import DashMetricsMock from '../../mocks/DashMetricsMock.js';
+import Errors from '../../../../src/core/errors/Errors.js';
 
+// The error strings are part of the public API, so the tests compare them literally
 const ELEMENT_NOT_ATTACHED_ERROR = 'You must first call attachView() to set the video element before calling this method';
 const PLAYBACK_NOT_INITIALIZED_ERROR = 'You must first call initialize() and set a valid source and view before calling this method';
 const STREAMING_NOT_INITIALIZED_ERROR = 'You must first call initialize() and set a source before calling this method';
 const MEDIA_PLAYER_NOT_INITIALIZED_ERROR = 'MediaPlayer not initialized!';
 const SOURCE_NOT_ATTACHED_ERROR = 'You must first call attachSource() with a valid source before calling this method';
 
-describe('MediaPlayer', function () {
+describe('MediaPlayer', () => {
+    const dummyUrl = new SpecHelper().getDummyUrl();
 
-    const context = {};
-    const specHelper = new SpecHelper();
-    let dummyUrl = specHelper.getDummyUrl();
-
-    // init mock
-    let videoElementMock
-    let capaMock;
-    let streamControllerMock
+    let context;
+    let settings;
+    let customParametersModel;
+    let eventBus;
+    let videoElementMock;
+    let capabilitiesMock;
+    let streamControllerMock;
     let abrControllerMock;
     let throughputControllerMock;
     let playbackControllerMock;
-    let mediaPlayerModel
+    let mediaPlayerModelMock;
     let mediaControllerMock;
-    const objectUtils = ObjectUtils(context).getInstance();
-    const settings = Settings(context).getInstance();
-    const customParametersModel = CustomParametersModel(context).getInstance();
     let player;
 
-    beforeEach(function () {
-        player = MediaPlayer().create();
+    function setDvrInfo(manifestInfo, range) {
+        const dashMetricsMock = new DashMetricsMock();
+        dashMetricsMock.addDVRInfo('video', 0, manifestInfo, range);
+        player.setConfig({ dashMetrics: dashMetricsMock });
+    }
 
-        // to avoid unwanted log
-        const debug = player.getDebug();
-        expect(debug).to.exist;
+    function createUnderTest(overrides = {}) {
+        const mediaPlayer = MediaPlayer(context).create();
+        mediaPlayer.setConfig({
+            streamController: streamControllerMock,
+            capabilities: capabilitiesMock,
+            playbackController: playbackControllerMock,
+            throughputController: throughputControllerMock,
+            mediaPlayerModel: mediaPlayerModelMock,
+            abrController: abrControllerMock,
+            mediaController: mediaControllerMock,
+            settings,
+            customParametersModel,
+            ...overrides
+        });
+        return mediaPlayer;
+    }
 
-        mediaPlayerModel = new MediaPlayerModelMock();
-        playbackControllerMock = new PlaybackControllerMock();
+    function setContext(newContext) {
+        context = newContext;
+        settings = Settings(context).getInstance();
+        customParametersModel = CustomParametersModel(context).getInstance();
+        eventBus = EventBus(context).getInstance();
+    }
+
+    beforeEach(() => {
+        setContext({});
+
         videoElementMock = new VideoElementMock();
-        capaMock = new CapabilitiesMock();
+        capabilitiesMock = new CapabilitiesMock();
         streamControllerMock = new StreamControllerMock();
         abrControllerMock = new AbrControllerMock();
         throughputControllerMock = new ThroughputControllerMock();
+        playbackControllerMock = new PlaybackControllerMock();
+        mediaPlayerModelMock = new MediaPlayerModelMock();
         mediaControllerMock = new MediaControllerMock();
-        player.setConfig({
-            streamController: streamControllerMock,
-            capabilities: capaMock,
-            playbackController: playbackControllerMock,
-            throughputController: throughputControllerMock,
-            mediaPlayerModel: mediaPlayerModel,
-            abrController: abrControllerMock,
-            mediaController: mediaControllerMock,
-            settings: settings,
-            customParametersModel
+
+        player = createUnderTest();
+    });
+
+    describe('events', () => {
+        it('off removes a listener added with on', () => {
+            const listener = vi.fn();
+            player.on(Events.ERROR, listener);
+
+            player.off(Events.ERROR, listener);
+            eventBus.trigger(Events.ERROR, { error: {} });
+
+            expect(listener).not.toHaveBeenCalled();
         });
     });
 
-    afterEach(function () {
-        player = null;
-        settings.reset();
+    it('getDebug returns the Debug instance of the player context', () => {
+        expect(player.getDebug()).toBe(Debug(context).getInstance());
     });
 
-    describe('Init Functions', function () {
-        describe('When it is not initialized', function () {
-            it('Method isReady should return false', function () {
-                const isReady = player.isReady();
-                expect(isReady).to.be.false;
-            });
+    describe('initialize', () => {
+        it('isReady returns false before initialize', () => {
+            expect(player.isReady()).toBe(false);
         });
 
-        describe('When it is initializing', function () {
-            it('Method initialize should not initialize if MSE is not supported', function () {
-                capaMock.setMediaSourceSupported(false);
-                player.initialize(videoElementMock, dummyUrl, false);
+        it('does not make the player ready when MSE is not supported', () => {
+            capabilitiesMock.setMediaSourceSupported(false);
 
-                const isReady = player.isReady();
-                expect(isReady).to.be.false;
+            player.initialize(videoElementMock, dummyUrl, false);
 
-                capaMock.setMediaSourceSupported(true);
-            });
-
-            it('Method initialize should send an error if MSE is not supported', function (done) {
-                capaMock.setMediaSourceSupported(false);
-                const playerError = function (/*e*/) {
-                    player.off('error', playerError);
-
-                    const isReady = player.isReady();
-                    expect(isReady).to.be.false;
-
-                    // reinit mock
-                    capaMock.setMediaSourceSupported(true);
-                    done();
-                };
-
-                player.on('error', playerError, this);
-                player.initialize(videoElementMock, dummyUrl, false);
-            });
+            expect(player.isReady()).toBe(false);
         });
 
-        describe('When it is initialized', function () {
-            beforeEach(function () {
-                player.initialize(videoElementMock, dummyUrl, false);
-            });
-            it('Method isReady should return true', function () {
-                const isReady = player.isReady();
-                expect(isReady).to.be.true;
-            });
+        it('dispatches the MediaSource capability error when MSE is not supported', () => {
+            const onError = vi.fn();
+            player.on(Events.ERROR, onError);
+            capabilitiesMock.setMediaSourceSupported(false);
+
+            player.initialize(videoElementMock, dummyUrl, false);
+
+            expect(onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                error: expect.objectContaining({ code: Errors.CAPABILITY_MEDIASOURCE_ERROR_CODE })
+            }));
+            expect(player.isReady()).toBe(false);
+        });
+
+        it('makes the player ready', () => {
+            player.initialize(videoElementMock, dummyUrl, false);
+
+            expect(player.isReady()).toBe(true);
+        });
+
+        it('uses the ThroughputController of the player context when none is configured', () => {
+            setContext({});
+            vi.spyOn(ThroughputController(context).getInstance(), 'getAverageThroughput').mockReturnValue(4200);
+            player = createUnderTest({ throughputController: undefined });
+
+            player.initialize(videoElementMock, dummyUrl, false);
+
+            expect(player.getAverageThroughput(Constants.VIDEO)).toBe(4200);
         });
     });
 
-    describe('Playback Functions', function () {
-        describe('When it is not initialized', function () {
-            it('Method play should throw an exception', function () {
-                expect(player.play).to.throw(PLAYBACK_NOT_INITIALIZED_ERROR);
+    describe('playback functions', () => {
+        describe('before initialize', () => {
+            it.each([
+                ['play', [], PLAYBACK_NOT_INITIALIZED_ERROR],
+                ['pause', [], PLAYBACK_NOT_INITIALIZED_ERROR],
+                ['isPaused', [], PLAYBACK_NOT_INITIALIZED_ERROR],
+                ['seek', [], PLAYBACK_NOT_INITIALIZED_ERROR],
+                ['isSeeking', [], PLAYBACK_NOT_INITIALIZED_ERROR],
+                ['isDynamic', [], PLAYBACK_NOT_INITIALIZED_ERROR],
+                ['setPlaybackRate', [], ELEMENT_NOT_ATTACHED_ERROR],
+                ['getPlaybackRate', [], ELEMENT_NOT_ATTACHED_ERROR],
+                ['setMute', [true], ELEMENT_NOT_ATTACHED_ERROR],
+                ['isMuted', [], ELEMENT_NOT_ATTACHED_ERROR],
+                ['setVolume', [0.6], ELEMENT_NOT_ATTACHED_ERROR],
+                ['getVolume', [], ELEMENT_NOT_ATTACHED_ERROR],
+                ['time', [], PLAYBACK_NOT_INITIALIZED_ERROR],
+                ['duration', [], PLAYBACK_NOT_INITIALIZED_ERROR],
+                ['timeAsUTC', [], PLAYBACK_NOT_INITIALIZED_ERROR],
+                ['getDvrWindow', [], PLAYBACK_NOT_INITIALIZED_ERROR]
+            ])('%s throws', (method, args, error) => {
+                expect(() => player[method](...args)).toThrow(error);
             });
-
-            it('Method pause should throw an exception', function () {
-                expect(player.pause).to.throw(PLAYBACK_NOT_INITIALIZED_ERROR);
-            });
-
-            it('Method isPaused should throw an exception', function () {
-                expect(player.isPaused).to.throw(PLAYBACK_NOT_INITIALIZED_ERROR);
-            });
-
-            it('Method seek should throw an exception', function () {
-                expect(player.seek).to.throw(PLAYBACK_NOT_INITIALIZED_ERROR);
-            });
-
-            it('Method isSeeking should throw an exception', function () {
-                expect(player.isSeeking).to.throw(PLAYBACK_NOT_INITIALIZED_ERROR);
-            });
-
-            it('Method isDynamic should throw an exception', function () {
-                expect(player.isDynamic).to.throw(PLAYBACK_NOT_INITIALIZED_ERROR);
-            });
-
-            it('Method setPlaybackRate should throw an exception', function () {
-                expect(player.setPlaybackRate).to.throw(ELEMENT_NOT_ATTACHED_ERROR);
-            });
-
-            it('Method getPlaybackRate should throw an exception', function () {
-                expect(player.getPlaybackRate).to.throw(ELEMENT_NOT_ATTACHED_ERROR);
-            });
-
-            it('Method setMute should throw an exception', function () {
-                expect(player.setMute.bind(player, true)).to.throw(ELEMENT_NOT_ATTACHED_ERROR);
-            });
-
-            it('Method isMuted should throw an exception', function () {
-                expect(player.isMuted).to.throw(ELEMENT_NOT_ATTACHED_ERROR);
-            });
-
-            it('Method setVolume should throw an exception', function () {
-                expect(player.setVolume.bind(player, 0.6)).to.throw(ELEMENT_NOT_ATTACHED_ERROR);
-            });
-
-            it('Method getVolume should throw an exception', function () {
-                expect(player.getVolume).to.throw(ELEMENT_NOT_ATTACHED_ERROR);
-            });
-
-            it('Method time should throw an exception', function () {
-                expect(player.time).to.throw(PLAYBACK_NOT_INITIALIZED_ERROR);
-            });
-
-            it('Method duration should throw an exception', function () {
-                expect(player.duration).to.throw(PLAYBACK_NOT_INITIALIZED_ERROR);
-            });
-
-            it('Method timeAsUTC should throw an exception', function () {
-                expect(player.timeAsUTC).to.throw(PLAYBACK_NOT_INITIALIZED_ERROR);
-            });
-
-            it('Method getDvrWindow should throw an exception', function () {
-                expect(player.getDvrWindow).to.throw(PLAYBACK_NOT_INITIALIZED_ERROR);
-            });
-
         });
 
-        describe('When it is initialized', function () {
-            beforeEach(function () {
+        describe('after initialize', () => {
+            beforeEach(() => {
                 player.initialize(videoElementMock, dummyUrl, false);
             });
 
-            it('Method getDvrWindow should return empty object', function () {
-                let dvrWindow = player.getDvrWindow();
-                expect(dvrWindow).to.be.empty
+            it('getDvrWindow returns an empty object without DVR info', () => {
+                expect(player.getDvrWindow()).toEqual({});
             });
 
-            it('Method getDvrSeekOffset should return 0', function () {
-                let dvrSeekOffset = player.getDvrSeekOffset();
-                expect(dvrSeekOffset).equal(0);
+            it('getDvrSeekOffset returns 0', () => {
+                expect(player.getDvrSeekOffset()).toBe(0);
             });
 
-            it('Method play should start playing', function () {
-                let isPlaying = playbackControllerMock.isPlaying();
-                expect(isPlaying).to.be.false;
+            it('play starts playback', () => {
+                expect(playbackControllerMock.isPlaying()).toBe(false);
 
                 player.play();
 
-                isPlaying = playbackControllerMock.isPlaying();
-                expect(isPlaying).to.be.true;
+                expect(playbackControllerMock.isPlaying()).toBe(true);
             });
 
-            it('Method pause should pause playback', function () {
-                let paused = playbackControllerMock.isPaused();
-                expect(paused).to.be.false;
+            it('pause pauses playback', () => {
+                expect(playbackControllerMock.isPaused()).toBe(false);
 
                 player.pause();
 
-                paused = playbackControllerMock.isPaused();
-                expect(paused).to.be.true;
+                expect(playbackControllerMock.isPaused()).toBe(true);
             });
 
-            it('Method isPaused should return pause state', function () {
+            it('isPaused returns the pause state', () => {
                 player.play();
-
-                let paused = player.isPaused();
-                expect(paused).to.be.false;
+                expect(player.isPaused()).toBe(false);
 
                 player.pause();
-
-                paused = player.isPaused();
-                expect(paused).to.be.true;
+                expect(player.isPaused()).toBe(true);
 
                 player.play();
-
-                paused = player.isPaused();
-                expect(paused).to.be.false;
+                expect(player.isPaused()).toBe(false);
             });
 
-            it('Method seek should throw an exception', function () {
-                let isSeeking = playbackControllerMock.isSeeking();
-                expect(isSeeking).to.be.false;
+            it('seek throws a bad argument error and does not seek when the time is missing or NaN', () => {
+                expect(() => player.seek()).toThrow(Constants.BAD_ARGUMENT_ERROR);
+                expect(() => player.seek(NaN)).toThrow(Constants.BAD_ARGUMENT_ERROR);
 
-                expect(player.seek).to.throw(Constants.BAD_ARGUMENT_ERROR);
-
-                isSeeking = playbackControllerMock.isSeeking();
-                expect(isSeeking).to.be.false;
-
-                expect(player.seek.bind(player, NaN)).to.throw(Constants.BAD_ARGUMENT_ERROR);
-
-                isSeeking = playbackControllerMock.isSeeking();
-                expect(isSeeking).to.be.false;
+                expect(playbackControllerMock.isSeeking()).toBe(false);
             });
 
-            it('Method setMute should throw an exception', function () {
-                let isMuted = player.isMuted();
-                expect(isMuted).to.be.false;
+            it('setMute throws a bad argument error and keeps the mute state for a non-boolean value', () => {
+                expect(() => player.setMute(1)).toThrow(Constants.BAD_ARGUMENT_ERROR);
 
-                expect(player.setMute.bind(player, 1)).to.throw(Constants.BAD_ARGUMENT_ERROR);
-
-                isMuted = player.isMuted();
-                expect(isMuted).to.be.false;
+                expect(player.isMuted()).toBe(false);
             });
 
-            it('Method setVolume should throw an exception', function () {
-                expect(player.setVolume.bind(player, true)).to.throw(Constants.BAD_ARGUMENT_ERROR);
+            it('setVolume throws a bad argument error for a non-number value', () => {
+                expect(() => player.setVolume(true)).toThrow(Constants.BAD_ARGUMENT_ERROR);
             });
 
-            it('Method setAutoPlay should throw an exception', function () {
-                expect(player.setAutoPlay.bind(player, 'string')).to.throw(Constants.BAD_ARGUMENT_ERROR);
-                expect(player.setAutoPlay.bind(player, 12)).to.throw(Constants.BAD_ARGUMENT_ERROR);
+            it('setAutoPlay throws a bad argument error for a non-boolean value', () => {
+                expect(() => player.setAutoPlay('string')).toThrow(Constants.BAD_ARGUMENT_ERROR);
+                expect(() => player.setAutoPlay(12)).toThrow(Constants.BAD_ARGUMENT_ERROR);
             });
 
-            it('Method isDynamic should get dynamic value', function () {
-                let isDynamic = player.isDynamic();
-                expect(isDynamic).to.be.false;
+            it('isDynamic returns the dynamic state of the playback controller', () => {
+                expect(player.isDynamic()).toBe(false);
 
                 playbackControllerMock.setIsDynamic(true);
-                isDynamic = player.isDynamic();
-                expect(isDynamic).to.be.true;
+
+                expect(player.isDynamic()).toBe(true);
             });
 
-            it('Method setPlaybackRate should change playback value of video element', function () {
-                let playbackRate = videoElementMock.playbackRate;
-                expect(playbackRate).to.equal(0);
+            it('setPlaybackRate sets the playback rate of the video element', () => {
+                player.setPlaybackRate(5);
 
-                const newPlaybackRate = 5;
-                player.setPlaybackRate(newPlaybackRate);
-                playbackRate = videoElementMock.playbackRate;
-                expect(playbackRate).to.equal(newPlaybackRate);
+                expect(videoElementMock.playbackRate).toBe(5);
             });
 
-            it('Method getPlaybackRate should return video element playback rate', function () {
-                const elementPlayBackRate = videoElementMock.playbackRate;
-                const playerPlayBackRate = player.getPlaybackRate();
-                expect(playerPlayBackRate).to.equal(elementPlayBackRate);
+            it('getPlaybackRate returns the playback rate of the video element', () => {
+                videoElementMock.playbackRate = 1.5;
+
+                expect(player.getPlaybackRate()).toBe(1.5);
             });
 
-            it('Method setMute should change mute value of video element', function () {
-                let isMuted = videoElementMock.muted;
-                expect(isMuted).to.be.false;
-
+            it('setMute sets the muted state of the video element', () => {
                 player.setMute(true);
-                isMuted = videoElementMock.muted;
-                expect(isMuted).to.be.true;
+                expect(videoElementMock.muted).toBe(true);
 
                 player.setMute(false);
-                isMuted = videoElementMock.muted;
-                expect(isMuted).to.be.false;
+                expect(videoElementMock.muted).toBe(false);
             });
 
-            it('Method isMuted should return mute state', function () {
-                let isMuted = player.isMuted();
-                expect(isMuted).to.be.false;
+            it('isMuted returns the muted state', () => {
+                expect(player.isMuted()).toBe(false);
 
                 player.setMute(true);
-                isMuted = player.isMuted();
-                expect(isMuted).to.be.true;
+                expect(player.isMuted()).toBe(true);
 
                 player.setMute(false);
-                isMuted = player.isMuted();
-                expect(isMuted).to.be.false;
+                expect(player.isMuted()).toBe(false);
             });
 
-            it('Method setVolume should change volume value of video element', function () {
-                let volume = videoElementMock.volume;
-                expect(volume).to.equal(0);
-
+            it('setVolume sets the volume of the video element', () => {
                 player.setVolume(0.5);
-                volume = videoElementMock.volume;
-                expect(volume).to.equal(0.5);
+                expect(videoElementMock.volume).toBe(0.5);
 
                 player.setVolume(0.4);
-                volume = videoElementMock.volume;
-                expect(volume).to.equal(0.4);
+                expect(videoElementMock.volume).toBe(0.4);
             });
 
-            it('Method getVolume should return mute state', function () {
-                let volume = player.getVolume();
-                expect(volume).to.equal(0);
+            it('getVolume returns the volume', () => {
+                expect(player.getVolume()).toBe(0);
 
                 player.setVolume(0.2);
-                volume = player.getVolume();
-                expect(volume).to.equal(0.2);
+                expect(player.getVolume()).toBe(0.2);
 
                 player.setVolume(0.6);
-                volume = player.getVolume();
-                expect(volume).to.equal(0.6);
+                expect(player.getVolume()).toBe(0.6);
             });
 
-            it('Method time should return time of playback', function () {
-                let time = player.time();
-                expect(time).to.equal(0);
+            it('time returns the current time of the video element', () => {
+                expect(player.time()).toBe(0);
 
                 videoElementMock.currentTime = 15;
-                time = player.time();
-                expect(time).to.equal(15);
+                expect(player.time()).toBe(15);
 
                 videoElementMock.currentTime = 4;
-                time = player.time();
-                expect(time).to.equal(4);
+                expect(player.time()).toBe(4);
             });
 
-            it('Method time should return time of playback relative to reference period', function () {
-                streamControllerMock.getTimeRelativeToStreamId = function () {
-                    return 10
-                }
+            it('time returns the time relative to the given period', () => {
+                const getTimeRelativeToStreamId = vi.spyOn(streamControllerMock, 'getTimeRelativeToStreamId')
+                    .mockReturnValue(10);
                 videoElementMock.currentTime = 15;
-                let time = player.time('id');
-                expect(time).to.equal(10);
+
+                const time = player.time('id');
+
+                expect(time).toBe(10);
+                expect(getTimeRelativeToStreamId).toHaveBeenCalledWith(15, 'id');
             });
 
-            it('timeInDvrWindow should return current time for VoD content', function () {
-                videoElementMock.currentTime = 15;
-                let time = player.timeInDvrWindow();
-                expect(time).to.be.equal(15);
+            describe('timeInDvrWindow', () => {
+                it('returns the current time for VoD content', () => {
+                    videoElementMock.currentTime = 15;
+
+                    expect(player.timeInDvrWindow()).toBe(15);
+                });
+
+                it('returns the time relative to the DVR window start for live content', () => {
+                    playbackControllerMock.setIsDynamic(true);
+                    videoElementMock.currentTime = 15;
+                    setDvrInfo(null, { start: 10, end: 60 });
+
+                    expect(player.timeInDvrWindow()).toBe(5);
+                });
+
+                it('returns 0 for live content when the current time is outside of the DVR window', () => {
+                    playbackControllerMock.setIsDynamic(true);
+                    videoElementMock.currentTime = 15;
+                    setDvrInfo(null, { start: 30, end: 60 });
+
+                    expect(player.timeInDvrWindow()).toBe(0);
+                });
             });
 
-            it('timeInDvrWindow should return relative time for live content', function () {
-                playbackControllerMock.setIsDynamic(true);
-                videoElementMock.currentTime = 15;
-                const dashMetricsMock = new DashMetricsMock();
-                dashMetricsMock.addDVRInfo('video', 0, null, { start: 10, end: 60 })
-                player.setConfig({
-                    dashMetrics: dashMetricsMock
-                })
-                let time = player.timeInDvrWindow();
-                expect(time).to.be.equal(5);
+            describe('getDvrWindow', () => {
+                it('returns the DVR range without UTC times for VoD content', () => {
+                    setDvrInfo(null, { start: 10, end: 60 });
+
+                    expect(player.getDvrWindow()).toEqual({
+                        start: 10,
+                        end: 60,
+                        startAsUtc: NaN,
+                        endAsUtc: NaN,
+                        size: 50
+                    });
+                });
+
+                it.each([
+                    ['equal to the range for live content with availableFrom at 1970', 0, 800, 830],
+                    ['offset by availableFrom for live content with availableFrom after 1970', 5000, 805, 835]
+                ])('returns UTC times %s', (_, availableFrom, startAsUtc, endAsUtc) => {
+                    playbackControllerMock.setIsDynamic(true);
+                    setDvrInfo({ availableFrom: new Date(availableFrom) }, { start: 800, end: 830 });
+
+                    expect(player.getDvrWindow()).toEqual({ start: 800, end: 830, startAsUtc, endAsUtc, size: 30 });
+                });
             });
 
-            it('timeInDvrWindow should return time 0 for live content if the current play position is outside of the DVR window', function () {
-                playbackControllerMock.setIsDynamic(true);
-                videoElementMock.currentTime = 15;
-                const dashMetricsMock = new DashMetricsMock();
-                dashMetricsMock.addDVRInfo('video', 0, null, { start: 30, end: 60 })
-                player.setConfig({
-                    dashMetrics: dashMetricsMock
-                })
-                let time = player.timeInDvrWindow();
-                expect(time).to.be.equal(0);
+            it('timeAsUTC returns NaN for VoD content', () => {
+                expect(player.timeAsUTC()).toBeNaN();
             });
 
-            it('getDvrWindow shall return start and end values matching the duration of the VoD content', function () {
-                playbackControllerMock.setIsDynamic(false);
-                const dashMetricsMock = new DashMetricsMock();
-                dashMetricsMock.addDVRInfo('video', 0, null, { start: 10, end: 60 })
-                player.setConfig({
-                    dashMetrics: dashMetricsMock
-                })
-                let dvrWindow = player.getDvrWindow();
-                expect(dvrWindow).to.not.be.null;
-                expect(dvrWindow.start).to.be.equal(10);
-                expect(dvrWindow.end).to.be.equal(60);
-                expect(dvrWindow.size).to.be.equal(50);
-            });
-
-            it('getDvrWindow shall return right values for live content with available from being 1970', function () {
-                playbackControllerMock.setIsDynamic(true);
-                const dashMetricsMock = new DashMetricsMock();
-                dashMetricsMock.addDVRInfo('video', 0, { availableFrom: new Date(0) }, { start: 800, end: 830 })
-                player.setConfig({
-                    dashMetrics: dashMetricsMock
-                })
-                let dvrWindow = player.getDvrWindow();
-                expect(dvrWindow).to.not.be.null;
-                expect(dvrWindow.start).to.be.equal(800);
-                expect(dvrWindow.startAsUtc).to.be.equal(800);
-                expect(dvrWindow.end).to.be.equal(830);
-                expect(dvrWindow.endAsUtc).to.be.equal(830);
-                expect(dvrWindow.size).to.be.equal(30);
-            });
-
-            it('getDvrWindow shall return right values for live content with available from greater than 1970', function () {
-                playbackControllerMock.setIsDynamic(true);
-                const dashMetricsMock = new DashMetricsMock();
-                dashMetricsMock.addDVRInfo('video', 0, { availableFrom: new Date(5000) }, { start: 800, end: 830 })
-                player.setConfig({
-                    dashMetrics: dashMetricsMock
-                })
-                let dvrWindow = player.getDvrWindow();
-                expect(dvrWindow).to.not.be.null;
-                expect(dvrWindow.start).to.be.equal(800);
-                expect(dvrWindow.startAsUtc).to.be.equal(805);
-                expect(dvrWindow.end).to.be.equal(830);
-                expect(dvrWindow.endAsUtc).to.be.equal(835);
-                expect(dvrWindow.size).to.be.equal(30);
-            });
-
-            it('timeAsUTC should return time() VoD content', function () {
-                let time = player.timeAsUTC();
-                expect(time).to.be.NaN
-            });
-
-            it('Method duration should return duration of playback for VoD content', function () {
-                let duration = player.duration();
-                expect(duration).to.equal(0);
+            it('duration returns the duration of the video element for VoD content', () => {
+                expect(player.duration()).toBe(0);
 
                 videoElementMock.duration = 15;
-                duration = player.duration();
-                expect(duration).to.equal(15);
+                expect(player.duration()).toBe(15);
 
                 videoElementMock.duration = 4;
-                duration = player.duration();
-                expect(duration).to.equal(4);
+                expect(player.duration()).toBe(4);
             });
 
-            it('Method duration should return duration of playback for Live content', function () {
+            it('duration returns the DVR window size for live content', () => {
                 playbackControllerMock.setIsDynamic(true);
-                const dashMetricsMock = new DashMetricsMock();
-                dashMetricsMock.addDVRInfo('video', 0, { availableFrom: new Date(5000) }, { start: 800, end: 830 })
-                player.setConfig({
-                    dashMetrics: dashMetricsMock
-                })
-                let duration = player.duration();
-                expect(duration).to.equal(30);
+                setDvrInfo({ availableFrom: new Date(5000) }, { start: 800, end: 830 });
+
+                expect(player.duration()).toBe(30);
             });
         });
     });
 
-    describe('AbrController Functions', function () {
-        afterEach(function () {
-            abrControllerMock.reset();
-            settings.reset();
+    describe('settings', () => {
+        function settingAt(path) {
+            return path.split('.').reduce((node, key) => node[key], player.getSettings());
+        }
+
+        function updateAt(path, value) {
+            const update = path.split('.').reduceRight((inner, key) => ({ [key]: inner }), value);
+            player.updateSettings(update);
+        }
+
+        it.each([
+            ['streaming.abr.maxBitrate.audio', -1, 5],
+            ['streaming.abr.minBitrate.audio', -1, 5],
+            ['streaming.abr.limitBitrateByPortal', false, true],
+            ['streaming.abr.usePixelRatioInLimitBitrateByPortal', false, true],
+            ['streaming.abr.autoSwitchBitrate.video', true, false],
+            ['streaming.delay.liveDelayFragmentCount', NaN, 5],
+            ['streaming.delay.liveDelay', NaN, 10],
+            ['streaming.delay.useSuggestedPresentationDelay', true, false],
+            ['streaming.scheduling.scheduleWhilePaused', true, false],
+            ['streaming.utcSynchronization.useManifestDateHeaderTimeSource', true, false],
+            ['streaming.buffer.bufferToKeep', 20, 50],
+            ['streaming.buffer.bufferPruningInterval', 10, 50],
+            ['streaming.buffer.bufferTimeDefault', 18, 12],
+            ['streaming.buffer.bufferTimeAtTopQuality', 30, 50],
+            ['streaming.buffer.bufferTimeAtTopQualityLongForm', 60, 50],
+            ['streaming.buffer.longFormContentDurationThreshold', 600, 50],
+            ['streaming.manifestUpdateRetryInterval', 100, 200],
+            ['streaming.abr.throughput.bandwidthSafetyFactor', 0.9, 0.1],
+            ['streaming.abandonLoadTimeout', 10000, 50]
+        ])('updates %s from its default %s', (path, defaultValue, value) => {
+            expect(settingAt(path)).toBe(defaultValue);
+
+            updateAt(path, value);
+
+            expect(settingAt(path)).toBe(value);
         });
-        it('should configure MaxAllowedBitrateFor', function () {
-            let maxAllowedBitrateFor = player.getSettings().streaming.abr.maxBitrate.audio;
-            expect(maxAllowedBitrateFor === -1).to.be.true;
+
+        it('updates streaming.buffer.fastSwitchEnabled from its default null', () => {
+            expect(settingAt('streaming.buffer.fastSwitchEnabled')).toBeNull();
+
+            updateAt('streaming.buffer.fastSwitchEnabled', true);
+            expect(settingAt('streaming.buffer.fastSwitchEnabled')).toBe(true);
+
+            updateAt('streaming.buffer.fastSwitchEnabled', false);
+            expect(settingAt('streaming.buffer.fastSwitchEnabled')).toBe(false);
+        });
+
+        it('updates the cacheLoadThresholds per media type', () => {
+            expect(settingAt('streaming.cacheLoadThresholds.video')).toBe(10);
+            expect(settingAt('streaming.cacheLoadThresholds.audio')).toBe(5);
+
+            updateAt('streaming.cacheLoadThresholds.video', 20);
+            updateAt('streaming.cacheLoadThresholds.audio', 2);
+
+            expect(settingAt('streaming.cacheLoadThresholds.video')).toBe(20);
+            expect(settingAt('streaming.cacheLoadThresholds.audio')).toBe(2);
+        });
+
+        it('updates the gap jumping settings', () => {
+            expect(settingAt('streaming.gaps.jumpGaps')).toBe(true);
+            expect(settingAt('streaming.gaps.smallGapLimit')).toBe(1.5);
+            expect(settingAt('streaming.gaps.jumpLargeGaps')).toBe(true);
 
             player.updateSettings({
-                'streaming': {
-                    'abr': {
-                        'maxBitrate': {
-                            'audio': 5
-                        }
-                    }
-                }
+                streaming: { gaps: { jumpGaps: false, smallGapLimit: 0.5, jumpLargeGaps: false } }
             });
 
-            maxAllowedBitrateFor = player.getSettings().streaming.abr.maxBitrate.audio;
-            expect(maxAllowedBitrateFor).to.equal(5);
-        });
-
-        it('should configure MinAllowedBitrateFor', function () {
-            let minAllowedBitrateFor = player.getSettings().streaming.abr.minBitrate.audio;
-            expect(minAllowedBitrateFor === -1).to.be.true;
-
-            player.updateSettings({
-                'streaming': {
-                    'abr': {
-                        'minBitrate': {
-                            'audio': 5
-                        }
-                    }
-                }
-            });
-
-            minAllowedBitrateFor = player.getSettings().streaming.abr.minBitrate.audio;
-            expect(minAllowedBitrateFor).to.equal(5);
-        });
-
-        it('should configure bitrate according to playback area size', function () {
-            let limitBitrateByPortal = player.getSettings().streaming.abr.limitBitrateByPortal;
-            expect(limitBitrateByPortal).to.be.false;
-
-            player.updateSettings({
-                'streaming': {
-                    'abr': {
-                        'limitBitrateByPortal': true
-                    }
-                }
-            });
-
-            limitBitrateByPortal = player.getSettings().streaming.abr.limitBitrateByPortal;
-            expect(limitBitrateByPortal).to.be.true;
-        });
-
-        it('should configure usePixelRatioInLimitBitrateByPortal', function () {
-            let UsePixelRatioInLimitBitrateByPortal =
-                player.getSettings().streaming.abr.usePixelRatioInLimitBitrateByPortal;
-            expect(UsePixelRatioInLimitBitrateByPortal).to.be.false;
-
-            player.updateSettings({
-                'streaming': {
-                    'abr': {
-                        'usePixelRatioInLimitBitrateByPortal': true
-                    }
-                }
-            });
-
-            UsePixelRatioInLimitBitrateByPortal =
-                player.getSettings().streaming.abr.usePixelRatioInLimitBitrateByPortal;
-            expect(UsePixelRatioInLimitBitrateByPortal).to.be.true;
-        });
-
-
-        it('should not set setAutoSwitchBitrateFor value if it\'s not a boolean type', function () {
-            let autoSwitchBitrateForVideo = player.getSettings().streaming.abr.autoSwitchBitrate.video;
-            expect(autoSwitchBitrateForVideo).to.be.true;
-
-            player.updateSettings({
-                'streaming': {
-                    'abr': {
-                        'autoSwitchBitrate': {
-                            'video': false
-                        }
-                    }
-                }
-            });
-
-            autoSwitchBitrateForVideo = player.getSettings().streaming.abr.autoSwitchBitrate.video;
-
-            expect(autoSwitchBitrateForVideo).to.be.false;
-        });
-
-        it('Method getAverageThroughput should value computed from ThroughputController', function () {
-            const AVERAGE_THROUGHPUT = 2000;
-            const averageThroughput = player.getAverageThroughput(Constants.VIDEO);
-            expect(averageThroughput).to.equal(AVERAGE_THROUGHPUT);
-        });
-
-        describe('When it is not initialized', function () {
-            it('Method getCurrentRepresentationForType should throw an exception', function () {
-                expect(player.getCurrentRepresentationForType).to.throw(STREAMING_NOT_INITIALIZED_ERROR);
-            });
-
-            it('Method setQualityFor should throw an exception', function () {
-                expect(player.getCurrentRepresentationForType).to.throw(STREAMING_NOT_INITIALIZED_ERROR);
-            });
+            expect(settingAt('streaming.gaps.jumpGaps')).toBe(false);
+            expect(settingAt('streaming.gaps.smallGapLimit')).toBe(0.5);
+            expect(settingAt('streaming.gaps.jumpLargeGaps')).toBe(false);
         });
     });
 
-    describe('Media Player Configuration Functions', function () {
-        beforeEach(function () {
-            customParametersModel.reset();
-        })
-        afterEach(function () {
-            mediaPlayerModel.reset();
-            settings.reset();
+    describe('ABR and configuration functions', () => {
+        it('getAverageThroughput returns the value of the ThroughputController', () => {
+            throughputControllerMock.averageThroughput = 3500;
+
+            expect(player.getAverageThroughput(Constants.VIDEO)).toBe(3500);
         });
 
-        it('should configure autoplay', function () {
-            let autoplay = player.getAutoPlay();
-            expect(autoplay).to.be.true;
+        it('setAutoPlay changes the autoplay state', () => {
+            expect(player.getAutoPlay()).toBe(true);
 
             player.setAutoPlay(false);
-            autoplay = player.getAutoPlay();
-            expect(autoplay).to.be.false;
+
+            expect(player.getAutoPlay()).toBe(false);
         });
 
-        it('should configure LiveDelayFragmentCount', function () {
-            let liveDelayFragmentCount = player.getSettings().streaming.delay.liveDelayFragmentCount;
-            expect(liveDelayFragmentCount).to.be.NaN;
-
-            player.updateSettings({ 'streaming': { 'delay': { 'liveDelayFragmentCount': 5 } } });
-
-            liveDelayFragmentCount = player.getSettings().streaming.delay.liveDelayFragmentCount;
-            expect(liveDelayFragmentCount).to.equal(5);
+        it('addABRCustomRule throws a bad argument error for an invalid rule type or name', () => {
+            expect(() => player.addABRCustomRule('unknownRuleType', 'newRuleName')).toThrow(Constants.BAD_ARGUMENT_ERROR);
+            expect(() => player.addABRCustomRule(true, 'newRuleName')).toThrow(Constants.BAD_ARGUMENT_ERROR);
+            expect(() => player.addABRCustomRule(1, 'string')).toThrow(Constants.BAD_ARGUMENT_ERROR);
+            expect(() => player.addABRCustomRule(ABRRulesCollection.ABANDON_FRAGMENT_RULES, 1))
+                .toThrow(Constants.BAD_ARGUMENT_ERROR);
+            expect(() => player.addABRCustomRule(ABRRulesCollection.ABANDON_FRAGMENT_RULES, true))
+                .toThrow(Constants.BAD_ARGUMENT_ERROR);
         });
 
-        it('should configure liveDelay', function () {
-            let liveDelay = player.getSettings().streaming.delay.liveDelay;
-            expect(liveDelay).to.be.NaN;
-
-            player.updateSettings({ 'streaming': { 'delay': { 'liveDelay': 10 } } });
-
-            liveDelay = player.getSettings().streaming.delay.liveDelay;
-            expect(liveDelay).to.equal(10);
-        });
-
-        it('should configure useSuggestedPresentationDelay', function () {
-            let useSuggestedPresentationDelay = player.getSettings().streaming.delay.useSuggestedPresentationDelay;
-            expect(useSuggestedPresentationDelay).to.be.true;
-
-            player.updateSettings({ 'streaming': { 'delay': { 'useSuggestedPresentationDelay': false } } });
-
-            useSuggestedPresentationDelay = player.getSettings().streaming.delay.useSuggestedPresentationDelay;
-            expect(useSuggestedPresentationDelay).to.be.false;
-        });
-
-        it('should configure scheduleWhilePaused', function () {
-            let scheduleWhilePaused = player.getSettings().streaming.scheduling.scheduleWhilePaused;
-            expect(scheduleWhilePaused).to.be.true;
-
-            player.updateSettings({ 'streaming': { scheduling: { 'scheduleWhilePaused': false } } });
-
-            scheduleWhilePaused = player.getSettings().streaming.scheduling.scheduleWhilePaused;
-            expect(scheduleWhilePaused).to.be.false;
-        });
-
-        it('should configure fastSwitchEnabled', function () {
-            let fastSwitchEnabled = player.getSettings().streaming.buffer.fastSwitchEnabled;
-            expect(fastSwitchEnabled).to.be.null;
-
-            player.updateSettings({ 'streaming': { 'buffer': { 'fastSwitchEnabled': true } } });
-            fastSwitchEnabled = player.getSettings().streaming.buffer.fastSwitchEnabled;
-            expect(fastSwitchEnabled).to.be.true;
-
-            player.updateSettings({ 'streaming': { 'buffer': { 'fastSwitchEnabled': false } } });
-
-            fastSwitchEnabled = player.getSettings().streaming.buffer.fastSwitchEnabled;
-            expect(fastSwitchEnabled).to.be.false;
-        });
-
-        it('Method addABRCustomRule should throw an exception', function () {
-            expect(player.addABRCustomRule.bind(player, 'unknownRuleType', 'newRuleName')).to.throw(Constants.BAD_ARGUMENT_ERROR);
-            expect(player.addABRCustomRule.bind(player, true, 'newRuleName')).to.throw(Constants.BAD_ARGUMENT_ERROR);
-            expect(player.addABRCustomRule.bind(player, 1, 'string')).to.throw(Constants.BAD_ARGUMENT_ERROR);
-            expect(player.addABRCustomRule.bind(player, ABRRulesCollection.ABANDON_FRAGMENT_RULES, 1))
-                .to.throw(Constants.BAD_ARGUMENT_ERROR);
-            expect(player.addABRCustomRule.bind(player, ABRRulesCollection.ABANDON_FRAGMENT_RULES, true))
-                .to.throw(Constants.BAD_ARGUMENT_ERROR);
-        });
-
-        it('should manage custom ABR rules', function () {
-            let customRules = player.getABRCustomRules();
-            expect(customRules.length).to.equal(0);
+        it('adds and removes custom ABR rules', () => {
+            expect(player.getABRCustomRules()).toHaveLength(0);
 
             player.addABRCustomRule('qualitySwitchRules', 'testRule', {});
 
-            customRules = player.getABRCustomRules();
-            expect(customRules.length).to.equal(1);
-            expect(customRules[0].rulename).to.equal('testRule');
+            expect(player.getABRCustomRules()).toHaveLength(1);
+            expect(player.getABRCustomRules()[0].rulename).toBe('testRule');
 
             player.addABRCustomRule('qualitySwitchRules', 'testRule2', {});
             player.addABRCustomRule('qualitySwitchRules', 'testRule3', {});
-            customRules = player.getABRCustomRules();
-            expect(customRules.length).to.equal(3);
+            expect(player.getABRCustomRules()).toHaveLength(3);
 
             player.removeABRCustomRule('testRule');
-
-            customRules = player.getABRCustomRules();
-            expect(customRules.length).to.equal(2);
+            expect(player.getABRCustomRules().map(({ rulename }) => rulename)).toEqual(['testRule2', 'testRule3']);
 
             player.removeABRCustomRule();
-
-            customRules = player.getABRCustomRules();
-            expect(customRules.length).to.equal(0);
+            expect(player.getABRCustomRules()).toHaveLength(0);
         });
 
-        it('should manage UTC timing sources', function () {
-            let utcTimingSources = customParametersModel.getUTCTimingSources();
-            expect(utcTimingSources.length).to.equal(0);
+        it('adds, removes, clears and restores UTC timing sources', () => {
+            expect(customParametersModel.getUTCTimingSources()).toHaveLength(0);
 
             player.addUTCTimingSource('urn:mpeg:dash:utc:http-head:2014', 'http://time.akamai.com');
             player.addUTCTimingSource('urn:mpeg:dash:utc:http-iso:2014', 'http://time.akamai.com');
-
-            utcTimingSources = customParametersModel.getUTCTimingSources();
-            expect(utcTimingSources.length).to.equal(2);
+            expect(customParametersModel.getUTCTimingSources()).toHaveLength(2);
 
             player.removeUTCTimingSource('urn:mpeg:dash:utc:http-head:2014', 'http://time.akamai.com');
-
-            utcTimingSources = customParametersModel.getUTCTimingSources();
-            expect(utcTimingSources.length).to.equal(1);
+            expect(customParametersModel.getUTCTimingSources()).toEqual([
+                expect.objectContaining({ schemeIdUri: 'urn:mpeg:dash:utc:http-iso:2014' })
+            ]);
 
             player.clearDefaultUTCTimingSources();
-            utcTimingSources = customParametersModel.getUTCTimingSources();
-            expect(utcTimingSources.length).to.equal(0);
+            expect(customParametersModel.getUTCTimingSources()).toHaveLength(0);
 
             player.restoreDefaultUTCTimingSources();
-            utcTimingSources = customParametersModel.getUTCTimingSources();
-            expect(utcTimingSources.length).to.equal(1);
+            expect(customParametersModel.getUTCTimingSources()).toHaveLength(1);
         });
 
-        it('should configure useManifestDateHeaderTimeSource', function () {
-            let useManifestDateHeaderTimeSource =
-                player.getSettings().streaming.utcSynchronization.useManifestDateHeaderTimeSource;
-            expect(useManifestDateHeaderTimeSource).to.be.true;
-
-            player.updateSettings({ 'streaming': { utcSynchronization: { 'useManifestDateHeaderTimeSource': false } } });
-
-            useManifestDateHeaderTimeSource =
-                player.getSettings().streaming.utcSynchronization.useManifestDateHeaderTimeSource;
-            expect(useManifestDateHeaderTimeSource).to.be.false;
-        });
-
-        it('should configure BufferToKeep', function () {
-            let BufferToKeep = player.getSettings().streaming.buffer.bufferToKeep;
-            expect(BufferToKeep).to.equal(20);
-
-            player.updateSettings({ 'streaming': { 'buffer': { 'bufferToKeep': 50 } } });
-
-            BufferToKeep = player.getSettings().streaming.buffer.bufferToKeep;
-            expect(BufferToKeep).to.equal(50);
-        });
-
-        it('should configure BufferPruningInterval', function () {
-            let BufferPruningInterval = player.getSettings().streaming.buffer.bufferPruningInterval;
-            expect(BufferPruningInterval).to.equal(10);
-
-            player.updateSettings({ 'streaming': { 'buffer': { 'bufferPruningInterval': 50 } } });
-
-            BufferPruningInterval = player.getSettings().streaming.buffer.bufferPruningInterval;
-            expect(BufferPruningInterval).to.equal(50);
-        });
-
-        it('should configure bufferTimeDefault', function () {
-            let bufferTimeDefault = player.getSettings().streaming.buffer.bufferTimeDefault;
-            expect(bufferTimeDefault).to.equal(18);
-        });
-
-        it('should configure BufferTimeAtTopQuality', function () {
-            let BufferTimeAtTopQuality = player.getSettings().streaming.buffer.bufferTimeAtTopQuality;
-            expect(BufferTimeAtTopQuality).to.equal(30);
-
-            player.updateSettings({ 'streaming': { 'buffer': { 'bufferTimeAtTopQuality': 50 } } });
-
-            BufferTimeAtTopQuality = player.getSettings().streaming.buffer.bufferTimeAtTopQuality;
-            expect(BufferTimeAtTopQuality).to.equal(50);
-        });
-
-        it('should configure BufferTimeAtTopQualityLongForm', function () {
-            let bufferTimeAtTopQualityLongForm = player.getSettings().streaming.buffer.bufferTimeAtTopQualityLongForm;
-            expect(bufferTimeAtTopQualityLongForm).to.equal(60);
-
-            player.updateSettings({ 'streaming': { 'buffer': { 'bufferTimeAtTopQualityLongForm': 50 } } });
-
-            bufferTimeAtTopQualityLongForm = player.getSettings().streaming.buffer.bufferTimeAtTopQualityLongForm;
-            expect(bufferTimeAtTopQualityLongForm).to.equal(50);
-        });
-
-        it('should configure LongFormContentDurationThreshold', function () {
-            let LongFormContentDurationThreshold =
-                player.getSettings().streaming.buffer.longFormContentDurationThreshold;
-            expect(LongFormContentDurationThreshold).to.equal(600);
-
-            player.updateSettings({ 'streaming': { 'buffer': { 'longFormContentDurationThreshold': 50 } } });
-
-            LongFormContentDurationThreshold = player.getSettings().streaming.buffer.longFormContentDurationThreshold;
-            expect(LongFormContentDurationThreshold).to.equal(50);
-        });
-
-        it('should configure cacheLoadThresholds', function () {
-            let cacheLoadThresholdForVideo = player.getSettings().streaming.cacheLoadThresholds[Constants.VIDEO];
-            expect(cacheLoadThresholdForVideo).to.equal(10);
-
-            player.updateSettings({ 'streaming': { 'cacheLoadThresholds': { 'video': 10 } } });
-
-            cacheLoadThresholdForVideo = player.getSettings().streaming.cacheLoadThresholds[Constants.VIDEO];
-            expect(cacheLoadThresholdForVideo).to.equal(10);
-
-            let cacheLoadThresholdForAudio = player.getSettings().streaming.cacheLoadThresholds[Constants.AUDIO];
-            expect(cacheLoadThresholdForAudio).to.equal(5);
-
-            player.updateSettings({ 'streaming': { 'cacheLoadThresholds': { 'audio': 2 } } });
-
-            cacheLoadThresholdForAudio = player.getSettings().streaming.cacheLoadThresholds[Constants.AUDIO];
-            expect(cacheLoadThresholdForAudio).to.equal(2);
-        });
-
-        it('should configure jumpGap feature', function () {
-            let jumpGaps = player.getSettings().streaming.gaps.jumpGaps;
-            expect(jumpGaps).to.equal(true);
-
-            player.updateSettings({ 'streaming': { 'gaps': { 'jumpGaps': false } } });
-
-            jumpGaps = player.getSettings().streaming.gaps.jumpGaps;
-            expect(jumpGaps).to.equal(false);
-
-            let smallGapLimit = player.getSettings().streaming.gaps.smallGapLimit;
-            expect(smallGapLimit).to.equal(1.5);
-
-            player.updateSettings({ 'streaming': { 'gaps': { 'smallGapLimit': 0.5 } } });
-
-            smallGapLimit = player.getSettings().streaming.gaps.smallGapLimit;
-            expect(smallGapLimit).to.equal(0.5);
-
-            let jumpLargeGaps = player.getSettings().streaming.gaps.jumpLargeGaps;
-            expect(jumpLargeGaps).to.be.true;
-
-            player.updateSettings({ 'streaming': { 'gaps': { 'jumpLargeGaps': false } } });
-
-            jumpLargeGaps = player.getSettings().streaming.gaps.jumpLargeGaps;
-            expect(jumpLargeGaps).to.be.false;
-        });
-
-        it('should configure manifestUpdateRetryInterval', function () {
-            let manifestUpdateRetryInterval = player.getSettings().streaming.manifestUpdateRetryInterval;
-            expect(manifestUpdateRetryInterval).to.equal(100);
-
-            player.updateSettings({ 'streaming': { 'manifestUpdateRetryInterval': 200 } });
-
-            manifestUpdateRetryInterval = player.getSettings().streaming.manifestUpdateRetryInterval;
-            expect(manifestUpdateRetryInterval).to.equal(200);
-        });
-
-        it('should configure BandwidthSafetyFactor', function () {
-            let bandwidthSafetyFactor = player.getSettings().streaming.abr.throughput.bandwidthSafetyFactor;
-            expect(bandwidthSafetyFactor).to.equal(0.9);
-
-            player.updateSettings({
-                'streaming': {
-                    'abr': {
-                        'throughput': { 'bandwidthSafetyFactor': 0.1 }
-                    }
-                }
-            });
-
-            bandwidthSafetyFactor = player.getSettings().streaming.abr.throughput.bandwidthSafetyFactor;
-            expect(bandwidthSafetyFactor).to.equal(0.1);
-        });
-
-        it('should configure AbandonLoadTimeout', function () {
-            let AbandonLoadTimeout = player.getSettings().streaming.abandonLoadTimeout;
-            expect(AbandonLoadTimeout).to.equal(10000);
-
-            player.updateSettings({
-                'streaming': {
-                    'abandonLoadTimeout': 50
-                }
-            });
-
-            AbandonLoadTimeout = player.getSettings().streaming.abandonLoadTimeout;
-            expect(AbandonLoadTimeout).to.equal(50);
-        });
-
-        it('should configure XHRWithCredentials', function () {
-            let XHRWithCredentials = customParametersModel.getXHRWithCredentialsForType('GET');
-            expect(XHRWithCredentials).to.equal(false);
-
-            XHRWithCredentials = player.getXHRWithCredentialsForType('GET');
-            expect(XHRWithCredentials).to.equal(false);
+        it('setXHRWithCredentialsForType stores the value in the CustomParametersModel', () => {
+            expect(customParametersModel.getXHRWithCredentialsForType('GET')).toBe(false);
+            expect(player.getXHRWithCredentialsForType('GET')).toBe(false);
 
             player.setXHRWithCredentialsForType('GET', true);
 
-            XHRWithCredentials = customParametersModel.getXHRWithCredentialsForType('GET');
-            expect(XHRWithCredentials).to.equal(true);
+            expect(customParametersModel.getXHRWithCredentialsForType('GET')).toBe(true);
+            expect(player.getXHRWithCredentialsForType('GET')).toBe(true);
+        });
 
-            XHRWithCredentials = player.getXHRWithCredentialsForType('GET');
-            expect(XHRWithCredentials).to.equal(true);
+        describe('before initialize', () => {
+            it.each([
+                ['setRepresentationForTypeByIndex', ['video', 0]],
+                ['setRepresentationForTypeById', ['video', 'rep1']]
+            ])('%s throws', (method, args) => {
+                expect(() => player[method](...args)).toThrow(STREAMING_NOT_INITIALIZED_ERROR);
+            });
         });
     });
 
-    describe('Text Management Functions', function () {
-        describe('When it is not initialized', function () {
-            it('Method setTextTrack should throw an exception', function () {
-                expect(player.setTextTrack).to.throw(PLAYBACK_NOT_INITIALIZED_ERROR);
-            });
+    describe('text functions before initialize', () => {
+        it('setTextTrack throws', () => {
+            expect(() => player.setTextTrack()).toThrow(PLAYBACK_NOT_INITIALIZED_ERROR);
+        });
 
-            it('Method enableText should return false', function () {
-                const enabled = player.enableText();
-                expect(enabled).to.be.false;
-            });
-
-            it('Method isTextEnabled should return false', function () {
-                const enabled = player.isTextEnabled();
-                expect(enabled).to.be.false;
-            });
-
-
+        it.each(['enableText', 'isTextEnabled'])('%s returns false', (method) => {
+            expect(player[method]()).toBe(false);
         });
     });
 
-    describe('Video Element Management Functions', function () {
-        describe('When it is not initialized', function () {
-            it('Method attachView should throw an exception when attaching a view', function () {
-                expect(player.attachView).to.throw(MEDIA_PLAYER_NOT_INITIALIZED_ERROR);
-            });
-
-            it('Method getVideoElement should throw an exception', function () {
-                expect(player.getVideoElement).to.throw(ELEMENT_NOT_ATTACHED_ERROR);
-            });
-
-            it('Method attachTTMLRenderingDiv should throw an exception', function () {
-                expect(player.getVideoElement).to.throw(ELEMENT_NOT_ATTACHED_ERROR);
+    describe('video element functions', () => {
+        describe('before initialize', () => {
+            it.each([
+                ['attachView', [], MEDIA_PLAYER_NOT_INITIALIZED_ERROR],
+                ['getVideoElement', [], ELEMENT_NOT_ATTACHED_ERROR],
+                ['attachTTMLRenderingDiv', [{ style: {} }], ELEMENT_NOT_ATTACHED_ERROR]
+            ])('%s throws', (method, args, error) => {
+                expect(() => player[method](...args)).toThrow(error);
             });
         });
 
-        describe('When it is initialized', function () {
-            beforeEach(function () {
+        describe('after initialize', () => {
+            beforeEach(() => {
                 player.initialize(videoElementMock, dummyUrl, false);
             });
 
-            it('Method getVideoElement should return video element', function () {
-
-                const element = player.getVideoElement();
-                const areEquals = objectUtils.areEqual(element, videoElementMock);
-                expect(areEquals).to.be.true;
+            it('getVideoElement returns the attached video element', () => {
+                expect(player.getVideoElement()).toBe(videoElementMock);
             });
 
-            it('should be able to attach view', function () {
-                let element = player.getVideoElement();
-                const objectUtils = ObjectUtils(context).getInstance();
-                let areEquals = objectUtils.areEqual(element, videoElementMock);
-                expect(areEquals).to.be.true;
+            it('attachView replaces the video element', () => {
+                const newView = new VideoElementMock();
 
-                const myNewView = new VideoElementMock();
+                player.attachView(newView);
 
-                player.attachView(myNewView);
-
-                element = player.getVideoElement();
-
-                areEquals = objectUtils.areEqual(element, myNewView);
-                expect(areEquals).to.be.true;
+                expect(player.getVideoElement()).toBe(newView);
             });
 
-            it('should be able to attach TTML renderer div', function () {
-                let ttmlRenderer = player.getTTMLRenderingDiv();
-                expect(ttmlRenderer).to.be.undefined;
+            it('attachTTMLRenderingDiv sets the TTML rendering div', () => {
+                const ttmlRenderingDiv = { style: {} };
+                expect(player.getTTMLRenderingDiv()).toBeUndefined();
 
-                const myTTMLRenderer = {
-                    style: {}
-                };
+                player.attachTTMLRenderingDiv(ttmlRenderingDiv);
 
-                player.attachTTMLRenderingDiv(myTTMLRenderer);
-
-                ttmlRenderer = player.getTTMLRenderingDiv();
-                const areEquals = objectUtils.areEqual(ttmlRenderer, myTTMLRenderer);
-                expect(areEquals).to.be.true;
+                expect(player.getTTMLRenderingDiv()).toBe(ttmlRenderingDiv);
             });
 
-            it('Method attachView should throw an exception when attaching a view which is not VIDEO or AUDIO DOM element', function () {
+            it('attachView throws when the view is not a video or audio element', () => {
                 player.attachView(null);
-                const myNewView = {
-                    view: 'view'
-                };
 
-                expect(player.attachView.bind(player, myNewView)).to.throw(VideoModel.VIDEO_MODEL_WRONG_ELEMENT_TYPE);
+                expect(() => player.attachView({ view: 'view' })).toThrow(VideoModel.VIDEO_MODEL_WRONG_ELEMENT_TYPE);
             });
         });
     });
 
-    describe('Stream and Track Management Functions', function () {
-        describe('When it is not initialized', function () {
-            it('Method getCurrentRepresentationForType should throw an exception', function () {
-                expect(player.getCurrentRepresentationForType).to.throw('You must first call initialize() and set a source before calling this method');
-            });
-
-            it('Method getRepresentationsByType should throw an exception', function () {
-                expect(player.getRepresentationsByType).to.throw(STREAMING_NOT_INITIALIZED_ERROR);
-            });
-
-            it('Method getRepresentationsByTypeUnfiltered should throw an exception', function () {
-                expect(player.getRepresentationsByTypeUnfiltered).to.throw(STREAMING_NOT_INITIALIZED_ERROR);
-            });
-
-            it('Method getStreamsFromManifest should throw an exception', function () {
-                expect(player.getStreamsFromManifest).to.throw('You must first call initialize() and set a source before calling this method');
-            });
-
-            it('Method getTracksFor should throw an exception', function () {
-                expect(player.getTracksFor).to.throw('You must first call initialize() and set a source before calling this method');
-            });
-
-            it('Method getTracksForTypeFromManifest should throw an exception', function () {
-                expect(player.getTracksForTypeFromManifest).to.throw('You must first call initialize() and set a source before calling this method');
-            });
-
-            it('Method getCurrentTrackFor should throw an exception', function () {
-                expect(player.getCurrentTrackFor).to.throw('You must first call initialize() and set a source before calling this method');
-            });
-
-            it('Method setCurrentTrack should throw an exception', function () {
-                expect(player.setCurrentTrack).to.throw('You must first call initialize() and set a source before calling this method');
-            });
-
-            it('Method setInitialMediaSettingsFor should throw an exception', function () {
-                expect(player.setInitialMediaSettingsFor).to.throw(MEDIA_PLAYER_NOT_INITIALIZED_ERROR);
-            });
-
-            it('Method getInitialMediaSettingsFor should throw an exception', function () {
-                expect(player.getInitialMediaSettingsFor).to.throw(MEDIA_PLAYER_NOT_INITIALIZED_ERROR);
-            });
-
-            it('Method getCurrentLiveLatency should throw an exception', function () {
-                expect(player.getCurrentLiveLatency).to.throw(MEDIA_PLAYER_NOT_INITIALIZED_ERROR);
+    describe('stream and track functions', () => {
+        describe('before initialize', () => {
+            it.each([
+                ['getCurrentRepresentationForType', STREAMING_NOT_INITIALIZED_ERROR],
+                ['getRepresentationsByType', STREAMING_NOT_INITIALIZED_ERROR],
+                ['getRepresentationsByTypeUnfiltered', STREAMING_NOT_INITIALIZED_ERROR],
+                ['getStreamsFromManifest', STREAMING_NOT_INITIALIZED_ERROR],
+                ['getTracksFor', STREAMING_NOT_INITIALIZED_ERROR],
+                ['getTracksForTypeFromManifest', STREAMING_NOT_INITIALIZED_ERROR],
+                ['getCurrentTrackFor', STREAMING_NOT_INITIALIZED_ERROR],
+                ['setCurrentTrack', STREAMING_NOT_INITIALIZED_ERROR],
+                ['setInitialMediaSettingsFor', MEDIA_PLAYER_NOT_INITIALIZED_ERROR],
+                ['getInitialMediaSettingsFor', MEDIA_PLAYER_NOT_INITIALIZED_ERROR],
+                ['getCurrentLiveLatency', MEDIA_PLAYER_NOT_INITIALIZED_ERROR]
+            ])('%s throws', (method, error) => {
+                expect(() => player[method]()).toThrow(error);
             });
         });
-    });
 
-    describe('Stream and Track Management Functions', function () {
-
-        describe('When it is initialized', function () {
-            beforeEach(function () {
-                mediaControllerMock.reset();
+        describe('after initialize', () => {
+            beforeEach(() => {
                 player.initialize(videoElementMock, dummyUrl, false);
                 mediaControllerMock.addTrack('track1');
                 mediaControllerMock.addTrack('track2');
                 mediaControllerMock.setTrack('track1');
             });
 
-            it('Method getTracksFor should return tracks', function () {
-                const tracks = player.getTracksFor();
-                expect(tracks.length).to.equal(2);
+            it('getTracksFor returns the tracks of the MediaController', () => {
+                expect(player.getTracksFor()).toEqual(['track1', 'track2']);
             });
 
-            it('Method getCurrentTrackFor should return current track', function () {
-                const track = player.getCurrentTrackFor();
-                expect(track).to.equal('track1');
+            it('getCurrentTrackFor returns the current track', () => {
+                expect(player.getCurrentTrackFor()).toBe('track1');
             });
 
-            it('should configure initial media settings', function () {
-                let initialSettings = player.getInitialMediaSettingsFor('audio');
-                expect(initialSettings).to.not.exist;
+            it('setInitialMediaSettingsFor stores an empty object for a string and normalises the role scheme', () => {
+                expect(player.getInitialMediaSettingsFor('audio')).toBeUndefined();
 
                 player.setInitialMediaSettingsFor('audio', 'settings');
 
-                initialSettings = player.getInitialMediaSettingsFor('audio');
-                expect(initialSettings).to.be.instanceOf(Object);
-                expect(initialSettings).to.deep.equal({});
+                expect(player.getInitialMediaSettingsFor('audio')).toEqual({});
 
                 player.setInitialMediaSettingsFor('text', {
                     lang: 'en',
                     role: 'caption',
                     accessibility: { schemeIdUri: 'urn:mpeg:dash:role:2011', value: '' }
                 });
-                initialSettings = player.getInitialMediaSettingsFor('text');
-                expect(initialSettings).to.be.instanceOf(Object);
 
-                expect(initialSettings).to.have.property('lang');
-                expect(initialSettings).to.have.property('role');
-                expect(initialSettings).to.have.property('accessibility');
-                expect(initialSettings).not.to.have.property('audioChannelConfiguration');
-                expect(initialSettings).not.to.have.property('viewpoint');
-
-                expect(initialSettings.lang).to.equal('en');
-                expect(initialSettings.role).to.have.property('schemeIdUri');
-                expect(initialSettings.role).to.have.property('value');
-                // dash.js asumes the MPEG role scheme as default, if not provided
-                expect(initialSettings.role.schemeIdUri).to.equal('urn:mpeg:dash:role:2011');
-                expect(initialSettings.role.value).to.equal('caption');
-                expect(initialSettings.accessibility.schemeIdUri).to.equal('urn:mpeg:dash:role:2011');
-                expect(initialSettings.accessibility.value).to.equal('');
+                // dash.js assumes the MPEG role scheme when none is provided
+                expect(player.getInitialMediaSettingsFor('text')).toEqual({
+                    lang: 'en',
+                    role: { schemeIdUri: 'urn:mpeg:dash:role:2011', value: 'caption' },
+                    accessibility: { schemeIdUri: 'urn:mpeg:dash:role:2011', value: '' }
+                });
             });
 
-            it('should assume default schemeIdUri strings for initial media settings, if not provided', function () {
+            it('setInitialMediaSettingsFor assumes the default schemeIdUri when none is provided', () => {
                 player.setInitialMediaSettingsFor('audio', {
                     role: 'val1',
                     accessibility: 'val2',
                     viewpoint: 'val3',
                     audioChannelConfiguration: 'val4'
                 });
-                let initialSettings = player.getInitialMediaSettingsFor('audio');
-                expect(initialSettings).to.be.instanceOf(Object);
-                expect(initialSettings).to.have.property('role');
-                expect(initialSettings).to.have.property('accessibility');
-                expect(initialSettings).to.have.property('viewpoint');
-                expect(initialSettings).to.have.property('audioChannelConfiguration');
 
-                expect(initialSettings.role).to.have.property('schemeIdUri');
-                expect(initialSettings.role.schemeIdUri).to.equal('urn:mpeg:dash:role:2011');
+                const initialSettings = player.getInitialMediaSettingsFor('audio');
 
-                expect(initialSettings.accessibility).to.have.property('schemeIdUri');
-                expect(initialSettings.accessibility.schemeIdUri).to.equal('urn:mpeg:dash:role:2011');
-
-                expect(initialSettings.viewpoint).to.have.property('schemeIdUri');
-                expect(initialSettings.viewpoint.schemeIdUri).to.equal('');
-
-                expect(initialSettings.audioChannelConfiguration).to.have.property('schemeIdUri');
-                expect(initialSettings.audioChannelConfiguration.schemeIdUri).to.equal('urn:mpeg:mpegB:cicp:ChannelConfiguration');
+                expect(initialSettings.role.schemeIdUri).toBe('urn:mpeg:dash:role:2011');
+                expect(initialSettings.accessibility.schemeIdUri).toBe('urn:mpeg:dash:role:2011');
+                expect(initialSettings.viewpoint.schemeIdUri).toBe('');
+                expect(initialSettings.audioChannelConfiguration.schemeIdUri)
+                    .toBe('urn:mpeg:mpegB:cicp:ChannelConfiguration');
             });
 
-            it('should take schemeIdUri strings for initial media settings, if provided', function () {
-                player.setInitialMediaSettingsFor('audio', {
+            it('setInitialMediaSettingsFor keeps the provided schemeIdUri', () => {
+                const audioSettings = {
                     role: { schemeIdUri: 'test.scheme.1', value: 'val1' },
                     accessibility: { schemeIdUri: 'test.scheme.2', value: 'val2' },
                     viewpoint: { schemeIdUri: 'test.scheme.3', value: 'val3' },
                     audioChannelConfiguration: { schemeIdUri: 'test.scheme.4', value: 'val4' }
-                });
-                let initialSettings = player.getInitialMediaSettingsFor('audio');
-                expect(initialSettings).to.be.instanceOf(Object);
-                expect(initialSettings).to.have.property('role');
-                expect(initialSettings).to.have.property('accessibility');
-                expect(initialSettings).to.have.property('viewpoint');
-                expect(initialSettings).to.have.property('audioChannelConfiguration');
+                };
 
-                expect(initialSettings.role).to.have.property('schemeIdUri');
-                expect(initialSettings.role.schemeIdUri).to.equal('test.scheme.1');
-                expect(initialSettings.role.value).to.equal('val1');
+                player.setInitialMediaSettingsFor('audio', audioSettings);
 
-                expect(initialSettings.accessibility).to.have.property('schemeIdUri');
-                expect(initialSettings.accessibility.schemeIdUri).to.equal('test.scheme.2');
-                expect(initialSettings.accessibility.value).to.equal('val2');
-
-                expect(initialSettings.viewpoint).to.have.property('schemeIdUri');
-                expect(initialSettings.viewpoint.schemeIdUri).to.equal('test.scheme.3');
-                expect(initialSettings.viewpoint.value).to.equal('val3');
-
-                expect(initialSettings.audioChannelConfiguration).to.have.property('schemeIdUri');
-                expect(initialSettings.audioChannelConfiguration.schemeIdUri).to.equal('test.scheme.4');
-                expect(initialSettings.audioChannelConfiguration.value).to.equal('val4');
+                expect(player.getInitialMediaSettingsFor('audio')).toEqual(audioSettings);
             });
 
-            it('should pass codec through for initial media settings', function () {
+            it('setInitialMediaSettingsFor passes the codec through', () => {
                 player.setInitialMediaSettingsFor('audio', {
                     lang: 'de',
                     codec: 'audio/mp4;codecs="ec-3"'
                 });
-                let initialSettings = player.getInitialMediaSettingsFor('audio');
-                expect(initialSettings).to.be.instanceOf(Object);
-                expect(initialSettings).to.have.property('codec');
-                expect(initialSettings.codec).to.equal('audio/mp4;codecs="ec-3"');
+
+                expect(player.getInitialMediaSettingsFor('audio')).toEqual({
+                    lang: 'de',
+                    codec: 'audio/mp4;codecs="ec-3"'
+                });
             });
 
-            it('should set current track', function () {
-                let currentTrack = mediaControllerMock.isCurrentTrack('audio');
-                expect(currentTrack).to.be.false;
+            it('setCurrentTrack sets the track on the MediaController', () => {
+                expect(mediaControllerMock.isCurrentTrack('audio')).toBe(false);
 
                 player.setCurrentTrack('audio');
 
-                currentTrack = mediaControllerMock.isCurrentTrack('audio');
-                expect(currentTrack).to.be.true;
+                expect(mediaControllerMock.isCurrentTrack('audio')).toBe(true);
             });
         });
     });
 
-    describe('getRepresentationsByType and getRepresentationsByTypeUnfiltered', function () {
+    describe('getRepresentationsByType and getRepresentationsByTypeUnfiltered', () => {
         const filteredVideoReps = [
             { id: 'rep1', bandwidth: 500000 },
             { id: 'rep2', bandwidth: 1000000 }
@@ -1190,278 +721,171 @@ describe('MediaPlayer', function () {
             { id: 'audioRep2', bandwidth: 256000 }
         ];
 
-        beforeEach(function () {
+        beforeEach(() => {
             player.initialize(videoElementMock, dummyUrl, false);
-            streamControllerMock.getActiveStream().setRepresentationsByType('video', filteredVideoReps, unfilteredVideoReps);
-            streamControllerMock.getActiveStream().setRepresentationsByType('audio', filteredAudioReps, unfilteredAudioReps);
+            const activeStream = streamControllerMock.getActiveStream();
+            activeStream.setRepresentationsByType('video', filteredVideoReps, unfilteredVideoReps);
+            activeStream.setRepresentationsByType('audio', filteredAudioReps, unfilteredAudioReps);
         });
 
-        describe('getRepresentationsByType', function () {
-            it('should return filtered representations from the active stream when no streamId is provided', function () {
-                const reps = player.getRepresentationsByType('video');
-                expect(reps).to.deep.equal(filteredVideoReps);
+        describe.each([
+            ['getRepresentationsByType', filteredVideoReps, filteredAudioReps],
+            ['getRepresentationsByTypeUnfiltered', unfilteredVideoReps, unfilteredAudioReps]
+        ])('%s', (method, videoReps, audioReps) => {
+            it('returns the representations of the active stream when no streamId is provided', () => {
+                expect(player[method]('video')).toEqual(videoReps);
             });
 
-            it('should return filtered representations for a specific streamId', function () {
-                const reps = player.getRepresentationsByType('video', 'DUMMY_STREAM-01');
-                expect(reps).to.deep.equal(filteredVideoReps);
+            it('returns the representations for a specific streamId', () => {
+                expect(player[method]('video', 'DUMMY_STREAM-01')).toEqual(videoReps);
             });
 
-            it('should return filtered audio representations', function () {
-                const reps = player.getRepresentationsByType('audio');
-                expect(reps).to.have.lengthOf(1);
-                expect(reps[0].id).to.equal('audioRep1');
+            it('returns the audio representations', () => {
+                expect(player[method]('audio')).toEqual(audioReps);
             });
 
-            it('should return empty array when no stream is available', function () {
-                streamControllerMock.getActiveStreamInfo = function () { return null; };
-                const reps = player.getRepresentationsByType('video');
-                expect(reps).to.be.empty;
+            it('returns an empty array when no stream is available', () => {
+                vi.spyOn(streamControllerMock, 'getActiveStreamInfo').mockReturnValue(null);
+
+                expect(player[method]('video')).toEqual([]);
             });
 
-            it('should return empty array for a type with no representations configured', function () {
-                const reps = player.getRepresentationsByType('text');
-                expect(reps).to.be.empty;
+            it('returns an empty array for a type without representations', () => {
+                expect(player[method]('text')).toEqual([]);
             });
         });
 
-        describe('getRepresentationsByTypeUnfiltered', function () {
-            it('should return unfiltered representations from the active stream when no streamId is provided', function () {
-                const reps = player.getRepresentationsByTypeUnfiltered('video');
-                expect(reps).to.deep.equal(unfilteredVideoReps);
-            });
+        it('getRepresentationsByTypeUnfiltered returns more representations than getRepresentationsByType', () => {
+            const filtered = player.getRepresentationsByType('video');
+            const unfiltered = player.getRepresentationsByTypeUnfiltered('video');
 
-            it('should return unfiltered representations for a specific streamId', function () {
-                const reps = player.getRepresentationsByTypeUnfiltered('video', 'DUMMY_STREAM-01');
-                expect(reps).to.deep.equal(unfilteredVideoReps);
-            });
-
-            it('should return unfiltered audio representations', function () {
-                const reps = player.getRepresentationsByTypeUnfiltered('audio');
-                expect(reps).to.have.lengthOf(2);
-            });
-
-            it('should return more representations than the filtered method', function () {
-                const filtered = player.getRepresentationsByType('video');
-                const unfiltered = player.getRepresentationsByTypeUnfiltered('video');
-                expect(unfiltered.length).to.be.greaterThan(filtered.length);
-            });
-
-            it('should return empty array when no stream is available', function () {
-                streamControllerMock.getActiveStreamInfo = function () { return null; };
-                const reps = player.getRepresentationsByTypeUnfiltered('video');
-                expect(reps).to.be.empty;
-            });
-
-            it('should return empty array for a type with no representations configured', function () {
-                const reps = player.getRepresentationsByTypeUnfiltered('text');
-                expect(reps).to.be.empty;
-            });
+            expect(unfiltered.length).toBeGreaterThan(filtered.length);
         });
     });
 
-    describe('Protection Management Functions', function () {
-    });
-
-    describe('Tools Functions', function () {
-        describe('When it is not initialized', function () {
-            it('Method attachSource should throw an exception', function () {
-                expect(player.attachSource).to.throw(MediaPlayer.NOT_INITIALIZED_ERROR_MSG);
-            });
-
-            it('Method refreshManifest should throw an exception', () => {
-                expect(player.refreshManifest).to.throw(MEDIA_PLAYER_NOT_INITIALIZED_ERROR);
-            });
+    describe('refreshManifest', () => {
+        it('throws before initialize', () => {
+            expect(() => player.refreshManifest()).toThrow(MEDIA_PLAYER_NOT_INITIALIZED_ERROR);
         });
 
-        describe('When it is not ready', () => {
-            it('triggers refreshManifest callback with an error', () => {
-                player.initialize(videoElementMock, null, false);
+        it('calls the callback with an error when no source is attached', () => {
+            const callback = vi.fn();
+            player.initialize(videoElementMock, null, false);
 
-                const stub = sinon.spy()
+            player.refreshManifest(callback);
 
-                player.refreshManifest(stub)
-
-                expect(stub.calledWith(null, SOURCE_NOT_ATTACHED_ERROR)).to.be.true;
-            })
+            expect(callback).toHaveBeenCalledExactlyOnceWith(null, SOURCE_NOT_ATTACHED_ERROR);
         });
-    });
 
-    describe('Metrics Functions', function () {
-        describe('When it is initialized', function () {
-            beforeEach(function () {
+        describe('when a source is attached', () => {
+            let callback;
+
+            beforeEach(() => {
+                vi.spyOn(streamControllerMock, 'refreshManifest');
+                callback = vi.fn();
                 player.initialize(videoElementMock, dummyUrl, false);
             });
 
-            it('Method getDashMetrics should return dash metrics', function () {
-                const metricsExt = player.getDashMetrics();
-                expect(metricsExt).to.exist;
-            });
+            it('refreshes the manifest and calls the callback with the loaded manifest', () => {
+                player.refreshManifest(callback);
 
-            it('Method getBufferLength should return NaN when no type is defined', function () {
-                const bufferLength = player.getBufferLength();
-                expect(bufferLength).to.be.NaN
-            });
-
-            it('Method getBufferLength should return NaN when type is Muxed', function () {
-                const bufferLength = player.getBufferLength(Constants.MUXED);
-                expect(bufferLength).to.be.NaN;
-            });
-
-            it('Method getBufferLength should return NaN when type is Video', function () {
-                const bufferLength = player.getBufferLength(Constants.VIDEO);
-                expect(bufferLength).to.be.NaN;
-            });
-        });
-    });
-});
-
-describe('MediaPlayer with context injected', () => {
-    let specHelper;
-    let videoElementMock;
-    let capaMock;
-    let streamControllerMock;
-    let abrControllerMock;
-    let playbackControllerMock;
-    let mediaPlayerModel;
-    let mediaControllerMock;
-
-    let player;
-    let eventBus;
-    let settings;
-
-    beforeEach(function () {
-        specHelper = new SpecHelper();
-        videoElementMock = new VideoElementMock();
-        capaMock = new CapabilitiesMock();
-        streamControllerMock = new StreamControllerMock();
-        abrControllerMock = new AbrControllerMock();
-        playbackControllerMock = new PlaybackControllerMock();
-        mediaPlayerModel = new MediaPlayerModelMock();
-        mediaControllerMock = new MediaControllerMock();
-        // tear down
-        player = null;
-        settings?.reset();
-        settings = null;
-
-        // init
-        const context = {};
-
-        const customParametersModel = CustomParametersModel(context).getInstance();
-        eventBus = EventBus(context).getInstance();
-        settings = Settings(context).getInstance();
-
-        player = MediaPlayer(context).create();
-
-        // to avoid unwanted log
-        const debug = player.getDebug();
-        expect(debug).to.exist;
-
-        player.setConfig({
-            streamController: streamControllerMock,
-            capabilities: capaMock,
-            playbackController: playbackControllerMock,
-            mediaPlayerModel: mediaPlayerModel,
-            abrController: abrControllerMock,
-            mediaController: mediaControllerMock,
-            settings: settings,
-            customParametersModel
-        });
-    });
-
-    describe('Tools Functions', () => {
-        describe('When the player is initialised', () => {
-
-            beforeEach(() => {
-                sinon.spy(streamControllerMock, 'refreshManifest');
-                mediaControllerMock.reset();
-            });
-
-            it('should refresh manifest on the current stream', () => {
-                player.initialize(videoElementMock, specHelper.getDummyUrl(), false);
-
-                const stub = sinon.spy();
-
-                player.refreshManifest(stub);
-
-                expect(streamControllerMock.refreshManifest.calledOnce).to.be.true;
+                expect(streamControllerMock.refreshManifest).toHaveBeenCalledOnce();
+                expect(callback).not.toHaveBeenCalled();
 
                 eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { manifest: { __mocked: true } });
 
-                expect(stub.calledOnce).to.be.true;
-                expect(stub.calledWith(sinon.match({ __mocked: true }))).to.be.true;
+                expect(callback).toHaveBeenCalledExactlyOnceWith({ __mocked: true });
             });
 
-            it('should trigger refreshManifest callback with an error if refresh failed', () => {
-                player.initialize(videoElementMock, specHelper.getDummyUrl(), false);
+            it('calls the callback with the error when the refresh failed', () => {
+                player.refreshManifest(callback);
 
-                const stub = sinon.spy();
-
-                player.refreshManifest(stub);
-
-                expect(streamControllerMock.refreshManifest.calledOnce).to.be.true;
+                expect(streamControllerMock.refreshManifest).toHaveBeenCalledOnce();
 
                 eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { error: 'Mocked!' });
 
-                expect(stub.calledOnce).to.be.true;
-                expect(stub.calledWith(null, 'Mocked!')).to.be.true;
+                expect(callback).toHaveBeenCalledExactlyOnceWith(null, 'Mocked!');
             });
-        })
+        });
+    });
+
+    describe('attachSource', () => {
+        it('throws before initialize', () => {
+            expect(() => player.attachSource(dummyUrl)).toThrow(MEDIA_PLAYER_NOT_INITIALIZED_ERROR);
+        });
     });
 
     describe('retrieveManifest', () => {
-        it('retrieveManifest callback should be invoked when INTERNAL_MANIFEST_LOADED is triggered', () => {
+        // retrieveManifest starts a real manifest request. Fake XHR keeps it from reaching the network and
+        // finishing at a random time after the test.
+        beforeEach(() => {
+            window.XMLHttpRequest = fakeXhr.useFakeXMLHttpRequest();
             player.initialize(videoElementMock, null, false);
-
-            const stub = sinon.spy();
-
-            player.retrieveManifest(specHelper.getDummyUrl(), stub);
-
-            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {});
-
-            expect(stub.calledOnce).to.be.true;
         });
 
-        it('retrieveManifest handler should be unregistered after reset so a later INTERNAL_MANIFEST_LOADED does not invoke the callback', () => {
-            player.initialize(videoElementMock, null, false);
-
-            const stub = sinon.spy();
-
-            player.retrieveManifest(specHelper.getDummyUrl(), stub);
-
-            player.reset();
-
-            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {});
-
-            expect(stub.called).to.be.false;
+        afterEach(() => {
+            window.XMLHttpRequest.restore();
         });
 
-        it('retrieveManifest -> reset -> retrieveManifest should only invoke the most recent callback', () => {
-            player.initialize(videoElementMock, null, false);
+        it('calls the callback with the manifest when INTERNAL_MANIFEST_LOADED is triggered', () => {
+            const callback = vi.fn();
 
-            const firstStub = sinon.spy();
-            player.retrieveManifest(specHelper.getDummyUrl(), firstStub);
+            player.retrieveManifest(dummyUrl, callback);
+            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { manifest: { __mocked: true } });
 
+            expect(callback).toHaveBeenCalledExactlyOnceWith({ __mocked: true });
+        });
+
+        it('does not call the callback for an INTERNAL_MANIFEST_LOADED after reset', () => {
+            const callback = vi.fn();
+
+            player.retrieveManifest(dummyUrl, callback);
             player.reset();
-
-            const secondStub = sinon.spy();
-            player.retrieveManifest(specHelper.getDummyUrl() + '2', secondStub);
-
             eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {});
 
-            expect(firstStub.called).to.be.false;
-            expect(secondStub.calledOnce).to.be.true;
+            expect(callback).not.toHaveBeenCalled();
+        });
+
+        it('calls only the callback of the request made after reset', () => {
+            const firstCallback = vi.fn();
+            const secondCallback = vi.fn();
+
+            player.retrieveManifest(dummyUrl, firstCallback);
+            player.reset();
+            player.retrieveManifest(dummyUrl + '2', secondCallback);
+            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, {});
+
+            expect(firstCallback).not.toHaveBeenCalled();
+            expect(secondCallback).toHaveBeenCalledOnce();
         });
     });
 
-    describe('reset and reuse', function () {
-        it('should accept a new view and source after reset', function () {
-            player.initialize(videoElementMock, specHelper.getDummyUrl(), false);
+    describe('metrics functions after initialize', () => {
+        beforeEach(() => {
+            player.initialize(videoElementMock, dummyUrl, false);
+        });
+
+        it('getDashMetrics returns the DashMetrics of the player', () => {
+            expect(player.getDashMetrics()).toBe(DashMetrics(context).getInstance());
+        });
+
+        it.each([
+            ['no type is given', undefined],
+            ['the type is muxed', Constants.MUXED],
+            ['the type is video', Constants.VIDEO]
+        ])('getBufferLength returns NaN when %s', (_, type) => {
+            expect(player.getBufferLength(type)).toBeNaN();
+        });
+    });
+
+    describe('reset and reuse', () => {
+        it('accepts a new view and source after reset', () => {
+            player.initialize(videoElementMock, dummyUrl, false);
             player.reset();
 
             player.attachView(videoElementMock);
-            expect(() => player.attachSource(specHelper.getDummyUrl())).to.not.throw();
-            expect(player.isReady()).to.be.true;
+            expect(() => player.attachSource(dummyUrl)).not.toThrow();
+            expect(player.isReady()).toBe(true);
         });
     });
-})
+});

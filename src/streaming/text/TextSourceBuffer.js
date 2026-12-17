@@ -39,6 +39,7 @@ import EmbeddedTextHtmlRender from './EmbeddedTextHtmlRender.js';
 import ISOBoxer from 'codem-isoboxer';
 import EventBus from '../../core/EventBus.js';
 import Events from '../../core/events/Events.js';
+import MediaPlayerEvents from '../MediaPlayerEvents.js';
 import DashJSError from '../vo/DashJSError.js';
 import Errors from '../../core/errors/Errors.js';
 import { Cta608Parser, extractCta608DataFromSample } from '@svta/cml-608';
@@ -60,6 +61,8 @@ function TextSourceBuffer(config) {
     const context = this.context;
     const eventBus = EventBus(context).getInstance();
     let embeddedInitialized = false;
+    // The stream info is not updated when a dynamic stream becomes static
+    let isDynamic = !!streamInfo?.manifestInfo?.isDynamic;
 
     let instance,
         logger,
@@ -198,11 +201,13 @@ function TextSourceBuffer(config) {
 
         eventBus.on(Events.VIDEO_CHUNK_RECEIVED, _onVideoChunkReceived, instance);
         eventBus.on(Events.BUFFER_CLEARED, onVideoBufferCleared, instance);
+        eventBus.on(MediaPlayerEvents.DYNAMIC_TO_STATIC, _onDynamicToStatic, instance);
     }
 
     function resetEmbedded() {
         eventBus.off(Events.VIDEO_CHUNK_RECEIVED, _onVideoChunkReceived, instance);
         eventBus.off(Events.BUFFER_CLEARED, onVideoBufferCleared, instance);
+        eventBus.off(MediaPlayerEvents.DYNAMIC_TO_STATIC, _onDynamicToStatic, instance);
         if (textTracks) {
             textTracks.deleteAllTextTracks();
         }
@@ -244,6 +249,15 @@ function TextSourceBuffer(config) {
     }
 
     function setCurrentFragmentedTrackIdx(idx) {
+        if (idx === currFragmentedTrackIdx) {
+            return;
+        }
+        // Only the loaded fragmented track is pruned, so the cues of the previous one are deleted when another one
+        // is loaded. This does not depend on the track shown in between, e.g. none while text was disabled.
+        const previousTrackIdx = _getTextTrackIdxOfCurrentFragmentedTrack();
+        if (previousTrackIdx >= 0) {
+            textTracks.deleteCuesFromTrackIdx(previousTrackIdx);
+        }
         currFragmentedTrackIdx = idx;
     }
 
@@ -363,7 +377,8 @@ function TextSourceBuffer(config) {
 
             } catch (e) {
                 fragmentModel.removeExecutedRequestsBeforeTime();
-                remove();
+                // Only this sample failed. Deleted cues are not parsed again, so keep the cues of the other samples.
+                instance.buffered.remove(start, end);
                 logger.error('TTML parser error: ' + e);
             }
         }
@@ -673,6 +688,10 @@ function TextSourceBuffer(config) {
     function remove(start, end) {
         //if start and end are not defined, remove all
         if ((start === undefined) && (start === end)) {
+            // Without a buffered range, NaN boundaries would delete every cue of the track
+            if (instance.buffered.length === 0) {
+                return;
+            }
             start = instance.buffered.start(0);
             end = instance.buffered.end(instance.buffered.length - 1);
         }
@@ -680,11 +699,30 @@ function TextSourceBuffer(config) {
         textTracks.deleteCuesFromTrackIdx(_getTextTrackIdxOfCurrentFragmentedTrack(), start, end);
     }
 
+    function _onDynamicToStatic() {
+        isDynamic = false;
+    }
+
     function onVideoBufferCleared(e) {
+        // Embedded captions are carried in the video segments, so only a video buffer removal may delete them
+        if (e.mediaType !== Constants.VIDEO) {
+            return;
+        }
+        let from = e.from;
+        if (!isDynamic) {
+            // In static streams, the captions behind the playhead are bounded by the content duration and are kept:
+            // a 608 caption is not rebuilt if the video is appended again without the segment that started it (e.g.
+            // after a seek back). Video ahead of the playhead is appended again, e.g. from another track after a
+            // track switch, so its captions are parsed again.
+            from = Math.max(from, videoModel.getTime());
+            if (from >= e.to) {
+                return;
+            }
+        }
         embeddedTracks.forEach(function (track) {
             const trackIdx = textTracks.getTrackIdxForId(track.id);
             if (trackIdx >= 0) {
-                textTracks.deleteCuesFromTrackIdx(trackIdx, e.from, e.to);
+                textTracks.deleteCuesFromTrackIdx(trackIdx, from, e.to);
             }
         });
     }

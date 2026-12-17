@@ -30,6 +30,7 @@
  */
 import DashConstants from '../../dash/constants/DashConstants.js';
 import ProtectionConstants from '../constants/ProtectionConstants.js';
+import Utils from '../../core/Utils.js';
 
 const LICENSE_SERVER_MANIFEST_CONFIGURATIONS = {
     prefixes: ['clearkey', 'dashif', 'ck']
@@ -65,11 +66,20 @@ class CommonEncryption {
      * Returns just the data portion of a single PSSH
      *
      * @param {ArrayBuffer} pssh - the PSSH
-     * @return {ArrayBuffer} data portion of the PSSH
+     * @return {ArrayBuffer|null} data portion of the PSSH, or null if pssh is not an ArrayBuffer that holds
+     * a pssh box with a 32-bit size and a complete header
      */
     static getPSSHData(pssh) {
-        let offset = 8; // Box size and type fields
+        // Box size (4), type (4), version (1), flags (3), system ID (16), data size (4)
+        if (!Utils.isArrayBuffer(pssh) || pssh.byteLength < 32) {
+            return null;
+        }
         let view = new DataView(pssh);
+        if (view.getUint32(0) === 1 || view.getUint32(4) !== 0x70737368) {
+            return null;
+        }
+
+        let offset = 8; // Box size and type fields
 
         // Read version
         let version = view.getUint8(offset);
@@ -77,10 +87,16 @@ class CommonEncryption {
         offset += 20; // Version (1), flags (3), system ID (16)
 
         if (version > 0) {
+            if (offset + 4 > pssh.byteLength) {
+                return null;
+            }
             offset += 4 + (16 * view.getUint32(offset)); // Key ID count (4) and All key IDs (16*count)
         }
 
         offset += 4; // Data size
+        if (offset > pssh.byteLength) {
+            return null;
+        }
         return pssh.slice(offset);
     }
 
@@ -124,23 +140,27 @@ class CommonEncryption {
     /**
      * Parses list of PSSH boxes into keysystem-specific PSSH data
      *
-     * @param {ArrayBuffer} data - the concatenated list of PSSH boxes as provided by
-     * CDM as initialization data when CommonEncryption content is detected
-     * @returns {Object|Array} an object that has a property named according to each of
+     * @param {ArrayBuffer|ArrayBufferView} data - the concatenated list of PSSH boxes as provided by
+     * CDM as initialization data when CommonEncryption content is detected. For a view, only the bytes
+     * of the view are parsed
+     * @returns {Object} an object that has a property named according to each of
      * the detected key system UUIDs (e.g. 00000000-0000-0000-0000-0000000000)
-     * and a ArrayBuffer (the entire PSSH box) as the property value
+     * and a ArrayBuffer (the entire PSSH box) as the property value. Empty if data is null or undefined
      */
     static parsePSSHList(data) {
 
         if (data === null || data === undefined) {
-            return [];
+            return {};
         }
 
-        let dv = new DataView(data.buffer || data); // data.buffer first for Uint8Array support
+        // A typed array may be a view on a part of its buffer, so parse only the bytes of the view
+        let dv = ArrayBuffer.isView(data)
+            ? new DataView(data.buffer, data.byteOffset, data.byteLength)
+            : new DataView(data);
         let done = false;
         let pssh = {};
 
-        // TODO: Need to check every data read for end of buffer
+        // Every read below stays inside the current box, and every box is checked to end inside the data
         let byteCursor = 0;
         while (!done) {
 
@@ -149,18 +169,41 @@ class CommonEncryption {
                 version,
                 systemID;
             let boxStart = byteCursor;
+            const remainingBytes = dv.byteLength - byteCursor;
 
-            if (byteCursor >= dv.buffer.byteLength) {
+            // Stop at the end of the data, and at trailing bytes too short for a box header
+            if (remainingBytes < 8) {
                 break;
             }
 
             /* Box size */
             size = dv.getUint32(byteCursor);
+            const hasLargeSize = size === 1;
+            if (hasLargeSize) {
+                // Size 1: a 64-bit size follows the box type, and the header is 16 bytes long
+                if (remainingBytes < 16) {
+                    break;
+                }
+                size = dv.getUint32(byteCursor + 8) * 0x100000000 + dv.getUint32(byteCursor + 12);
+                if (size < 16) {
+                    break;
+                }
+            } else if (size === 0) {
+                // Size 0: the box extends to the end of the data
+                size = remainingBytes;
+            }
+            // A box is at least as long as its 8-byte header
+            if (size < 8) {
+                break;
+            }
+            // A box that claims to end after the data ends at the end of the data, as some packagers write a wrong size
+            size = Math.min(size, remainingBytes);
             nextBox = byteCursor + size;
             byteCursor += 4;
 
-            /* Verify PSSH */
-            if (dv.getUint32(byteCursor) !== 0x70737368) {
+            /* Verify PSSH, at least as long as its header: size, type, version and flags, system ID, data size.
+               A pssh box with a 64-bit size is skipped, as getPSSHData reads the header of a box with a 32-bit size */
+            if (hasLargeSize || dv.getUint32(byteCursor) !== 0x70737368 || size < 32) {
                 byteCursor = nextBox;
                 continue;
             }
@@ -215,7 +258,7 @@ class CommonEncryption {
             byteCursor += 4;
 
             /* PSSH Data */
-            pssh[systemID] = dv.buffer.slice(boxStart, nextBox);
+            pssh[systemID] = dv.buffer.slice(dv.byteOffset + boxStart, dv.byteOffset + nextBox);
             byteCursor = nextBox;
         }
 

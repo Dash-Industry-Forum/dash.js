@@ -1,5 +1,6 @@
 import Utils from '../../../../src/core/Utils.js'
 import {expect} from 'chai';
+import { arrayBufferFromOtherWindow } from '../../helpers/OtherWindow.js';
 import {Constants} from '../../../../index.js';
 
 describe('Utils', () => {
@@ -53,28 +54,28 @@ describe('Utils', () => {
             expect(Utils.getRelativeUrl(a, b)).to.be.equal('/ab/b/f.mp4');
         })
 
-        it('Should return relative url if target pathname is longer than source pathname ', () => {
+        it('Should return relative url if target pathname is longer than source pathname', () => {
             const a = 'https://localhost:3000/a/b/f.mp4';
             const b = 'https://localhost:3000/a/b/f/e/c.mp4';
 
             expect(Utils.getRelativeUrl(a, b)).to.be.equal('f/e/c.mp4');
         })
 
-        it('Should return relative url if source pathname is longer than target pathname ', () => {
+        it('Should return relative url if source pathname is longer than target pathname', () => {
             const a = 'https://localhost:3000/a/b/f/e/c.mp4';
             const b = 'https://localhost:3000/a/b/f.mp4';
 
             expect(Utils.getRelativeUrl(a, b)).to.be.equal('/a/b/f.mp4');
         })
 
-        it('Should return relative url if source contains slash in the end ', () => {
+        it('Should return relative url if source contains slash in the end', () => {
             const a = 'https://localhost:3000/a/';
             const b = 'https://localhost:3000/a/b.mp4';
 
             expect(Utils.getRelativeUrl(a, b)).to.be.equal('b.mp4');
         })
 
-        it('Should return relative url if source pathnames are exceptionally long ', () => {
+        it('Should return relative url if source pathnames are exceptionally long', () => {
             const a = 'https://localhost:3000/a/b/c/d/e/f/g/h/1.mp4';
             const b = 'https://localhost:3000/a/b/c/d/e/change/i/j/k/l/m/n/2.mp4';
 
@@ -147,16 +148,82 @@ describe('Utils', () => {
         })
     })
 
+    describe('parseQueryParams', () => {
+        it('should decode percent-encoded keys and values once', () => {
+            expect(Utils.parseQueryParams('token=100%25&a%20b=%2541')).to.deep.equal([
+                { key: 'token', value: '100%' },
+                { key: 'a b', value: '%41' }
+            ]);
+        });
+
+        it('should round-trip values through addAdditionalQueryParameterToUrl', () => {
+            const params = Utils.parseQueryParams('token=100%25&x=%2541');
+
+            expect(Utils.addAdditionalQueryParameterToUrl('https://example.com/seg.m4s', params))
+                .to.equal('https://example.com/seg.m4s?token=100%25&x=%2541');
+        });
+    });
+
     describe('getHostFromUrl', () => {
 
         it('Should return a valid host for an http URL', () => {
             expect(Utils.getHostFromUrl('http://dash.akamaized.net')).to.be.equal('dash.akamaized.net');
         })
 
-        it('Should return a valid host for an http URL', () => {
+        it('Should return a valid host for an https URL', () => {
             expect(Utils.getHostFromUrl('https://dash.akamaized.net')).to.be.equal('dash.akamaized.net');
         })
     })
+
+    describe('bufferSourceToArrayBuffer', () => {
+        it('returns an ArrayBuffer unchanged', () => {
+            const buffer = new ArrayBuffer(4);
+            expect(Utils.bufferSourceToArrayBuffer(buffer)).to.equal(buffer);
+        });
+
+        it('copies only the bytes of a typed array that is a view on a part of its buffer', () => {
+            const view = new Uint8Array([1, 2, 3, 4, 5, 6]).subarray(2, 5);
+            const result = Utils.bufferSourceToArrayBuffer(view);
+            expect(result).to.be.instanceOf(ArrayBuffer);
+            expect(Array.from(new Uint8Array(result))).to.deep.equal([3, 4, 5]);
+        });
+
+        it('copies only the bytes of a DataView', () => {
+            const view = new DataView(new Uint8Array([1, 2, 3, 4]).buffer, 1, 2);
+            expect(Array.from(new Uint8Array(Utils.bufferSourceToArrayBuffer(view)))).to.deep.equal([2, 3]);
+        });
+    });
+
+    describe('isArrayBuffer', () => {
+        [
+            { title: 'an ArrayBuffer', value: new ArrayBuffer(4) },
+            { title: 'an ArrayBuffer of another window', value: arrayBufferFromOtherWindow(new ArrayBuffer(4)) }
+        ].forEach(({ title, value }) => {
+            it(`returns true for ${title}`, () => {
+                expect(Utils.isArrayBuffer(value)).to.be.true;
+            });
+        });
+
+        [
+            { title: 'a typed array', value: new Uint8Array(4) },
+            { title: 'a DataView', value: new DataView(new ArrayBuffer(4)) },
+            { title: 'an object', value: { byteLength: 4 } },
+            { title: 'null', value: null },
+            { title: 'undefined', value: undefined }
+        ].forEach(({ title, value }) => {
+            it(`returns false for ${title}`, () => {
+                expect(Utils.isArrayBuffer(value)).to.be.false;
+            });
+        });
+    });
+
+    describe('bufferSourceToHex', () => {
+        it('returns the hex string of an ArrayBuffer of another window', () => {
+            const buffer = arrayBufferFromOtherWindow(new Uint8Array([0x01, 0xab, 0xff]).buffer);
+
+            expect(Utils.bufferSourceToHex(buffer)).to.equal('01abff');
+        });
+    });
 
     describe('getCodecFamily', () => {
 

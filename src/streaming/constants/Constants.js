@@ -401,7 +401,6 @@ export default {
     LOW_LATENCY_DOWNLOAD_TIME_CALCULATION_MODE: {
         MOOF_PARSING: 'lowLatencyDownloadTimeCalculationModeMoofParsing',
         DOWNLOADED_DATA: 'lowLatencyDownloadTimeCalculationModeDownloadedData',
-        AAST: 'lowLatencyDownloadTimeCalculationModeAast',
     },
     RULES_TYPES: {
         QUALITY_SWITCH_RULES: 'qualitySwitchRules',

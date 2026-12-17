@@ -33,7 +33,10 @@
  * BeaconTracker - application-side handling of SVTA 2053-1 ad creative signaling (version 2) tracking events.
  *
  * Listens to the SVTA EventStream events dispatched by dash.js, parses the carriage envelope and requests the
- * tracking URLs in sync with playback. Remote fields ($remote, clause 5.2.2.2) are not supported.
+ * tracking URLs in sync with playback. Remote fields ($remote, clause 5.2.2.2) are resolved when the containing
+ * container becomes active; the response payload replaces the field, it is not merged. SVTA 2053-1 defines no base
+ * URI for $remote, so an absolute URI is the normal case. For test purposes a URI relative to the MPD works as
+ * well: it is resolved against the manifest URL.
  *
  * Basis: SVTA2053-1 Rev 1.0 (May 19, 2025), clauses 4.3.2, 4.4, 5.2 and 6.1.
  *
@@ -49,6 +52,19 @@ export const SVTA_SCHEME_ID_URI = 'urn:svta:advertising-wg:ad-creative-signaling
 export const SVTA_EXAMPLE_SCHEME_ID_URI = 'urn:svta:advertising-wg:ad-id-signaling';
 
 const ENVELOPE_TYPES = ['trackingEvent', 'verification', 'slot', 'pod'];
+
+// Remote fields (SVTA2053-1 Table 16): which $remote key may appear on which container and which envelope type the
+// referenced resource has to carry.
+const REMOTE_TYPES = {
+    slots: { type: 'slot', containers: ['pod'] },
+    tracking: { type: 'trackingEvent', containers: ['pod', 'slot'] },
+    verifications: { type: 'verification', containers: ['slot'] }
+};
+// Resolution is deferred until the container is about to become active (clause 5.2.2.2.2).
+const REMOTE_LEAD_TIME = 2; // seconds before the container start
+
+// Table 15 of SVTA2053-1 lists exactly one feature flag. An interpreter that supports it declares it here.
+const SUPPORTED_FEATURES = ['remoteFields'];
 
 // Tracking event types (SVTA2053-1 Table 3) and how this tracker triggers them when no offset is given.
 // Fractions are relative to the duration of the containing Slot or Pod.
@@ -94,6 +110,8 @@ export function createBeaconTracker(config) {
     let lastTime = 0;
     let paused = false;
     let muted = false;
+    // Incremented on every reset() so that responses for a previous source are dropped
+    let generation = 0;
 
     // ---------------------------------------------------------------------------------------------------------------
     // Public API
@@ -138,6 +156,7 @@ export function createBeaconTracker(config) {
     }
 
     function reset() {
+        generation++;
         entries = {};
         lastTime = 0;
         paused = false;
@@ -270,21 +289,16 @@ export function createBeaconTracker(config) {
                 `the normative URI is ${SVTA_SCHEME_ID_URI}`);
         }
 
-        let envelope;
-        try {
-            let data = event.messageData;
-            if (data instanceof Uint8Array) {
-                data = new TextDecoder().decode(data);
-            }
-            envelope = JSON.parse(String(data).trim());
-        } catch (e) {
-            onLog('error', `${label}: payload is not valid JSON (${e.message})`);
+        const envelope = _parseEnvelope(event.messageData, label);
+        if (!envelope) {
             return null;
         }
-        if (!_isObject(envelope)) {
-            onLog('error', `${label}: payload is not a JSON object`);
+        // Table 15: a flag set to true for a feature the interpreter does not support means the payload is ignored.
+        // features.remoteFields is supported, so it only has to be remembered for the validation of $remote.
+        if (!_checkFeatureFlags(envelope, label)) {
             return null;
         }
+        const remoteFields = _isObject(envelope.features) && envelope.features.remoteFields === true;
 
         const start = event.calculatedPresentationTime;
         const duration = isNaN(event.duration) ? 0 : event.duration;
@@ -299,6 +313,7 @@ export function createBeaconTracker(config) {
             end: start + duration,
             version: envelope.version,
             envelopeType: null,
+            remoteFields,
             state: 'pending',
             playedFrom: start,
             containers: []
@@ -372,13 +387,196 @@ export function createBeaconTracker(config) {
             end: start + duration,
             started: false,
             ended: false,
+            // $remote key/uri pairs still to be fetched (clause 5.2.2.2.2)
+            remote: {},
+            remoteRequested: false,
             schedule: []
         };
-        if (data.$remote) {
-            onLog('warn', `${container.label}: $remote fields are not supported, ignored`);
+        const remote = _remoteFields(data, kind, container.label);
+        if (remote) {
+            if (entry.remoteFields !== false) {
+                container.remote = remote;
+            } else {
+                onLog('warn', `${container.label}: $remote given without features.remoteFields = true, ignored`);
+            }
         }
         _buildSchedule(container, Array.isArray(data.tracking) ? data.tracking : []);
         return container;
+    }
+
+    /**
+     * Table 16: only the declared keys may be resolved remotely, and only on the declared container types.
+     * Returns null if there is nothing to resolve.
+     */
+    function _remoteFields(data, kind, label) {
+        const source = data.$remote;
+        if (!_isObject(source)) {
+            return null;
+        }
+        const result = {};
+        Object.keys(source).forEach(function (key) {
+            const spec = REMOTE_TYPES[key];
+            if (!spec) {
+                onLog('warn', `${label}: $remote.${key} is not a defined remote field, ignored`);
+                return;
+            }
+            if (spec.containers.indexOf(kind) === -1) {
+                onLog('warn', `${label}: $remote.${key} is not allowed on a ${kind}, ignored`);
+                return;
+            }
+            if (typeof source[key] !== 'string' || !source[key]) {
+                onLog('error', `${label}: $remote.${key} is not a URI, ignored`);
+                return;
+            }
+            result[key] = _resolveUri(source[key]);
+        });
+        return Object.keys(result).length ? result : null;
+    }
+
+    /**
+     * A relative $remote URI is resolved against the manifest URL. SVTA 2053-1 does not define a base URI, so
+     * absolute URIs are the safe choice for real deployments; the sample uses a relative one to stay portable.
+     */
+    function _resolveUri(uri) {
+        let manifestUrl;
+        try {
+            manifestUrl = player.getSource();
+        } catch (e) {
+            manifestUrl = null;
+        }
+        if (typeof manifestUrl !== 'string' || !manifestUrl) {
+            return uri;
+        }
+        let base;
+        try {
+            // getSource() returns the URL as passed to initialize(), so it may be relative to the page itself
+            base = new URL(manifestUrl, document.baseURI).href;
+        } catch (e) {
+            onLog('warn', `Manifest URL ${manifestUrl} is not resolvable, $remote URI ${uri} used as given`);
+            return uri;
+        }
+        try {
+            return new URL(uri, base).href;
+        } catch (e) {
+            onLog('warn', `$remote URI ${uri} cannot be resolved against ${base}, used as given`);
+            return uri;
+        }
+    }
+
+    /**
+     * Resolves the $remote fields of a container (clause 5.2.2.2.2). Each response replaces the value of the key,
+     * it is not merged. A failed key/uri pair is discarded so that an inline value stays in place.
+     */
+    function _resolveRemote(container) {
+        const remote = container.remote;
+        if (!remote || Object.keys(remote).length === 0) {
+            return;
+        }
+        const gen = generation;
+        onLog('info', `${container.label}: resolving $remote ${Object.keys(remote).join(', ')}`);
+        Object.keys(remote).forEach(function (key) {
+            const uri = remote[key];
+            const expectedType = REMOTE_TYPES[key].type;
+            _fetchCarriageEnvelope(uri, expectedType, `${container.label}: $remote.${key}`)
+                .then(function (payload) {
+                    if (gen !== generation || container.ended) {
+                        onLog('info', `${container.label}: $remote.${key} arrived after the slot ended, discarded`);
+                        return;
+                    }
+                    delete container.remote[key];
+                    if (key === 'tracking') {
+                        _applyTracking(container, payload, uri);
+                    } else {
+                        // slots and verifications are only carried, the sample does not interpret them
+                        container.data[key] = payload;
+                        onLog('info', `${container.label}: ${key} resolved (${payload.length} entries)`);
+                    }
+                    _process(_currentTime());
+                })
+                .catch(function (e) {
+                    if (gen !== generation) {
+                        return;
+                    }
+                    delete container.remote[key];
+                    onLog('error', `${container.label}: $remote.${key} could not be resolved (${e.message}), ` +
+                        'key discarded');
+                });
+        });
+    }
+
+    function _fetchCarriageEnvelope(uri, expectedType, what) {
+        return _fetchWithTimeout(uri, { mode: 'cors', credentials: 'omit', cache: 'no-store' })
+            .then(function (response) {
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}`);
+                }
+                return response.json();
+            })
+            .then(function (envelope) {
+                const label = what;
+                if (!_isObject(envelope)) {
+                    throw new Error('response is not a JSON object');
+                }
+                if (envelope.version !== 2) {
+                    throw new Error(`unsupported payload version ${envelope.version}`);
+                }
+                if (envelope.type !== expectedType) {
+                    throw new Error(`expected a ${expectedType} envelope, got ${envelope.type}`);
+                }
+                if (!Array.isArray(envelope.payload) || envelope.payload.length === 0) {
+                    throw new Error('payload is empty');
+                }
+                if (!_checkFeatureFlags(envelope, label)) {
+                    throw new Error('unsupported feature requested');
+                }
+                return envelope.payload;
+            });
+    }
+
+    /**
+     * Replaces the inline tracking events of a container with the remotely resolved ones. Beacons whose time has
+     * already passed are not moved: the next _process() call fires those played since entry.playedFrom (reported as
+     * late) and skips those before it, e.g. after a seek into the middle of the slot.
+     */
+    function _applyTracking(container, payload, uri) {
+        if (Array.isArray(container.data.tracking)) {
+            onLog('info', `${container.label}: inline tracking events replaced by $remote.tracking`);
+        }
+        const previous = container.schedule;
+        container.data.tracking = payload;
+        _buildSchedule(container, payload);
+        _carryOverFiredUrls(container, previous);
+        onLog('info', `${container.label}: tracking resolved from ${uri} (${container.schedule.length} events)`);
+    }
+
+    /**
+     * A time-based beacon of the inline schedule may have fired before the remote payload arrived. Its URLs are not
+     * requested a second time for the same type and time; URLs only the remote payload carries are still requested.
+     */
+    function _carryOverFiredUrls(container, previous) {
+        container.schedule.forEach(function (item) {
+            if (item.trigger !== 'time') {
+                return;
+            }
+            const sentUrls = [];
+            previous.forEach(function (old) {
+                if (old.fired && old.trigger === 'time' && old.type === item.type &&
+                    Math.abs(old.time - item.time) <= TIME_EPSILON) {
+                    Array.prototype.push.apply(sentUrls, old.urls);
+                }
+            });
+            if (sentUrls.length === 0) {
+                return;
+            }
+            item.urls = item.urls.filter(function (url) {
+                return sentUrls.indexOf(url) === -1;
+            });
+            if (item.urls.length === 0) {
+                item.fired = true;
+            }
+            onLog('info', `${container.label}: ${item.type} already sent from the inline tracking events, ` +
+                `${item.urls.length ? 'only new URLs are requested' : 'not sent again'}`);
+        });
     }
 
     function _buildSchedule(container, tracking) {
@@ -425,6 +623,20 @@ export function createBeaconTracker(config) {
     // ---------------------------------------------------------------------------------------------------------------
 
     function _process(now) {
+        // Resolution starts before the container is active, i.e. also for events that are still pending. A container
+        // the playback position is already past is not resolved; a later seek back into it resolves it then.
+        getEntries().forEach(function (entry) {
+            if (entry.state !== 'active' && entry.state !== 'pending') {
+                return;
+            }
+            entry.containers.forEach(function (container) {
+                if (!container.remoteRequested && !container.ended && now < container.end &&
+                    container.start - now <= REMOTE_LEAD_TIME) {
+                    container.remoteRequested = true;
+                    _resolveRemote(container);
+                }
+            });
+        });
         getEntries().forEach(function (entry) {
             if (entry.state !== 'active') {
                 return;
@@ -491,7 +703,8 @@ export function createBeaconTracker(config) {
 
     function _fire(container, item, now) {
         item.fired = true;
-        const late = item.time !== null && now - item.time > LATE_THRESHOLD;
+        const scheduledTime = item.time;
+        const late = scheduledTime !== null && now - scheduledTime > LATE_THRESHOLD;
         item.urls.forEach(function (rawUrl) {
             const url = _replaceMacros(rawUrl, container, now);
             const record = {
@@ -502,7 +715,7 @@ export function createBeaconTracker(config) {
                 periodId: container.entry.periodId,
                 container: container.kind,
                 containerIndex: container.index,
-                scheduledTime: item.time,
+                scheduledTime,
                 firedAt: now,
                 late,
                 result: _sendBeacon(url)
@@ -601,6 +814,48 @@ export function createBeaconTracker(config) {
 
     function _isObject(value) {
         return value !== null && typeof value === 'object' && !Array.isArray(value);
+    }
+
+    /** Parses the JSON carried in the Event node text. Returns null if it is not a JSON object. */
+    function _parseEnvelope(messageData, label) {
+        let envelope;
+        try {
+            let data = messageData;
+            if (data instanceof Uint8Array) {
+                data = new TextDecoder().decode(data);
+            }
+            envelope = JSON.parse(String(data).trim());
+        } catch (e) {
+            onLog('error', `${label}: payload is not valid JSON (${e.message})`);
+            return null;
+        }
+        if (!_isObject(envelope)) {
+            onLog('error', `${label}: payload is not a JSON object`);
+            return null;
+        }
+        return envelope;
+    }
+
+    /**
+     * Table 15: the flags in features declare which interpretation features the payload needs. An unknown flag set
+     * to true means the payload cannot be interpreted and has to be ignored.
+     */
+    function _checkFeatureFlags(envelope, label) {
+        if (envelope.features === undefined || envelope.features === null) {
+            return true;
+        }
+        if (!_isObject(envelope.features)) {
+            onLog('error', `${label}: features is not an object, payload ignored`);
+            return false;
+        }
+        const unsupported = Object.keys(envelope.features).filter(function (flag) {
+            return envelope.features[flag] === true && SUPPORTED_FEATURES.indexOf(flag) === -1;
+        });
+        if (unsupported.length) {
+            onLog('error', `${label}: unsupported feature(s) ${unsupported.join(', ')}, payload ignored`);
+            return false;
+        }
+        return true;
     }
 
     // Returns the object entries of an array; other entries are reported and dropped

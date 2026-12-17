@@ -220,6 +220,7 @@
             "name": "Shaka Demo Assets: Angel-One Widevine",
             "type": "vod",
             "url": "https://storage.googleapis.com/shaka-demo-assets/angel-one-widevine/dash.mpd",
+            "includedTestfiles": ["all", "playback-advanced/segment-base-lazy-sidx"],
             "drm": {
                 "com.widevine.alpha": {
                     "serverURL": "https://cwip-shaka-proxy.appspot.com/no_auth"
@@ -522,6 +523,24 @@
                 "playback/seek",
                 "playback/seek-to-presentation-time",
                 "text/*"
+            ]
+        },
+        {
+            "name": "Embedded CEA-608 Closed Captions (livesim2)",
+            "url": "https://livesim2.dashif.org/livesim2/testpic_2s/cea608.mpd",
+            "provider": "dashif",
+            "type": "live",
+            "includedTestfiles": [
+                "text/seek-back-text"
+            ]
+        },
+        {
+            "name": "Embedded CEA-608 Closed Captions and TTML segments Live (livesim2)",
+            "url": "https://livesim2.dashif.org/livesim2/testpic_2s/cea608_and_segs.mpd",
+            "provider": "dashif",
+            "type": "live",
+            "includedTestfiles": [
+                "text/switch-text-keeps-cues"
             ]
         },
         {

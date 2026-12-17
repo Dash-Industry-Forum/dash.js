@@ -806,6 +806,85 @@ class DashJsAdapter {
         })
     }
 
+    getVideoElementTime() {
+        return this.videoElement.currentTime;
+    }
+
+    /**
+     * Returns the number of cues of the showing text tracks that overlap the given range in video element time
+     * @param {number} start
+     * @param {number} end
+     * @return {number}
+     */
+    getShowingTextTrackCuesInRange(start, end) {
+        return Array.from(this.videoElement.textTracks)
+            .filter((track) => track.mode === 'showing' && track.cues)
+            .reduce((count, track) => {
+                const cuesInRange = Array.from(track.cues).filter((cue) => cue.startTime < end && cue.endTime > start);
+                return count + cuesInRange.length;
+            }, 0);
+    }
+
+    /**
+     * Returns the start and end times of the cues of the showing text tracks
+     * @return {Array<{start: number, end: number}>}
+     */
+    getShowingTextTrackCueTimes() {
+        return this.getShowingTextTrackCues().map((cue) => ({ start: cue.startTime, end: cue.endTime }));
+    }
+
+    /**
+     * Returns the cue objects of all showing text tracks
+     * @return {Array<TextTrackCue>}
+     */
+    getShowingTextTrackCues() {
+        return Array.from(this.videoElement.textTracks)
+            .filter((track) => track.mode === 'showing' && track.cues)
+            .flatMap((track) => Array.from(track.cues));
+    }
+
+    /**
+     * Waits until a showing text track has a cue that overlaps the given range in video element time
+     * @param {number} timeoutValue
+     * @param {number} start
+     * @param {number} end
+     * @return {Promise<boolean>}
+     */
+    async waitForShowingTextTrackCuesInRange(timeoutValue, start, end) {
+        const pollInterval = 250;
+        for (let elapsed = 0; elapsed <= timeoutValue; elapsed += pollInterval) {
+            if (this.getShowingTextTrackCuesInRange(start, end) > 0) {
+                return true;
+            }
+            await this.sleep(pollInterval);
+        }
+        return false;
+    }
+
+    /**
+     * Waits until a showing text track has a cue with the start and end time of one of the given cues
+     * @param {number} timeoutValue
+     * @param {Array<{start: number, end: number}>} expectedCues
+     * @param {Array<TextTrackCue>} ignoredCues cue objects that do not count, e.g. to require re-created cues
+     * @return {Promise<boolean>}
+     */
+    async waitForShowingTextTrackCues(timeoutValue, expectedCues, ignoredCues = []) {
+        const pollInterval = 250;
+        const tolerance = 0.001;
+        for (let elapsed = 0; elapsed <= timeoutValue; elapsed += pollInterval) {
+            const showingCues = this.getShowingTextTrackCues().filter((cue) => !ignoredCues.includes(cue));
+            const hasExpectedCue = expectedCues.some((expected) => showingCues.some((cue) => {
+                return Math.abs(cue.startTime - expected.start) < tolerance &&
+                    Math.abs(cue.endTime - expected.end) < tolerance;
+            }));
+            if (hasExpectedCue) {
+                return true;
+            }
+            await this.sleep(pollInterval);
+        }
+        return false;
+    }
+
     async sleep(timeoutValue) {
         return new Promise((resolve) => {
             setTimeout(resolve, timeoutValue)
