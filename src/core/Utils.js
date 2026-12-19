@@ -369,11 +369,18 @@ class Utils {
                         return Constants.CODEC_FAMILIES.DTSC
                 }
                 break;
+            // Sample entry codes registered for AVC and HEVC (ISO/IEC 14496-15, MP4RA)
             case 'avc1':
+            case 'avc2':
             case 'avc3':
+            case 'avc4':
                 return Constants.CODEC_FAMILIES.AVC
             case 'hvc1':
+            case 'hvc2':
             case 'hvc3':
+            case 'hev1':
+            case 'hev2':
+            case 'hev3':
                 return Constants.CODEC_FAMILIES.HEVC
             default:
                 return base
