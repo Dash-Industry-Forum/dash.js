@@ -295,8 +295,19 @@ function ManifestUpdater() {
             const manifest = e.manifest;
             _addExternalElements(manifest);
             _update(manifest);
-        } else if (e.error.code === Errors.MANIFEST_LOADER_PARSING_FAILURE_ERROR_CODE) {
-            errHandler.error(e.error);
+        } else {
+            if (e.error.code === Errors.MANIFEST_LOADER_PARSING_FAILURE_ERROR_CODE) {
+                errHandler.error(e.error);
+            }
+            // A refresh that failed is over. Left set, isUpdating stops the refresh timer for good and makes
+            // refreshManifest() a no-op, so the player keeps its last manifest until the source is attached again.
+            // Clear it, and while playing schedule the next refresh as after a successful one.
+            if (isUpdating) {
+                isUpdating = false;
+                if (!isPaused) {
+                    startManifestRefreshTimer();
+                }
+            }
         }
     }
 
