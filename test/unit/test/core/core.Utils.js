@@ -231,6 +231,19 @@ describe('Utils', () => {
             expect(Utils.getCodecFamily('mp4a.40.2')).to.be.equal(Constants.CODEC_FAMILIES.AAC);
         })
 
+        it('should return AVC codec family for every AVC sample entry', () => {
+            ['avc1.64001f', 'avc2.64001f', 'avc3.64001f', 'avc4.64001f'].forEach(codec => {
+                expect(Utils.getCodecFamily(codec)).to.be.equal(Constants.CODEC_FAMILIES.AVC);
+            });
+        })
+
+        it('should return HEVC codec family for every HEVC sample entry', () => {
+            const codecs = ['hvc1', 'hvc2', 'hvc3', 'hev1', 'hev2', 'hev3'].map(entry => `${entry}.1.6.L93.90`);
+            codecs.forEach(codec => {
+                expect(Utils.getCodecFamily(codec)).to.be.equal(Constants.CODEC_FAMILIES.HEVC);
+            });
+        })
+
         it('should return default base for unknown family', () => {
             expect(Utils.getCodecFamily('vp09.00.10.08.00.02.02.02.00')).to.be.equal('vp09');
         })
