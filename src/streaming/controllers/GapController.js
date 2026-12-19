@@ -316,6 +316,27 @@ function GapController() {
      * @param {boolean} playbackStalled
      * @private
      */
+    /**
+     * In a live stream a gap is not skipped at once: the jump waits so that, after it, playback is as far behind
+     * the live edge as before the gap. Waiting the full gap duration achieves that only if playback reached the gap
+     * on time. If it stalled in front of the gap first (the media behind the gap did not exist yet, for example
+     * after an encoder outage longer than the live delay), that time has already been spent, and waiting the full
+     * gap duration again adds it to the latency for the rest of the session. So wait only until the far side of
+     * the gap is as far behind the live edge as the target live delay.
+     * @param {number} timeUntilGapEnd - seconds from the current position to the end of the gap
+     * @returns {number} seconds to wait before jumping
+     * @private
+     */
+    function _getLiveGapWaitTime(timeUntilGapEnd) {
+        const latency = playbackController.getCurrentLiveLatency();
+        const liveDelay = playbackController.getLiveDelay();
+        if (isNaN(latency) || isNaN(liveDelay) || liveDelay <= 0) {
+            return timeUntilGapEnd;
+        }
+        // latency - timeUntilGapEnd is the latency right after an immediate jump
+        return Math.min(timeUntilGapEnd, liveDelay - (latency - timeUntilGapEnd));
+    }
+
     function _jumpGap(currentTime, playbackStalled = false) {
         const gapSettings = settings.get().streaming.gaps;
         const enableStallFix = gapSettings.enableStallFix;
@@ -373,7 +394,8 @@ function GapController() {
             } else {
                 const isDynamic = playbackController.getIsDynamic();
                 const start = nextRangeIndex > 0 ? ranges.end(nextRangeIndex - 1) : currentTime;
-                const timeToWait = !isDynamic ? 0 : Math.max(0, timeUntilGapEnd - GAP_JUMP_WAITING_TIME_OFFSET) * 1000;
+                const waitTime = !isDynamic ? 0 : _getLiveGapWaitTime(timeUntilGapEnd) - GAP_JUMP_WAITING_TIME_OFFSET;
+                const timeToWait = Math.max(0, waitTime) * 1000;
 
                 jumpTimeoutHandler = window.setTimeout(() => {
                     playbackController.seek(seekToPosition + seekOffset, true, true);
