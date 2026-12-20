@@ -364,6 +364,19 @@ describe('GapController', () => {
             expect(playbackController.seek).toHaveBeenCalledExactlyOnceWith(expect.closeTo(120.05, 9), true, true);
         });
 
+        it('takes a live delay of zero as a target, not as unknown', () => {
+            settings.update({ streaming: { gaps: { jumpLargeGaps: true } } });
+            playbackController.getIsDynamic.mockReturnValue(true);
+            playbackController.getLiveDelay.mockReturnValue(0);
+            playbackController.getCurrentLiveLatency.mockReturnValue(65);
+            playbackController.getTime.mockReturnValue(59.9);
+            videoModel.getBufferRange.mockReturnValue(bufferedRanges([0, 60], [120, 130]));
+
+            vi.advanceTimersByTime(251);
+
+            expect(playbackController.seek).toHaveBeenCalledExactlyOnceWith(expect.closeTo(120.05, 9), true, true);
+        });
+
         it('cancels a scheduled jump when the user seeks and jumps later gaps again', () => {
             playbackController.getIsDynamic.mockReturnValue(true);
             playbackController.getTime.mockReturnValue(9.9);

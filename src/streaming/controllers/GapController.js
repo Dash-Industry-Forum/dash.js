@@ -330,7 +330,7 @@ function GapController() {
     function _getLiveGapWaitTime(timeUntilGapEnd) {
         const latency = playbackController.getCurrentLiveLatency();
         const liveDelay = playbackController.getLiveDelay();
-        if (isNaN(latency) || isNaN(liveDelay) || liveDelay <= 0) {
+        if (isNaN(latency) || isNaN(liveDelay) || liveDelay < 0) {
             return timeUntilGapEnd;
         }
         // latency - timeUntilGapEnd is the latency right after an immediate jump
