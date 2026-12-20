@@ -48,6 +48,8 @@ describe('GapController', () => {
             getTimeToStreamEnd: vi.fn().mockReturnValue(NaN),
             getStreamEndTime: vi.fn().mockReturnValue(100),
             getIsDynamic: vi.fn().mockReturnValue(false),
+            getCurrentLiveLatency: vi.fn().mockReturnValue(NaN),
+            getLiveDelay: vi.fn().mockReturnValue(NaN),
             seek: vi.fn()
         };
         streamController = {
@@ -312,6 +314,67 @@ describe('GapController', () => {
             vi.advanceTimersByTime(1);
 
             expect(playbackController.seek).toHaveBeenCalledExactlyOnceWith(expect.closeTo(11.45, 9), true, true);
+        });
+
+        it('waits the full gap in a dynamic stream when playback reached the gap at the target live delay', () => {
+            settings.update({ streaming: { gaps: { jumpLargeGaps: true } } });
+            playbackController.getIsDynamic.mockReturnValue(true);
+            playbackController.getLiveDelay.mockReturnValue(30);
+            playbackController.getCurrentLiveLatency.mockReturnValue(30);
+            playbackController.getTime.mockReturnValue(59.9);
+            videoModel.getBufferRange.mockReturnValue(bufferedRanges([0, 60], [80, 90]));
+
+            // 20.1 s to the end of the gap, minus 0.1 s
+            vi.advanceTimersByTime(250 + 19999);
+            expect(playbackController.seek).not.toHaveBeenCalled();
+            vi.advanceTimersByTime(1);
+
+            expect(playbackController.seek).toHaveBeenCalledExactlyOnceWith(expect.closeTo(80.05, 9), true, true);
+        });
+
+        it('does not wait again for the time playback already stalled in front of a gap in a dynamic stream', () => {
+            // An encoder outage longer than the live delay: playback stalled at 59.9 s until the media behind the
+            // gap appeared, and the latency grew from 30 s to 62 s meanwhile. Waiting the full 60.1 s gap would
+            // leave playback 62 s behind the live edge for good; the jump is due when the far side of the gap is
+            // 30 s behind the live edge, 28.1 s from now.
+            settings.update({ streaming: { gaps: { jumpLargeGaps: true } } });
+            playbackController.getIsDynamic.mockReturnValue(true);
+            playbackController.getLiveDelay.mockReturnValue(30);
+            playbackController.getCurrentLiveLatency.mockReturnValue(62);
+            playbackController.getTime.mockReturnValue(59.9);
+            videoModel.getBufferRange.mockReturnValue(bufferedRanges([0, 60], [120, 130]));
+
+            vi.advanceTimersByTime(250 + 27999);
+            expect(playbackController.seek).not.toHaveBeenCalled();
+            vi.advanceTimersByTime(1);
+
+            expect(playbackController.seek).toHaveBeenCalledExactlyOnceWith(expect.closeTo(120.05, 9), true, true);
+        });
+
+        it('jumps a gap in a dynamic stream at once when playback is already behind the far side of it', () => {
+            settings.update({ streaming: { gaps: { jumpLargeGaps: true } } });
+            playbackController.getIsDynamic.mockReturnValue(true);
+            playbackController.getLiveDelay.mockReturnValue(30);
+            playbackController.getCurrentLiveLatency.mockReturnValue(95);
+            playbackController.getTime.mockReturnValue(59.9);
+            videoModel.getBufferRange.mockReturnValue(bufferedRanges([0, 60], [120, 130]));
+
+            vi.advanceTimersByTime(251);
+
+            expect(playbackController.seek).toHaveBeenCalledExactlyOnceWith(expect.closeTo(120.05, 9), true, true);
+        });
+
+        it('takes a live delay of zero as a target, not as unknown', () => {
+            settings.update({ streaming: { gaps: { jumpLargeGaps: true } } });
+            playbackController.getIsDynamic.mockReturnValue(true);
+            playbackController.getLiveDelay.mockReturnValue(0);
+            playbackController.getCurrentLiveLatency.mockReturnValue(65);
+            playbackController.getTime.mockReturnValue(59.9);
+            videoModel.getBufferRange.mockReturnValue(bufferedRanges([0, 60], [120, 130]));
+
+            vi.advanceTimersByTime(251);
+
+            expect(playbackController.seek).toHaveBeenCalledExactlyOnceWith(expect.closeTo(120.05, 9), true, true);
         });
 
         it('cancels a scheduled jump when the user seeks and jumps later gaps again', () => {
