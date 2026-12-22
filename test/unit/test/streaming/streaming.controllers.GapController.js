@@ -485,6 +485,25 @@ describe('GapController', () => {
                 expect(playbackController.seek).toHaveBeenCalledExactlyOnceWith(100, true, true);
             });
 
+            it('seeks to the end of the period when nothing is buffered up to the current time', () => {
+                videoModel.getBufferRange.mockReturnValue(bufferedRanges([140, 146]));
+                streamController.getStreamForTime.mockReturnValue(nextStreamAt(140, true));
+
+                tickWallclock(20);
+
+                expect(playbackController.seek).toHaveBeenCalledExactlyOnceWith(100, true, true);
+            });
+
+            it('does not seek into the gap when the current time is past the end of the buffered data', () => {
+                playbackController.getTime.mockReturnValue(99.995);
+                playbackController.getTimeToStreamEnd.mockReturnValue(0.005);
+                streamController.getStreamForTime.mockReturnValue(nextStreamAt(140, true));
+
+                tickWallclock(20);
+
+                expect(playbackController.seek).not.toHaveBeenCalled();
+            });
+
             it('seeks to the end of the period in a static stream', () => {
                 playbackController.getIsDynamic.mockReturnValue(false);
                 streamController.getStreamForTime.mockReturnValue(nextStreamAt(140, true));

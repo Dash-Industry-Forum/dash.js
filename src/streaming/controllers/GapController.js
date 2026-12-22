@@ -278,8 +278,9 @@ function GapController() {
     }
 
     /**
-     * Whether the regular gap jump can act from the current time: it is not buffered, or it is less than
-     * gaps.threshold before the end of the range that holds it.
+     * Whether the regular gap jump can act from the current time once the media behind the gap is buffered: the
+     * current time is less than gaps.threshold before the end of the range that holds it, or it is not buffered and
+     * a range ends before it. With nothing buffered up to the current time, _getNextRangeIndex() finds no gap.
      * @param {TimeRanges} ranges
      * @param {number} currentTime
      * @return {boolean}
@@ -287,14 +288,18 @@ function GapController() {
      */
     function _isAtEndOfBufferedRange(ranges, currentTime) {
         if (!ranges) {
-            return true;
+            return false;
         }
+        let rangeBefore = false;
         for (let i = 0, len = ranges.length; i < len; i++) {
             if (currentTime >= ranges.start(i) && currentTime <= ranges.end(i)) {
                 return ranges.end(i) - currentTime < settings.get().streaming.gaps.threshold;
             }
+            if (ranges.end(i) < currentTime) {
+                rangeBefore = true;
+            }
         }
-        return true;
+        return rangeBefore;
     }
 
     /**
