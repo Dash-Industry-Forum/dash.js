@@ -278,6 +278,56 @@ function GapController() {
     }
 
     /**
+     * Whether the regular gap jump can act from the current time once the media behind the gap is buffered: the
+     * current time is less than gaps.threshold before the end of the range that holds it, or it is not buffered and
+     * a range ends before it. With nothing buffered up to the current time, _getNextRangeIndex() finds no gap.
+     * @param {TimeRanges} ranges
+     * @param {number} currentTime
+     * @return {boolean}
+     * @private
+     */
+    function _isAtEndOfBufferedRange(ranges, currentTime) {
+        if (!ranges) {
+            return false;
+        }
+        let rangeBefore = false;
+        for (let i = 0, len = ranges.length; i < len; i++) {
+            if (currentTime >= ranges.start(i) && currentTime <= ranges.end(i)) {
+                return ranges.end(i) - currentTime < settings.get().streaming.gaps.threshold;
+            }
+            if (ranges.end(i) < currentTime) {
+                rangeBefore = true;
+            }
+        }
+        return rangeBefore;
+    }
+
+    /**
+     * In a dynamic stream the next period can start after a gap, for instance when the encoder came back after an
+     * outage. If that period is preloaded, its media is buffered behind the gap and the regular gap jump crosses it,
+     * with the wait that keeps playback at its distance from the live edge. A seek to the end of the current period
+     * would land inside the gap instead: nothing is buffered there and the video element stays in the seeking state,
+     * so the next period's StreamProcessor seeks playback to its first segment as soon as it looks for one, and
+     * playback continues close to the live edge without any wait.
+     * This applies only to a stall at the end of the buffered data, where the regular gap jump can act: a stall
+     * further than gaps.threshold before the end of the buffered range keeps the seek to the end of the period.
+     * @param {number} streamEndTime - end of the active period
+     * @param {TimeRanges} ranges - buffered ranges of the video element
+     * @param {number} currentTime
+     * @return {boolean} true if the seek to the end of the period has to be skipped
+     * @private
+     */
+    function _isPreloadedLiveStreamAfterGap(streamEndTime, ranges, currentTime) {
+        if (!playbackController.getIsDynamic() || !_isAtEndOfBufferedRange(ranges, currentTime)) {
+            return false;
+        }
+        const nextStream = streamController.getStreamForTime(streamEndTime);
+
+        return !!nextStream && nextStream !== streamController.getActiveStream() && !!nextStream.getPreloaded() &&
+            nextStream.getStartTime() - streamEndTime > settings.get().streaming.gaps.threshold;
+    }
+
+    /**
      * Starts the interval that checks for gaps
      * @private
      */
@@ -327,6 +377,7 @@ function GapController() {
         let nextRangeIndex;
         let seekToPosition = NaN;
         let jumpToStreamEnd = false;
+        let waitForPreloadedPeriod = false;
 
 
         // Get the range just after current time position
@@ -344,12 +395,18 @@ function GapController() {
         const timeToStreamEnd = playbackController.getTimeToStreamEnd();
         if (isNaN(seekToPosition) && playbackStalled && isFinite(timeToStreamEnd) && !isNaN(timeToStreamEnd) &&
             timeToStreamEnd < smallGapLimit) {
-            seekToPosition = parseFloat(playbackController.getStreamEndTime().toFixed(5));
-            jumpToStreamEnd = true;
+            const streamEndTime = parseFloat(playbackController.getStreamEndTime().toFixed(5));
+            if (_isPreloadedLiveStreamAfterGap(streamEndTime, ranges, currentTime)) {
+                // The seek of the stall fix can land in the gap as well
+                waitForPreloadedPeriod = true;
+            } else {
+                seekToPosition = streamEndTime;
+                jumpToStreamEnd = true;
+            }
         }
 
-        if (enableStallFix && isNaN(seekToPosition) && playbackStalled && isNaN(nextRangeIndex) &&
-            _isTimeBuffered(ranges, currentTime)) {
+        if (enableStallFix && !waitForPreloadedPeriod && isNaN(seekToPosition) && playbackStalled &&
+            isNaN(nextRangeIndex) && _isTimeBuffered(ranges, currentTime)) {
             if (stallSeek === 0) {
                 logger.warn(`Toggle play pause to break stall`);
                 videoModel.pause();

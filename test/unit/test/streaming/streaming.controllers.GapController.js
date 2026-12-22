@@ -418,6 +418,102 @@ describe('GapController', () => {
             expect(playbackController.seek).toHaveBeenCalledExactlyOnceWith(100, true, internalSeek);
         });
 
+        describe('in a dynamic stream whose next period starts after the end of the active one', () => {
+            function nextStreamAt(startTime, preloaded) {
+                return { getStartTime: () => startTime, getPreloaded: () => preloaded };
+            }
+
+            beforeEach(() => {
+                settings.update({ streaming: { gaps: { enableStallFix: false } } });
+                playbackController.getIsDynamic.mockReturnValue(true);
+                playbackController.getTime.mockReturnValue(99.93);
+                playbackController.getTimeToStreamEnd.mockReturnValue(0.07);
+                videoModel.getBufferRange.mockReturnValue(bufferedRanges([90, 99.99]));
+            });
+
+            it('does not seek into the gap when the next period is preloaded', () => {
+                streamController.getStreamForTime.mockReturnValue(nextStreamAt(140, true));
+
+                tickWallclock(20);
+
+                expect(playbackController.seek).not.toHaveBeenCalled();
+            });
+
+            it('jumps the gap with the live wait once the media of the preloaded period is buffered', () => {
+                streamController.getStreamForTime.mockReturnValue(nextStreamAt(140, true));
+                tickWallclock(20);
+
+                videoModel.getBufferRange.mockReturnValue(bufferedRanges([90, 99.99], [140, 146]));
+                tickWallclock(10);
+                // The wait is the time to the end of the gap minus 0.1 s: 39.97 s
+                vi.advanceTimersByTime(39900);
+                expect(playbackController.seek).not.toHaveBeenCalled();
+                vi.advanceTimersByTime(100);
+
+                expect(playbackController.seek).toHaveBeenCalledExactlyOnceWith(140, true, true);
+            });
+
+            it('does not break the stall with the stall fix when the next period is preloaded', () => {
+                settings.update({ streaming: { gaps: { enableStallFix: true, stallSeek: 0.1, seekOffset: 0 } } });
+                streamController.getStreamForTime.mockReturnValue(nextStreamAt(140, true));
+
+                tickWallclock(20);
+                vi.advanceTimersByTime(10);
+
+                expect(playbackController.seek).not.toHaveBeenCalled();
+            });
+
+            it.each([
+                ['the next period is not preloaded', 140, false, false],
+                ['the next period starts within the gap threshold', 100.2, true, true]
+            ])('seeks to the end of the period when %s', (_, startTime, preloaded, internalSeek) => {
+                streamController.getStreamForTime.mockReturnValue(nextStreamAt(startTime, preloaded));
+
+                tickWallclock(20);
+
+                expect(playbackController.seek).toHaveBeenCalledExactlyOnceWith(100, true, internalSeek);
+            });
+
+            it('seeks to the end of the period when the stall is further than the gap threshold before the end of the buffered range', () => {
+                playbackController.getTime.mockReturnValue(99.5);
+                playbackController.getTimeToStreamEnd.mockReturnValue(0.5);
+                videoModel.getBufferRange.mockReturnValue(bufferedRanges([90, 99.9], [140, 146]));
+                streamController.getStreamForTime.mockReturnValue(nextStreamAt(140, true));
+
+                tickWallclock(20);
+
+                expect(playbackController.seek).toHaveBeenCalledExactlyOnceWith(100, true, true);
+            });
+
+            it('seeks to the end of the period when nothing is buffered up to the current time', () => {
+                videoModel.getBufferRange.mockReturnValue(bufferedRanges([140, 146]));
+                streamController.getStreamForTime.mockReturnValue(nextStreamAt(140, true));
+
+                tickWallclock(20);
+
+                expect(playbackController.seek).toHaveBeenCalledExactlyOnceWith(100, true, true);
+            });
+
+            it('does not seek into the gap when the current time is past the end of the buffered data', () => {
+                playbackController.getTime.mockReturnValue(99.995);
+                playbackController.getTimeToStreamEnd.mockReturnValue(0.005);
+                streamController.getStreamForTime.mockReturnValue(nextStreamAt(140, true));
+
+                tickWallclock(20);
+
+                expect(playbackController.seek).not.toHaveBeenCalled();
+            });
+
+            it('seeks to the end of the period in a static stream', () => {
+                playbackController.getIsDynamic.mockReturnValue(false);
+                streamController.getStreamForTime.mockReturnValue(nextStreamAt(140, true));
+
+                tickWallclock(20);
+
+                expect(playbackController.seek).toHaveBeenCalledExactlyOnceWith(100, true, true);
+            });
+        });
+
         it.each([
             ['the stream end is further away than smallGapLimit', 2],
             ['the time to the stream end is infinite', Infinity],
