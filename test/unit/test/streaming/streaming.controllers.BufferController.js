@@ -557,13 +557,33 @@ describe('BufferController', () => {
                 const onBufferingCompleted = onEvent(Events.BUFFERING_COMPLETED);
                 bufferController.segmentRequestingCompleted(5);
 
-                await appendMediaSegment({ index: 3 });
+                await appendMediaSegment({ index: 4 });
                 expect(onBufferingCompleted).not.toHaveBeenCalled();
 
-                await appendMediaSegment({ index: 4 });
+                await appendMediaSegment({ index: 5 });
 
                 expect(onBufferingCompleted).toHaveBeenCalledOnce();
                 expect(bufferController.getIsBufferingCompleted()).toBe(true);
+            });
+
+            it('does not complete buffering while the last requested segment has not been appended', async () => {
+                vi.spyOn(playbackControllerMock, 'getTimeToStreamEnd').mockReturnValue(100);
+                const onBufferingCompleted = onEvent(Events.BUFFERING_COMPLETED);
+                await appendMediaSegment({ index: 4 });
+
+                bufferController.segmentRequestingCompleted(5);
+
+                expect(onBufferingCompleted).not.toHaveBeenCalled();
+                expect(bufferController.getIsBufferingCompleted()).toBe(false);
+            });
+
+            it('does not complete buffering of a single segment period before the segment has been appended', () => {
+                vi.spyOn(playbackControllerMock, 'getTimeToStreamEnd').mockReturnValue(100);
+                const onBufferingCompleted = onEvent(Events.BUFFERING_COMPLETED);
+
+                bufferController.segmentRequestingCompleted(0);
+
+                expect(onBufferingCompleted).not.toHaveBeenCalled();
             });
 
             it('completes buffering when the buffer reaches the end of the period', async () => {
