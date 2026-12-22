@@ -314,6 +314,19 @@ describe('GapController', () => {
             expect(playbackController.seek).toHaveBeenCalledExactlyOnceWith(expect.closeTo(11.45, 9), true, true);
         });
 
+        // attachSource() resets the GapController and reuses it for the new source
+        it('cancels a scheduled jump on reset', () => {
+            playbackController.getIsDynamic.mockReturnValue(true);
+            playbackController.getTime.mockReturnValue(9.9);
+            videoModel.getBufferRange.mockReturnValue(bufferedRanges([0, 10], [11.4, 20]));
+            vi.advanceTimersByTime(251);
+
+            gapController.reset();
+            vi.advanceTimersByTime(2000);
+
+            expect(playbackController.seek).not.toHaveBeenCalled();
+        });
+
         it('cancels a scheduled jump when the user seeks and jumps later gaps again', () => {
             playbackController.getIsDynamic.mockReturnValue(true);
             playbackController.getTime.mockReturnValue(9.9);

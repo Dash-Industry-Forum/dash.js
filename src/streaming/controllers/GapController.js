@@ -74,6 +74,9 @@ function GapController() {
         gapHandlerInterval = null;
         lastGapJumpPosition = NaN;
         wallclockTicked = 0;
+        if (jumpTimeoutHandler) {
+            clearTimeout(jumpTimeoutHandler);
+        }
         jumpTimeoutHandler = null;
         trackSwitchByMediaType = {};
     }
