@@ -749,7 +749,8 @@ function BufferController(config) {
     }
 
     function _checkIfBufferingCompleted() {
-        const isLastIdxAppended = maxAppendedIndex >= maximumIndex - 1; // Handles 0 and non 0 based request index
+        // Complete only after the last requested segment (maximumIndex) has been appended
+        const isLastIdxAppended = maxAppendedIndex >= maximumIndex;
         // To avoid rounding error when comparing, the stream time and buffer level only must be within 5 decimal places
         const periodBuffered = playbackController.getTimeToStreamEnd(streamInfo) - bufferLevel < 0.00001;
         if ((isLastIdxAppended || periodBuffered) && !isBufferingCompleted) {
@@ -1098,7 +1099,7 @@ function BufferController(config) {
         criticalBufferLevel = Number.POSITIVE_INFINITY;
         bufferState = undefined;
         maximumIndex = Number.POSITIVE_INFINITY;
-        maxAppendedIndex = 0;
+        maxAppendedIndex = -1; // Segment indices can start at 0
         appendedBytesInfo = null;
         isBufferingCompleted = false;
         isPruningInProgress = false;
