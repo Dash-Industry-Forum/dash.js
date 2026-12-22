@@ -1671,13 +1671,39 @@ function StreamController() {
      */
     function _handleMediaErrorDecode() {
         logger.error('A MEDIA_ERR_DECODE occured: Resetting the MediaSource');
-        const seekTime = playbackController.getTime();
+        const seekTime = _getResumeTimeInsideDvrWindow(playbackController.getTime());
         // Deactivate the current stream.
         activeStream.deactivate(false);
 
         // Reset MSE
         logger.info(`MediaSource has been resetted. Resuming playback from time ${seekTime}`);
         _openMediaSource({ seekTime, keepBuffers: false, streamActivated: false });
+    }
+
+    /**
+     * The time to resume at after a MEDIA_ERR_DECODE. In a dynamic stream the playback time can lie outside the DVR
+     * window, for instance after a pause longer than the time shift buffer: the element played from its buffer, and
+     * the reset of the MediaSource removes that buffer. The segments of such a time are not available, so none would
+     * be requested, and the resume seek is internal, so PlaybackController ignores the seeking event with which the
+     * element moves itself to the nearest seekable time. Playback would stand still. Such a time is replaced by the
+     * time at which a dynamic stream is joined: the end of the DVR window minus the original live delay, but not
+     * before the start of the window. The current live delay does not serve here, since play() after a pause sets it
+     * to the latency of the paused position.
+     * @param {number} time
+     * @return {number}
+     * @private
+     */
+    function _getResumeTimeInsideDvrWindow(time) {
+        if (isNaN(time) || !adapter.getIsDynamic()) {
+            return time;
+        }
+        const dvrInfo = dashMetrics.getCurrentDVRInfo();
+        const range = dvrInfo ? dvrInfo.range : null;
+        if (!range || isNaN(range.start) || isNaN(range.end) || (time >= range.start && time <= range.end)) {
+            return time;
+        }
+
+        return Math.max(range.end - playbackController.getOriginalLiveDelay(), range.start);
     }
 
     function getActiveStreamInfo() {

@@ -1288,6 +1288,72 @@ describe('StreamController', () => {
                     expect(playbackController.seek).toHaveBeenCalledWith(6, false, true);
                 });
 
+                // A live stream paused for longer than its time shift buffer and played again from the buffer: the
+                // time of the element lies before the start of the DVR window. Resumed there, no segment would be
+                // requested, because the segments of that time are not available any more, and playback would
+                // stand still.
+                it('resumes a dynamic stream at the live position after a MEDIA_ERR_DECODE before the start of the DVR window', async () => {
+                    adapter.getIsDynamic.mockReturnValue(true);
+                    dvrRange = { start: 100, end: 130 };
+                    time = 62;
+                    // play() after the pause has set the live delay to the latency of the paused position
+                    playbackController.getLiveDelay.mockReturnValue(68);
+                    const onSeekTarget = onEvent(Events.SEEK_TARGET);
+
+                    eventBus.trigger(MediaPlayerEvents.PLAYBACK_ERROR, { error: { code: 3 } });
+                    await openMediaSource();
+
+                    // end - original live delay = 130 - 10
+                    expect(playbackController.seek).toHaveBeenCalledWith(120, false, true);
+                    expect(onSeekTarget).toHaveBeenCalledWith(expect.objectContaining({ time: 120 }));
+                });
+
+                it('resumes a dynamic stream at the live position after a MEDIA_ERR_DECODE past the end of the DVR window', async () => {
+                    adapter.getIsDynamic.mockReturnValue(true);
+                    dvrRange = { start: 100, end: 130 };
+                    time = 400;
+                    const onSeekTarget = onEvent(Events.SEEK_TARGET);
+
+                    eventBus.trigger(MediaPlayerEvents.PLAYBACK_ERROR, { error: { code: 3 } });
+                    await openMediaSource();
+
+                    expect(playbackController.seek).toHaveBeenCalledWith(120, false, true);
+                    expect(onSeekTarget).toHaveBeenCalledWith(expect.objectContaining({ time: 120 }));
+                });
+
+                it('resumes a dynamic stream at the start of a DVR window shorter than the live delay after a MEDIA_ERR_DECODE outside it', async () => {
+                    adapter.getIsDynamic.mockReturnValue(true);
+                    dvrRange = { start: 100, end: 104 };
+                    time = 62;
+
+                    eventBus.trigger(MediaPlayerEvents.PLAYBACK_ERROR, { error: { code: 3 } });
+                    await openMediaSource();
+
+                    // max(end - original live delay, start) = max(104 - 10, 100)
+                    expect(playbackController.seek).toHaveBeenCalledWith(100, false, true);
+                });
+
+                it('resumes a dynamic stream at its own time after a MEDIA_ERR_DECODE inside the DVR window', async () => {
+                    adapter.getIsDynamic.mockReturnValue(true);
+                    dvrRange = { start: 100, end: 130 };
+                    time = 105;
+
+                    eventBus.trigger(MediaPlayerEvents.PLAYBACK_ERROR, { error: { code: 3 } });
+                    await openMediaSource();
+
+                    expect(playbackController.seek).toHaveBeenCalledWith(105, false, true);
+                });
+
+                it('resumes a static stream at its own time after a MEDIA_ERR_DECODE outside the DVR window', async () => {
+                    dvrRange = { start: 0, end: 3.5 };
+                    time = 6;
+
+                    eventBus.trigger(MediaPlayerEvents.PLAYBACK_ERROR, { error: { code: 3 } });
+                    await openMediaSource();
+
+                    expect(playbackController.seek).toHaveBeenCalledWith(6, false, true);
+                });
+
                 it('adds the message and the extended code to a playback error', () => {
                     eventBus.trigger(MediaPlayerEvents.PLAYBACK_ERROR, {
                         error: { code: 4, message: 'unsupported', msExtendedCode: -1072875851 }
