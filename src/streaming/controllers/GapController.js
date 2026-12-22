@@ -278,18 +278,42 @@ function GapController() {
     }
 
     /**
+     * Whether the regular gap jump can act from the current time: it is not buffered, or it is less than
+     * gaps.threshold before the end of the range that holds it.
+     * @param {TimeRanges} ranges
+     * @param {number} currentTime
+     * @return {boolean}
+     * @private
+     */
+    function _isAtEndOfBufferedRange(ranges, currentTime) {
+        if (!ranges) {
+            return true;
+        }
+        for (let i = 0, len = ranges.length; i < len; i++) {
+            if (currentTime >= ranges.start(i) && currentTime <= ranges.end(i)) {
+                return ranges.end(i) - currentTime < settings.get().streaming.gaps.threshold;
+            }
+        }
+        return true;
+    }
+
+    /**
      * In a dynamic stream the next period can start after a gap, for instance when the encoder came back after an
      * outage. If that period is preloaded, its media is buffered behind the gap and the regular gap jump crosses it,
      * with the wait that keeps playback at its distance from the live edge. A seek to the end of the current period
      * would land inside the gap instead: nothing is buffered there and the video element stays in the seeking state,
      * so the next period's StreamProcessor seeks playback to its first segment as soon as it looks for one, and
      * playback continues close to the live edge without any wait.
+     * This applies only to a stall at the end of the buffered data, where the regular gap jump can act: a stall
+     * further than gaps.threshold before the end of the buffered range keeps the seek to the end of the period.
      * @param {number} streamEndTime - end of the active period
+     * @param {TimeRanges} ranges - buffered ranges of the video element
+     * @param {number} currentTime
      * @return {boolean} true if the seek to the end of the period has to be skipped
      * @private
      */
-    function _isPreloadedLiveStreamAfterGap(streamEndTime) {
-        if (!playbackController.getIsDynamic()) {
+    function _isPreloadedLiveStreamAfterGap(streamEndTime, ranges, currentTime) {
+        if (!playbackController.getIsDynamic() || !_isAtEndOfBufferedRange(ranges, currentTime)) {
             return false;
         }
         const nextStream = streamController.getStreamForTime(streamEndTime);
@@ -367,7 +391,7 @@ function GapController() {
         if (isNaN(seekToPosition) && playbackStalled && isFinite(timeToStreamEnd) && !isNaN(timeToStreamEnd) &&
             timeToStreamEnd < smallGapLimit) {
             const streamEndTime = parseFloat(playbackController.getStreamEndTime().toFixed(5));
-            if (_isPreloadedLiveStreamAfterGap(streamEndTime)) {
+            if (_isPreloadedLiveStreamAfterGap(streamEndTime, ranges, currentTime)) {
                 // The seek of the stall fix can land in the gap as well
                 waitForPreloadedPeriod = true;
             } else {
