@@ -363,17 +363,7 @@ describe('StreamController', () => {
                         }
                     }
 
-                    // Capability filtering of the next MPD update stays pending until the returned function is called
-                    function holdNextFiltering() {
-                        let resolveFilter;
-                        filterSpy.mockReturnValueOnce(new Promise((resolve) => {
-                            resolveFilter = resolve;
-                        }));
-                        return () => resolveFilter();
-                    }
-
                     beforeEach(() => {
-                        vi.useFakeTimers({ now: Date.now(), toFake: ['setTimeout', 'clearTimeout', 'Date'] });
                         capabilitiesFilterMock = new CapabilitiesFilterMock();
                         // An MPD update that lists content reaches the UTC timing sources
                         streamController.setConfig({
@@ -387,10 +377,6 @@ describe('StreamController', () => {
                         eventBus.on(Events.MANIFEST_CONTENT_PENDING, onContentPending);
                     });
 
-                    afterEach(() => {
-                        vi.useRealTimers();
-                    });
-
                     it('reports the content as pending after filtering and without composing streams', async () => {
                         await updateManifest(PENDING_MANIFEST);
 
@@ -401,29 +387,16 @@ describe('StreamController', () => {
                         expect(errHandlerMock.errorCode).toBeUndefined();
                     });
 
-                    it('keeps waiting while the timeout has not expired', async () => {
-                        settings.update({ streaming: { liveContentPendingTimeoutInSeconds: 10 } });
+                    it('keeps waiting while the MPD updates do not list content', async () => {
                         await updateManifest(PENDING_MANIFEST);
-                        vi.advanceTimersByTime(9000);
                         await updateManifest(PENDING_MANIFEST);
 
                         expect(onContentPending).toHaveBeenCalledTimes(2);
                         expect(errHandlerMock.errorCode).toBeUndefined();
                     });
 
-                    it('raises an error once the timeout expired, also without further MPD updates', async () => {
-                        settings.update({ streaming: { liveContentPendingTimeoutInSeconds: 10 } });
-                        await updateManifest(PENDING_MANIFEST);
-                        vi.advanceTimersByTime(9999);
-                        expect(errHandlerMock.errorCode).toBeUndefined();
-
-                        vi.advanceTimersByTime(1);
-                        expect(errHandlerMock.errorCode).toBe(Errors.MANIFEST_ERROR_ID_NOSTREAMS_CODE);
-                        expect(errHandlerMock.errorValue).toContain('10 seconds');
-                    });
-
-                    it('keeps a source that the application attaches from the error callback of the timeout', async () => {
-                        settings.update({ streaming: { liveContentPendingTimeoutInSeconds: 10 } });
+                    it('keeps a source that the application attaches from the error callback of a failed startup', async () => {
+                        vi.spyOn(adapterMock, 'getManifestUpdatePeriod').mockReturnValue(NaN);
                         const fallbackLoader = new ManifestLoaderMock();
                         const fallbackLoaderResetSpy = vi.spyOn(fallbackLoader, 'reset');
                         // Like MediaPlayer.attachSource called from an ERROR listener
@@ -434,101 +407,12 @@ describe('StreamController', () => {
                             streamController.initialize(false);
                             streamController.load('https://example.com/fallback.mpd');
                         };
-                        await updateManifest(PENDING_MANIFEST);
 
-                        vi.advanceTimersByTime(10000);
+                        await updateManifest(PENDING_MANIFEST);
 
                         expect(errHandlerMock.errorCode).toBe(Errors.MANIFEST_ERROR_ID_NOSTREAMS_CODE);
                         expect(fallbackLoader.loadManifest).toBe(true);
                         expect(fallbackLoaderResetSpy).not.toHaveBeenCalled();
-                    });
-
-                    it('counts the timeout from the first pending MPD', async () => {
-                        settings.update({ streaming: { liveContentPendingTimeoutInSeconds: 10 } });
-                        await updateManifest(PENDING_MANIFEST);
-                        vi.advanceTimersByTime(8000);
-                        await updateManifest(PENDING_MANIFEST);
-                        vi.advanceTimersByTime(2000);
-
-                        expect(errHandlerMock.errorCode).toBe(Errors.MANIFEST_ERROR_ID_NOSTREAMS_CODE);
-                    });
-
-                    it('does not raise the error before a timeout longer than the maximum timer delay expired', async () => {
-                        const timeoutInSeconds = 30 * 24 * 3600;
-                        settings.update({ streaming: { liveContentPendingTimeoutInSeconds: timeoutInSeconds } });
-                        await updateManifest(PENDING_MANIFEST);
-                        vi.advanceTimersByTime(1000);
-                        expect(errHandlerMock.errorCode).toBeUndefined();
-
-                        vi.advanceTimersByTime(timeoutInSeconds * 1000 - 2000);
-                        expect(errHandlerMock.errorCode).toBeUndefined();
-
-                        vi.advanceTimersByTime(1000);
-                        expect(errHandlerMock.errorCode).toBe(Errors.MANIFEST_ERROR_ID_NOSTREAMS_CODE);
-                    });
-
-                    it('waits without limit by default', async () => {
-                        await updateManifest(PENDING_MANIFEST);
-                        vi.advanceTimersByTime(24 * 3600 * 1000);
-                        await updateManifest(PENDING_MANIFEST);
-
-                        expect(onContentPending).toHaveBeenCalledTimes(2);
-                        expect(errHandlerMock.errorCode).toBeUndefined();
-                    });
-
-                    it('does not raise the timeout error once the streams are composed', async () => {
-                        settings.update({ streaming: { liveContentPendingTimeoutInSeconds: 10 } });
-                        await updateManifest(PENDING_MANIFEST);
-                        getIsContentPendingSpy.mockReturnValue(false);
-                        // Starts the time synchronization and with it the composition of the streams
-                        await updateManifest(PENDING_MANIFEST);
-                        vi.advanceTimersByTime(10000);
-
-                        // Without UTC timing sources the time synchronization reports TIME_SYNC_FAILED_ERROR_CODE
-                        expect(errHandlerMock.errorCode).not.toBe(Errors.MANIFEST_ERROR_ID_NOSTREAMS_CODE);
-                    });
-
-                    it('does not raise the timeout error while an MPD update is still filtered at the deadline', async () => {
-                        settings.update({ streaming: { liveContentPendingTimeoutInSeconds: 60 } });
-                        await updateManifest(PENDING_MANIFEST);
-                        vi.advanceTimersByTime(59000);
-
-                        // Content arrives, but capability filtering is still running at 60 s
-                        const releaseFiltering = holdNextFiltering();
-                        getIsContentPendingSpy.mockReturnValue(false);
-                        await updateManifest(PENDING_MANIFEST);
-                        vi.advanceTimersByTime(2000);
-                        releaseFiltering();
-                        await updateManifest(PENDING_MANIFEST);
-
-                        expect(errHandlerMock.errorCode).toBeUndefined();
-                    });
-
-                    it('raises the timeout error at once if the MPD is still pending once filtered after the deadline', async () => {
-                        settings.update({ streaming: { liveContentPendingTimeoutInSeconds: 10 } });
-                        await updateManifest(PENDING_MANIFEST);
-                        vi.advanceTimersByTime(9000);
-
-                        const releaseFiltering = holdNextFiltering();
-                        await updateManifest(PENDING_MANIFEST);
-                        vi.advanceTimersByTime(2000);
-                        expect(errHandlerMock.errorCode).toBeUndefined();
-
-                        releaseFiltering();
-                        await updateManifest(PENDING_MANIFEST);
-                        vi.advanceTimersByTime(0);
-
-                        expect(errHandlerMock.errorCode).toBe(Errors.MANIFEST_ERROR_ID_NOSTREAMS_CODE);
-                    });
-
-                    [null, -1].forEach((timeoutInSeconds) => {
-                        it(`waits without limit if the timeout is set to ${timeoutInSeconds}`, async () => {
-                            settings.update({ streaming: { liveContentPendingTimeoutInSeconds: timeoutInSeconds } });
-                            await updateManifest(PENDING_MANIFEST);
-                            vi.advanceTimersByTime(3600 * 1000);
-
-                            expect(errHandlerMock.errorCode).toBeUndefined();
-                        });
                     });
 
                     it('raises an error at once if the MPD has no minimumUpdatePeriod', async () => {
@@ -589,18 +473,15 @@ describe('StreamController', () => {
                     });
 
                     it('stops waiting for content once an MPD update lists only unsupported content', async () => {
-                        settings.update({ streaming: { liveContentPendingTimeoutInSeconds: 10 } });
                         await updateManifest(PENDING_MANIFEST);
                         vi.spyOn(adapterMock, 'getHasMediaRepresentations')
                             .mockReturnValueOnce(true)
                             .mockReturnValue(false);
 
                         await updateManifest(PENDING_MANIFEST);
-                        vi.advanceTimersByTime(10000);
 
                         expect(onContentPending).toHaveBeenCalledOnce();
                         expect(errHandlerMock.errorValue ?? '').not.toContain('ended');
-                        expect(errHandlerMock.errorValue ?? '').not.toContain('within 10 seconds');
                     });
 
                     it('raises an error if the presentation ended while content was pending and its final static MPD is ignored', async () => {
@@ -623,7 +504,6 @@ describe('StreamController', () => {
                     });
 
                     it('starts the stream once the content is no longer pending', async () => {
-                        vi.useRealTimers();
                         await updateManifest(PENDING_MANIFEST);
                         expect(onContentPending).toHaveBeenCalledOnce();
 
@@ -633,7 +513,6 @@ describe('StreamController', () => {
                     });
 
                     it('does not check for pending content once a stream is active', async () => {
-                        vi.useRealTimers();
                         getIsContentPendingSpy.mockReturnValue(false);
                         await getInitialStartTime([DYNAMIC_STREAM_INFO]);
                         getIsContentPendingSpy.mockClear();

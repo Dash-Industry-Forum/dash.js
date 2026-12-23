@@ -96,38 +96,5 @@ Utils.getTestvectorsForTestcase(TESTCASE, { requireExplicitInclusion: true }).fo
                 checkNoCriticalErrors(playerAdapter);
             });
         });
-
-        describe(`${TESTCASE} - ${item.name} - ${contentRemoverName} - raises an error if the MPD never lists content - ${mpd}`, function () {
-            let playerAdapter;
-            const mpdResponseCounts = { mpdResponses: 0, withheldMpdResponses: 0 };
-
-            before(function () {
-                if (item.type === Constants.CONTENT_TYPES.VOD) {
-                    this.skip();
-                }
-                playerAdapter = initializeDashJsAdapterWithoutAttachSource(item, {
-                    streaming: { liveContentPendingTimeoutInSeconds: INPUTS.CONTENT_PENDING_TIMEOUT_S }
-                });
-                addContentWithholdingInterceptor(playerAdapter, CONTENT_REMOVERS[contentRemoverName], () => true, mpdResponseCounts);
-                playerAdapter.attachSource(mpd);
-            });
-
-            after(() => {
-                if (playerAdapter) {
-                    playerAdapter.destroy();
-                }
-            });
-
-            it('Raises a MANIFEST_ERROR_ID_NOSTREAMS_CODE error once the timeout expired', async () => {
-                await playForDuration(INPUTS.CONTENT_PENDING_TIMEOUT_S * 1000 + INPUTS.ERROR_GRACE_PERIOD_MS);
-                const codes = playerAdapter.getErrorEvents().map((event) => (event.error || event).code);
-                expect(codes).to.include(dashjs.MediaPlayer.errors.MANIFEST_ERROR_ID_NOSTREAMS_CODE);
-                expect(mpdResponseCounts.withheldMpdResponses).to.be.at.least(2);
-            });
-
-            it('Did not start playback', () => {
-                expect(playerAdapter.getVideoElement().currentTime).to.equal(0);
-            });
-        });
     });
 });

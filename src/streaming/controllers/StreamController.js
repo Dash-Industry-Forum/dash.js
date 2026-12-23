@@ -66,7 +66,7 @@ function StreamController() {
         playbackController, serviceDescriptionController, mediaPlayerModel, customParametersModel, isPaused,
         initialPlayback, initialSteeringRequest, playbackEndedTimerInterval, preloadingStreams, settings,
         waitForPlaybackStartTimeout, providedStartTime, errorInformation,
-        pendingDynamicToStaticUpdate, isWaitingForContent, contentPendingTimer, contentPendingDeadline, sessionId = 0;
+        pendingDynamicToStaticUpdate, isWaitingForContent, sessionId = 0;
 
     function setup() {
         logger = Debug(context).getInstance().getLogger(instance);
@@ -225,7 +225,6 @@ function StreamController() {
         // Errors of the first composition stop playback start. Later ones keep the behavior during playback.
         const isInitialComposition = !activeStream;
         const compositionSessionId = sessionId;
-        _stopWaitingForContent();
 
         try {
             const streamsInfo = adapter.getStreamsInfo();
@@ -327,8 +326,8 @@ function StreamController() {
 
     /**
      * Before playback started, the MPD of a live stream does not list all of its content yet, e.g. because the packager
-     * has not written the first segments. Do not create any stream and let the ManifestUpdater refresh the MPD. Raises
-     * an error if no MPD update lists the content within streaming.liveContentPendingTimeoutInSeconds.
+     * has not written the first segments. Do not create any stream and let the ManifestUpdater refresh the MPD until it
+     * lists the content. Raises an error if the MPD can never be updated.
      * @private
      */
     function _handleContentPending(manifest) {
@@ -345,46 +344,8 @@ function StreamController() {
         if (!isWaitingForContent) {
             isWaitingForContent = true;
             logger.info('The MPD does not list all content yet. Waiting for an MPD update before starting playback.');
-            // Any other value than a finite number >= 0, e.g. Infinity (null after JSON serialization), waits forever
-            const timeoutInSeconds = settings.get().streaming.liveContentPendingTimeoutInSeconds;
-            contentPendingDeadline = Number.isFinite(timeoutInSeconds) && timeoutInSeconds >= 0
-                ? Date.now() + timeoutInSeconds * 1000
-                : NaN;
         }
-        _startContentPendingTimer();
-
         eventBus.trigger(Events.MANIFEST_CONTENT_PENDING);
-    }
-
-    function _startContentPendingTimer() {
-        _clearContentPendingTimer();
-        if (isNaN(contentPendingDeadline)) {
-            return;
-        }
-        // setTimeout stores the delay as a 32 bit number, a larger one fires at once. Check the deadline again then.
-        const delay = Math.min(Math.max(contentPendingDeadline - Date.now(), 0), 0x7FFFFFFF);
-        contentPendingTimer = setTimeout(() => {
-            contentPendingTimer = null;
-            if (Date.now() < contentPendingDeadline) {
-                _startContentPendingTimer();
-                return;
-            }
-            const timeoutInSeconds = settings.get().streaming.liveContentPendingTimeoutInSeconds;
-            _raiseNoStreamsError(new Error(`The MPD did not list all content within ${timeoutInSeconds} seconds`));
-        }, delay);
-    }
-
-    function _clearContentPendingTimer() {
-        if (contentPendingTimer) {
-            clearTimeout(contentPendingTimer);
-            contentPendingTimer = null;
-        }
-    }
-
-    function _stopWaitingForContent() {
-        isWaitingForContent = false;
-        contentPendingDeadline = NaN;
-        _clearContentPendingTimer();
     }
 
     /**
@@ -1586,8 +1547,6 @@ function StreamController() {
 
             // It is important to filter before initializing the baseUrlController. Otherwise we might end up with wrong
             // references in case we remove AdaptationSets.
-            // While the MPD is checked, the content-pending deadline does not expire. It applies to a pending MPD only.
-            _clearContentPendingTimer();
             capabilitiesFilter.filterUnsupportedFeatures(manifest)
                 .then(() => {
                     // A reset while filtering ends this session, do not compose its streams anymore
@@ -1612,7 +1571,7 @@ function StreamController() {
                         _raiseNoStreamsError(new Error('The presentation ended before its MPD listed content'));
                         return;
                     }
-                    _stopWaitingForContent();
+                    isWaitingForContent = false;
 
                     baseURLController.initialize(manifest);
 
@@ -1950,7 +1909,7 @@ function StreamController() {
         activeStream = null;
         hasMediaError = false;
         hasInitialisationError = false;
-        _stopWaitingForContent();
+        isWaitingForContent = false;
         initialPlayback = true;
         initialSteeringRequest = true;
         isPaused = false;
