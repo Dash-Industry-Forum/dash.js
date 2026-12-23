@@ -340,8 +340,8 @@ describe('ManifestUpdater', function () {
             });
         }
 
-        function failRefresh(code, sender = manifestLoaderMock) {
-            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { sender, error: { code } });
+        function failRefresh(code) {
+            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { error: { code } });
         }
 
         beforeEach(() => {
@@ -422,19 +422,6 @@ describe('ManifestUpdater', function () {
 
             vi.advanceTimersByTime(REFRESH_DELAY_S * 1000);
             expect(load).toHaveBeenCalledTimes(2);
-        });
-
-        it('does not restart the refreshes while the content is pending when an MPD request of another loader failed', () => {
-            eventBus.trigger(Events.MANIFEST_CONTENT_PENDING);
-            vi.advanceTimersByTime(REFRESH_DELAY_S * 1000);
-            expect(manifestUpdater.getIsUpdating()).toBe(true);
-
-            // e.g. player.retrieveManifest(), which uses its own ManifestLoader
-            failRefresh(Errors.MANIFEST_LOADER_LOADING_FAILURE_ERROR_CODE, {});
-
-            expect(manifestUpdater.getIsUpdating()).toBe(true);
-            vi.advanceTimersByTime(REFRESH_DELAY_S * 1000);
-            expect(load).toHaveBeenCalledOnce();
         });
 
         [

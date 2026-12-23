@@ -307,9 +307,8 @@ function ManifestUpdater() {
                 errHandler.error(e.error);
             }
             // Before playback of a stream whose content was pending started, a failed download or an MPD that can not
-            // be parsed, e.g. because the packager is still writing it, must not end the refreshes. Only for refreshes
-            // of this ManifestUpdater, not for MPD requests of others like retrieveManifest.
-            if (isRefreshingBeforePlaybackStart && e.sender === manifestLoader) {
+            // be parsed, e.g. because the packager is still writing it, must not end the refreshes.
+            if (isRefreshingBeforePlaybackStart) {
                 isUpdating = false;
                 startManifestRefreshTimer();
             }
