@@ -45,7 +45,6 @@ function MediaController() {
     const eventBus = EventBus(context).getInstance();
 
     let instance,
-        adapter,
         logger,
         tracks,
         settings,
@@ -65,10 +64,6 @@ function MediaController() {
     function setConfig(config) {
         if (!config) {
             return;
-        }
-
-        if (config.adapter) {
-            adapter = config.adapter;
         }
 
         if (config.domStorage) {
@@ -152,8 +147,6 @@ function MediaController() {
             filteredTracks = Array.from(possibleTracks);
         }
 
-        filteredTracks = _filterTracksWithoutContent(filteredTracks);
-
         if (localSettings) {
             logger.info('Filtering ' + filteredTracks.length + ' ' + type + ' tracks based on settings');
 
@@ -180,26 +173,6 @@ function MediaController() {
         else {
             setTrack(filteredTracks[0]);
         }
-    }
-
-    /**
-     * A live MPD may list an alternative track before its first segment, e.g. a second audio language that is still
-     * being packaged. Such a track can not be played yet, so it is not selected while another track has content, even
-     * if the settings prefer it. If no track has content, all of them stay candidates.
-     * @param {MediaInfo[]} tracks
-     * @return {MediaInfo[]}
-     * @private
-     */
-    function _filterTracksWithoutContent(tracks) {
-        if (!adapter) {
-            return tracks;
-        }
-        const tracksWithContent = tracks.filter((track) => adapter.getMediaInfoListsContent(track));
-        if (tracksWithContent.length === 0 || tracksWithContent.length === tracks.length) {
-            return tracks;
-        }
-        logger.info(`Not selecting ${tracks.length - tracksWithContent.length} track(s) that list no segments yet`);
-        return tracksWithContent;
     }
 
     /**

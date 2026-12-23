@@ -296,7 +296,6 @@ function MediaPlayerWiring() {
 
         // configure controllers
         state.mediaController.setConfig({
-            adapter: state.adapter,
             domStorage,
             settings: state.settings,
             mediaPlayerModel,
