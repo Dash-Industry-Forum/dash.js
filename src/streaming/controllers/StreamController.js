@@ -66,7 +66,7 @@ function StreamController() {
         playbackController, serviceDescriptionController, mediaPlayerModel, customParametersModel, isPaused,
         initialPlayback, initialSteeringRequest, playbackEndedTimerInterval, preloadingStreams, settings,
         waitForPlaybackStartTimeout, providedStartTime, errorInformation,
-        pendingDynamicToStaticUpdate;
+        pendingDynamicToStaticUpdate, isWaitingForContent, sessionId = 0;
 
     function setup() {
         logger = Debug(context).getInstance().getLogger(instance);
@@ -222,6 +222,10 @@ function StreamController() {
      * @private
      */
     function _composePeriods() {
+        // Errors of the first composition stop playback start. Later ones keep the behavior during playback.
+        const isInitialComposition = !activeStream;
+        const compositionSessionId = sessionId;
+
         try {
             const streamsInfo = adapter.getStreamsInfo();
 
@@ -252,6 +256,10 @@ function StreamController() {
 
             Promise.all(promises)
                 .then(() => {
+                    // A reset while the streams were initialized ends this session, do not start it anymore
+                    if (compositionSessionId !== sessionId) {
+                        return;
+                    }
                     return new Promise((resolve, reject) => {
                         if (!activeStream) {
                             _initializeForFirstStream(streamsInfo, resolve, reject);
@@ -261,21 +269,83 @@ function StreamController() {
                     });
                 })
                 .then(() => {
+                    if (compositionSessionId !== sessionId) {
+                        logger.debug('Ignoring the composition of a session that has been reset');
+                        return;
+                    }
                     eventBus.trigger(Events.STREAMS_COMPOSED);
                     _handlePendingDynamicToStaticUpdate();
                     // Additional periods might have been added after an MPD update. Check again if we can start
                     // prebuffering.
                     _checkIfPrebufferingCanStart();
-                })
-                .catch((e) => {
-                    throw e;
+                }, (e) => {
+                    // Only failures up to the start of the first stream. Errors once it is active are not caught here.
+                    _handleCompositionFailure(e, isInitialComposition, compositionSessionId);
                 })
 
         } catch (e) {
-            errHandler.error(new DashJSError(Errors.MANIFEST_ERROR_ID_NOSTREAMS_CODE, e.message + ' nostreamscomposed', manifestModel.getValue()));
-            hasInitialisationError = true;
+            _raiseNoStreamsError(e);
+        }
+    }
+
+    /**
+     * Raises the error of a failed startup. Failures during playback are rethrown as before, failures of a session
+     * that has been reset since are ignored.
+     * @param {Error} e
+     * @param {boolean} isStartup
+     * @param {number} startSessionId
+     * @private
+     */
+    function _handleCompositionFailure(e, isStartup, startSessionId) {
+        if (startSessionId !== sessionId) {
+            logger.debug('Ignoring a failure of a session that has been reset', e);
+            return;
+        }
+        if (!isStartup) {
+            throw e;
+        }
+        _raiseNoStreamsError(e);
+    }
+
+    /**
+     * Raises a fatal MANIFEST_ERROR_ID_NOSTREAMS_CODE error and resets the controller.
+     * @param {Error} e
+     * @private
+     */
+    function _raiseNoStreamsError(e) {
+        logger.error(e);
+        const failedSessionId = sessionId;
+        hasInitialisationError = true;
+        errHandler.error(new DashJSError(Errors.MANIFEST_ERROR_ID_NOSTREAMS_CODE, e.message + ' nostreamscomposed', manifestModel.getValue()));
+        // An ERROR listener may have reset the failed session already and attached another source, e.g. a fallback.
+        // Resetting again would tear down that new session.
+        if (failedSessionId === sessionId) {
             reset();
         }
+    }
+
+    /**
+     * Before playback started, the MPD of a live stream does not list all of its content yet, e.g. because the packager
+     * has not written the first segments. Do not create any stream and let the ManifestUpdater refresh the MPD until it
+     * lists the content. Raises an error if the MPD can never be updated.
+     * @private
+     */
+    function _handleContentPending(manifest) {
+        if (isNaN(adapter.getManifestUpdatePeriod(manifest))) {
+            _raiseNoStreamsError(new Error('The MPD does not list all content and has no minimumUpdatePeriod'));
+            return;
+        }
+        // e.g. a manifest object passed to attachSource without URL and without Location
+        if (!manifest.url && adapter.getLocation(manifest).length === 0 &&
+            adapter.getPatchLocation(manifest).length === 0) {
+            _raiseNoStreamsError(new Error('The MPD does not list all content and has no URL to update it from'));
+            return;
+        }
+        if (!isWaitingForContent) {
+            isWaitingForContent = true;
+            logger.info('The MPD does not list all content yet. Waiting for an MPD update before starting playback.');
+        }
+        eventBus.trigger(Events.MANIFEST_CONTENT_PENDING);
     }
 
     /**
@@ -285,6 +355,11 @@ function StreamController() {
      */
     function _onDynamicToStatic() {
         if (settings.get().streaming.ignoreFinalStaticManifestOnDynamicToStaticTransition) {
+            // The MPD is not updated anymore, so content that is still pending is never listed
+            if (!activeStream && isWaitingForContent) {
+                _raiseNoStreamsError(new Error('The presentation ended before its MPD listed content'));
+                return;
+            }
             // Legacy behavior: the final static manifest is not applied, no update required
             return;
         }
@@ -391,7 +466,7 @@ function StreamController() {
                 playbackController.computeAndSetLiveDelay(fragmentDuration, manifestInfo);
             }
 
-            // Apply content steering
+            // Apply content steering. If it or the start fails, try the start once more. If that fails, too, reject.
             _applyContentSteeringBeforeStart()
                 .then(() => {
                     const manifest = manifestModel.getValue();
@@ -399,13 +474,12 @@ function StreamController() {
                         baseURLController.update(manifest)
                     }
                     _calculateStartTimeAndSwitchStream()
-                    resolve();
                 })
                 .catch((e) => {
                     logger.error(e);
                     _calculateStartTimeAndSwitchStream();
-                    resolve();
                 })
+                .then(() => resolve(), reject)
         } catch (e) {
             reject(e);
         }
@@ -1465,12 +1539,40 @@ function StreamController() {
             //stream
             //is SegmentTimeline to avoid using time source
             const manifest = e.manifest;
+            const isInitialUpdate = !activeStream;
+            const updateSessionId = sessionId;
+            // Checked before the capabilities are filtered, to tell unsupported content from content not published yet
+            const hadMediaRepresentations = isInitialUpdate && adapter.getHasMediaRepresentations(manifest);
             adapter.updatePeriods(manifest);
 
             // It is important to filter before initializing the baseUrlController. Otherwise we might end up with wrong
             // references in case we remove AdaptationSets.
             capabilitiesFilter.filterUnsupportedFeatures(manifest)
                 .then(() => {
+                    // A reset while filtering ends this session, do not compose its streams anymore
+                    if (updateSessionId !== sessionId) {
+                        return;
+                    }
+                    // Also the MPD requests of a pending MPD need the query parameters of ExtUrlQueryInfo
+                    extUrlQueryInfoController.createFinalQueryStrings(manifest);
+
+                    // The filtering removed all media Representations: the MPD lists content, but the platform does not
+                    // support it. Do not wait for it, the composition of the streams reports the error.
+                    const isUnsupported = hadMediaRepresentations && !adapter.getHasMediaRepresentations(manifest);
+
+                    // Only before playback started, and after filtering, so that unsupported and empty AdaptationSets
+                    // do not keep it waiting.
+                    if (!activeStream && !isUnsupported && adapter.getIsContentPending(manifest)) {
+                        _handleContentPending(manifest);
+                        return;
+                    }
+                    // The presentation ended, its final static MPD does not list content either
+                    if (!activeStream && !isUnsupported && isWaitingForContent && !adapter.getListsContent(manifest)) {
+                        _raiseNoStreamsError(new Error('The presentation ended before its MPD listed content'));
+                        return;
+                    }
+                    isWaitingForContent = false;
+
                     baseURLController.initialize(manifest);
 
                     let manifestUTCTimingSources = adapter.getUTCTimingSources();
@@ -1486,7 +1588,9 @@ function StreamController() {
                         ? manifestUTCTimingSources
                         : manifestUTCTimingSources.concat(customParametersModel.getUTCTimingSources());
                     timeSyncController.attemptSync(allUTCTimingSources, adapter.getIsDynamic());
-                    extUrlQueryInfoController.createFinalQueryStrings(manifest);
+                })
+                .catch((e) => {
+                    _handleCompositionFailure(e, isInitialUpdate && !activeStream, updateSessionId);
                 });
         } else {
             hasInitialisationError = true;
@@ -1805,6 +1909,7 @@ function StreamController() {
         activeStream = null;
         hasMediaError = false;
         hasInitialisationError = false;
+        isWaitingForContent = false;
         initialPlayback = true;
         initialSteeringRequest = true;
         isPaused = false;
@@ -1812,7 +1917,11 @@ function StreamController() {
         playbackEndedTimerInterval = null;
         pendingDynamicToStaticUpdate = false;
         preloadingStreams = [];
+        if (waitForPlaybackStartTimeout) {
+            clearTimeout(waitForPlaybackStartTimeout);
+        }
         waitForPlaybackStartTimeout = null;
+        sessionId++;
         errorInformation = {
             counts: {
                 mediaErrorDecode: 0

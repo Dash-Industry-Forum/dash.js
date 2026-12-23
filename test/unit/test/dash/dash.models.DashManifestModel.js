@@ -511,6 +511,14 @@ describe('DashManifestModel', () => {
                 expect(index).toBe(1);
             });
 
+            it('returns -1 for a Period without AdaptationSet', () => {
+                const manifest = { Period: [{ id: 'p0' }] };
+
+                const index = dashManifestModel.getIndexForAdaptation({ id: 'a' }, manifest, 0);
+
+                expect(index).toBe(-1);
+            });
+
             it('returns -1 when no AdaptationSet equals the adaptation', () => {
                 const manifest = { Period: [{ AdaptationSet: [{ id: 'a' }, { id: 'b' }] }] };
 
@@ -540,6 +548,14 @@ describe('DashManifestModel', () => {
 
                 expect(() => dashManifestModel.getAdaptationsForType(manifest, 0, undefined))
                     .toThrow('type is not defined');
+            });
+
+            it('returns an empty array for a Period without AdaptationSet, e.g. one announced for the future', () => {
+                const manifest = { Period: [{ id: 'p0' }] };
+
+                const adaptations = dashManifestModel.getAdaptationsForType(manifest, 0, Constants.VIDEO);
+
+                expect(adaptations).toEqual([]);
             });
 
             it('returns the AdaptationSets of the type with their Representations sorted by bandwidth', () => {

@@ -1,4 +1,4 @@
-import {expect} from 'chai';
+import { expect } from 'vite-plus/test';
 import ExtUrlQueryInfoController from '../../../../src/streaming/controllers/ExtUrlQueryInfoController.js';
 import DashManifestModel from '../../../../src/dash/models/DashManifestModel.js';
 
@@ -8,6 +8,17 @@ describe('ExtUrlQueryInfoController', () => {
 
     before(() => {
         extUrlQueryInfoController = ExtUrlQueryInfoController({}).getInstance();
+    });
+
+    describe('Periods and AdaptationSets without children', () => {
+        it('does not throw for a Period without AdaptationSet and an AdaptationSet without Representation', () => {
+            const manifest = {
+                url: 'http://manifesturl.com/Manifest.mpd',
+                Period: [{ AdaptationSet: [{}] }, {}]
+            };
+
+            expect(() => extUrlQueryInfoController.createFinalQueryStrings(manifest)).not.toThrow();
+        });
     });
 
     describe('complete manifest tests', () => {

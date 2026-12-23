@@ -3,7 +3,7 @@ import SpecHelper from '../../helpers/SpecHelper.js';
 import VoHelper from '../../helpers/VOHelper.js';
 import Settings from '../../../../src/core/Settings.js';
 import StreamMock from '../../mocks/StreamMock.js';
-import {expect} from 'chai';
+import { expect, vi } from 'vite-plus/test';
 import sinon from 'sinon';
 
 describe('TimelineConverter', function () {
@@ -473,6 +473,30 @@ describe('TimelineConverter', function () {
                     expect(range.start).to.be.equal(0);
                     expect(range.end).to.be.equal(30);
                     clock.restore();
+                });
+
+                it('falls back to the wall clock window when the SegmentTimeline has no S element yet', () => {
+                    vi.useFakeTimers();
+                    const tsbd = 30;
+                    const emptyTimelineRep = voHelper.getDummyTimelineRepresentation(testType);
+                    emptyTimelineRep.adaptation.period.mpd.manifest.Period[0].AdaptationSet[0]
+                        .SegmentTemplate.SegmentTimeline.S = [];
+                    streamOneMock.setRepresentation(emptyTimelineRep);
+                    streamOneMock.setRegularPeriods([{
+                        mpd: {
+                            availabilityStartTime: new Date(new Date().getTime() - tsbd * 1000),
+                            timeShiftBufferDepth: tsbd
+                        }
+                    }]);
+                    streams.push(streamOneMock);
+
+                    try {
+                        const range = timelineConverter.calcTimeShiftBufferWindow(streams, true);
+
+                        expect(range).toEqual({ start: 0, end: 30 });
+                    } finally {
+                        vi.useRealTimers();
+                    }
                 });
 
                 it('with single period and period start larger than AST', function () {

@@ -100,6 +100,25 @@ describe('CapabilitiesFilter', () => {
     });
 
     describe('filterUnsupportedFeatures', () => {
+        describe('Periods and AdaptationSets without children', () => {
+            [false, true].forEach((filterUnsupportedEssentialProperties) => {
+                it(`keeps a Period without AdaptationSet when filterUnsupportedEssentialProperties is ${filterUnsupportedEssentialProperties}`, async () => {
+                    settings.update({ streaming: { capabilities: { filterUnsupportedEssentialProperties } } });
+                    const manifest = manifestOf([
+                        adaptationSet([videoRepresentation({ codecs: 'avc1.64001f' })]),
+                        { mimeType: 'audio/mp4' }
+                    ]);
+                    manifest.Period.push({});
+
+                    await capabilitiesFilter.filterUnsupportedFeatures(manifest);
+
+                    expect(manifest.Period).toHaveLength(2);
+                    expect(period(manifest).AdaptationSet[0].Representation).toHaveLength(1);
+                    expect(manifest.Period[1].AdaptationSet).toBeUndefined();
+                });
+            });
+        });
+
         describe('codecs', () => {
             beforeEach(() => {
                 settings.update({ streaming: { capabilities: { filterUnsupportedEssentialProperties: false } } });

@@ -141,8 +141,8 @@ function ExtUrlQueryInfoController() {
     function createFinalQueryStrings(manifest) {
         mpdQueryStringInformation = null;
 
-        if (!manifest || !Array.isArray(manifest.Period)) {
-            logger.warn('Manifest has no Period, skipping UrlQueryInfo and ExtUrlQueryInfo processing');
+        if (!manifest) {
+            logger.warn('No manifest, skipping UrlQueryInfo and ExtUrlQueryInfo processing');
             return;
         }
 
@@ -163,7 +163,8 @@ function ExtUrlQueryInfoController() {
 
         _generateQueryParams(queryStringInformation, manifest, mpdUrlQuery, initialMpdObject, DashConstants.MPD);
 
-        manifest.Period.forEach((period) => {
+        // A pending live MPD may have no Period yet
+        (manifest.Period || []).forEach((period) => {
             const periodObject = {
                 adaptation: []
             };

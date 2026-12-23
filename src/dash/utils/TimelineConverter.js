@@ -362,6 +362,10 @@ function TimelineConverter() {
         const timeline = base.SegmentTimeline;
         const timescale = base.timescale;
         const segments = timeline.S;
+        // A live SegmentTimeline may not list any segment yet, e.g. an alternative AdaptationSet still being packaged
+        if (!segments || segments.length === 0) {
+            return { start: NaN, end: NaN };
+        }
         const range = { start: 0, end: 0 };
         const segmentTime = segments[0].t;
         const hasValidSegmentTime = !isNaN(segmentTime);
