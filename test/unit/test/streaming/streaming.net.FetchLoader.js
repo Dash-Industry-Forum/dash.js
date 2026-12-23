@@ -538,7 +538,7 @@ describe('FetchLoader', () => {
             expect(new Uint8Array(response.data)).toEqual(partialMdat);
         });
 
-        it('stores the whole chunk instead of the trailing box as response data', async () => {
+        it('stores only the trailing box as response data when the boxes before it were passed on', async () => {
             const mdat = createBox('mdat', 40, 1);
             const trailingBox = createBox('free', 16, 2);
             const chunk = concat(mdat, trailingBox);
@@ -550,9 +550,7 @@ describe('FetchLoader', () => {
             await loadUntilEnd(fetchLoader, request, response);
 
             expect(progressEventsWithData(request).map((event) => new Uint8Array(event.data))).toEqual([mdat]);
-            // Current behaviour, not the intended one (#5291): response.data is the buffer behind the remaining
-            // subarray, so the mdat that was already passed on as progress data is delivered a second time
-            expect(new Uint8Array(response.data)).toEqual(chunk);
+            expect(new Uint8Array(response.data)).toEqual(trailingBox);
         });
 
         it('uses Date.now for the chunk timestamps when performance.now is not available', async () => {
