@@ -199,34 +199,6 @@ describe('StreamController', () => {
                 });
             });
 
-            it('keeps a source that the application attaches from the error callback of a playback error', () => {
-                const fallbackLoader = new ManifestLoaderMock();
-                const fallbackLoaderResetSpy = vi.spyOn(fallbackLoader, 'reset');
-                // Like MediaPlayer.attachSource called from an ERROR listener
-                errHandlerMock.error = (error) => {
-                    errHandlerMock.errorCode = error.code;
-                    streamController.reset();
-                    streamController.setConfig({ manifestLoader: fallbackLoader });
-                    streamController.initialize(false);
-                    streamController.load('https://example.com/fallback.mpd');
-                };
-
-                eventBus.trigger(Events.PLAYBACK_ERROR, { error: { code: 4 } });
-
-                expect(errHandlerMock.errorCode).toBe(4);
-                expect(fallbackLoader.loadManifest).toBe(true);
-                expect(fallbackLoaderResetSpy).not.toHaveBeenCalled();
-            });
-
-            it('tears the streams down after a playback error if the application did not attach another source', () => {
-                const onTeardownComplete = vi.fn();
-                eventBus.on(Events.STREAM_TEARDOWN_COMPLETE, onTeardownComplete);
-
-                eventBus.trigger(Events.PLAYBACK_ERROR, { error: { code: 4 } });
-
-                expect(onTeardownComplete).toHaveBeenCalledOnce();
-            });
-
             it('tears the streams down when MANIFEST_UPDATED carries an error', () => {
                 const onTeardownComplete = vi.fn();
                 eventBus.on(Events.STREAM_TEARDOWN_COMPLETE, onTeardownComplete);

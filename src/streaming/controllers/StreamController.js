@@ -315,20 +315,11 @@ function StreamController() {
      */
     function _raiseNoStreamsError(e) {
         logger.error(e);
-        hasInitialisationError = true;
-        _raiseFatalErrorAndReset(new DashJSError(Errors.MANIFEST_ERROR_ID_NOSTREAMS_CODE, e.message + ' nostreamscomposed', manifestModel.getValue()));
-    }
-
-    /**
-     * Raises a fatal error and resets the controller. The ERROR listeners of the application run synchronously. One may
-     * have reset the failed session already and attached another source, e.g. a fallback. Resetting again would tear
-     * down that new session, so reset only if the failed session is still the current one.
-     * @param {DashJSError} error
-     * @private
-     */
-    function _raiseFatalErrorAndReset(error) {
         const failedSessionId = sessionId;
-        errHandler.error(error);
+        hasInitialisationError = true;
+        errHandler.error(new DashJSError(Errors.MANIFEST_ERROR_ID_NOSTREAMS_CODE, e.message + ' nostreamscomposed', manifestModel.getValue()));
+        // An ERROR listener may have reset the failed session already and attached another source, e.g. a fallback.
+        // Resetting again would tear down that new session.
         if (failedSessionId === sessionId) {
             reset();
         }
@@ -1816,7 +1807,8 @@ function StreamController() {
         if (e.error) {
             logger.fatal(e.error);
         }
-        _raiseFatalErrorAndReset(new DashJSError(e.error.code, msg));
+        errHandler.error(new DashJSError(e.error.code, msg));
+        reset();
     }
 
     /**
