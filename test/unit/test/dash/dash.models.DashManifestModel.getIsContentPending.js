@@ -187,55 +187,6 @@ describe('DashManifestModel', () => {
 
             expect(dashManifestModel.getIsContentPending(manifest)).toBe(false);
         });
-
-        // Playback starts in the Period of the live edge, so that Period must list the content
-        describe('with the wall-clock time of the live edge', () => {
-            const AVAILABILITY_START_TIME = '2026-01-01T00:00:00Z';
-            // 20 s after availabilityStartTime
-            const NOW = Date.parse(AVAILABILITY_START_TIME) + 20000;
-
-            function parseDynamicWithAvailabilityStartTime(periods) {
-                return dashParser.parse(
-                    `<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="dynamic" minimumUpdatePeriod="PT2S"
-                        availabilityStartTime="${AVAILABILITY_START_TIME}">${periods}</MPD>`
-                );
-            }
-
-            [
-                {
-                    title: 'returns true when the Period of the live edge is empty and an earlier Period has segments',
-                    periods: period(videoAdaptationSet(SEGMENTS)) + period(null, { id: '1', start: 'PT10S' }),
-                    expected: true
-                },
-                {
-                    title: 'returns true when the Period of the live edge has an empty SegmentTimeline',
-                    periods: period(videoAdaptationSet(SEGMENTS)) +
-                        period(videoAdaptationSet(EMPTY), { id: '1', start: 'PT10S' }),
-                    expected: true
-                },
-                {
-                    title: 'returns false when the Period of the live edge has segments and an earlier Period is empty',
-                    periods: period(null) + period(videoAdaptationSet(SEGMENTS), { id: '1', start: 'PT10S' }),
-                    expected: false
-                },
-                {
-                    title: 'returns false when the Period of the live edge has segments and a later Period has not started',
-                    periods: period(videoAdaptationSet(SEGMENTS)) + period(null, { id: '1', start: 'PT100S' }),
-                    expected: false
-                },
-                {
-                    title: 'checks all Periods when none has started yet',
-                    periods: period(videoAdaptationSet(SEGMENTS), { start: 'PT100S' }),
-                    expected: false
-                }
-            ].forEach(({ title, periods, expected }) => {
-                it(title, () => {
-                    const manifest = parseDynamicWithAvailabilityStartTime(periods);
-
-                    expect(dashManifestModel.getIsContentPending(manifest, NOW)).toBe(expected);
-                });
-            });
-        });
     });
 
     describe('getListsContent', () => {

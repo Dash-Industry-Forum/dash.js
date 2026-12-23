@@ -1602,9 +1602,8 @@ function StreamController() {
                     const isUnsupported = hadMediaRepresentations && !adapter.getHasMediaRepresentations(manifest);
 
                     // Only before playback started, and after filtering, so that unsupported and empty AdaptationSets
-                    // do not keep it waiting. Playback starts in the Period of the live edge, it must list the content.
-                    const wallClockTimeInMs = Date.now() + timelineConverter.getClientTimeOffset() * 1000;
-                    if (!activeStream && !isUnsupported && adapter.getIsContentPending(manifest, wallClockTimeInMs)) {
+                    // do not keep it waiting.
+                    if (!activeStream && !isUnsupported && adapter.getIsContentPending(manifest)) {
                         _handleContentPending(manifest);
                         return;
                     }

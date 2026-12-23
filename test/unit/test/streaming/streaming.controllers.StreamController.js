@@ -395,20 +395,10 @@ describe('StreamController', () => {
                         await updateManifest(PENDING_MANIFEST);
 
                         expect(filterSpy).toHaveBeenCalledBefore(getIsContentPendingSpy);
-                        expect(getIsContentPendingSpy).toHaveBeenCalledWith(PENDING_MANIFEST, expect.any(Number));
+                        expect(getIsContentPendingSpy).toHaveBeenCalledWith(PENDING_MANIFEST);
                         expect(onContentPending).toHaveBeenCalledOnce();
                         expect(streamController.getStreams()).toEqual([]);
                         expect(errHandlerMock.errorCode).toBeUndefined();
-                    });
-
-                    it('checks the content with the wall-clock time synchronized with the server', async () => {
-                        const timelineConverter = new ObjectsHelper().getDummyTimelineConverter();
-                        timelineConverter.getClientTimeOffset = () => 2;
-                        streamController.setConfig({ timelineConverter });
-
-                        await updateManifest(PENDING_MANIFEST);
-
-                        expect(getIsContentPendingSpy).toHaveBeenCalledWith(PENDING_MANIFEST, Date.now() + 2000);
                     });
 
                     it('keeps waiting while the timeout has not expired', async () => {

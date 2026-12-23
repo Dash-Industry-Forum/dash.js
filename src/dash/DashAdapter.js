@@ -702,15 +702,14 @@ function DashAdapter() {
     /**
      * Checks if a dynamic MPD does not list its content yet. See DashManifestModel.getIsContentPending.
      * @param {object} externalManifest Optional manifest, the current one is used if omitted
-     * @param {number} [wallClockTimeInMs] The current wall-clock time in milliseconds, synchronized with the server
      * @returns {boolean}
      * @memberOf module:DashAdapter
      * @instance
      * @ignore
      */
-    function getIsContentPending(externalManifest, wallClockTimeInMs) {
+    function getIsContentPending(externalManifest) {
         const manifest = getManifest(externalManifest);
-        return dashManifestModel.getIsContentPending(manifest, wallClockTimeInMs);
+        return dashManifestModel.getIsContentPending(manifest);
     }
 
     /**

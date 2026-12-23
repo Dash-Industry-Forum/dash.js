@@ -540,58 +540,16 @@ function DashManifestModel() {
 
     /**
      * Checks if a dynamic MPD does not list its content yet, e.g. a live presentation whose packager has not written
-     * the first segment of each media type. A Period has content if it has content for each of its media types: for
-     * video and for audio, if the Period has such AdaptationSets, at least one of them has a Representation with
-     * content. A Representation has no content if its SegmentTimeline has no S element. Alternative AdaptationSets and
-     * Representations that are still empty are ignored. Call it after unsupported AdaptationSets and Representations
-     * have been filtered.
-     * Playback starts in the Period of the live edge, so with the wall-clock time that Period must have content.
-     * Periods that start later, e.g. one announced for the future, are ignored. Without the wall-clock time, or if no
-     * Period has started yet, any Period with content is enough.
+     * the first segment of each media type. The content is listed if a Period has content for each of its media
+     * types: for video and for audio, if the Period has such AdaptationSets, at least one of them has a Representation
+     * with content. A Representation has no content if its SegmentTimeline has no S element. Alternative
+     * AdaptationSets and Representations that are still empty, and Periods without content, e.g. one announced for the
+     * future, are ignored. Call it after unsupported AdaptationSets and Representations have been filtered.
      * @param {object} manifest
-     * @param {number} [wallClockTimeInMs] The current wall-clock time in milliseconds, synchronized with the server
      * @returns {boolean}
      */
-    function getIsContentPending(manifest, wallClockTimeInMs = NaN) {
-        if (!getIsDynamic(manifest)) {
-            return false;
-        }
-        const periodOfLiveEdge = _getPeriodOfLiveEdge(manifest, wallClockTimeInMs);
-        return periodOfLiveEdge ? !_hasContentForEachMediaType(periodOfLiveEdge) : !getListsContent(manifest);
-    }
-
-    /**
-     * Returns the last Period that has started at the given wall-clock time, or null if no Period has started or a
-     * start time can not be determined.
-     * @param {object} manifest
-     * @param {number} wallClockTimeInMs
-     * @returns {object|null}
-     * @private
-     */
-    function _getPeriodOfLiveEdge(manifest, wallClockTimeInMs) {
-        const availabilityStartTime = manifest[DashConstants.AVAILABILITY_START_TIME];
-        if (!Number.isFinite(wallClockTimeInMs) || !(availabilityStartTime instanceof Date)) {
-            return null;
-        }
-        const liveEdge = (wallClockTimeInMs - availabilityStartTime.getTime()) / 1000;
-        const periods = manifest[DashConstants.PERIOD] || [];
-        let periodOfLiveEdge = null;
-        let periodStart = NaN;
-        periods.forEach((period, i) => {
-            // PeriodStart is @start, or the start plus the @duration of the previous Period
-            const previousPeriod = i > 0 ? periods[i - 1] : null;
-            if (period.hasOwnProperty(DashConstants.START)) {
-                periodStart = period[DashConstants.START];
-            } else if (previousPeriod && previousPeriod.hasOwnProperty(DashConstants.DURATION)) {
-                periodStart += previousPeriod[DashConstants.DURATION];
-            } else {
-                periodStart = NaN;
-            }
-            if (periodStart <= liveEdge) {
-                periodOfLiveEdge = period;
-            }
-        });
-        return periodOfLiveEdge;
+    function getIsContentPending(manifest) {
+        return getIsDynamic(manifest) && !getListsContent(manifest);
     }
 
     /**
