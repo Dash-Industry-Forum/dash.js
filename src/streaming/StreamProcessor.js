@@ -128,6 +128,7 @@ function StreamProcessor(config) {
             streamInfo,
             timelineConverter,
             dashConstants: DashConstants,
+            dashMetrics,
             segmentBaseController: config.segmentBaseController,
             type
         });

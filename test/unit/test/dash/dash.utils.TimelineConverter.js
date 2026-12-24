@@ -789,6 +789,56 @@ describe('TimelineConverter', function () {
                     streamTwoMock.setRepresentation(voHelper.getDummyTimelineRepresentation(testType));
                 });
 
+                function setUpNegativeRepeat(S) {
+                    const rep = voHelper.createTimelineRepresentation(testType);
+                    rep.presentationTimeOffset = 0;
+                    rep.adaptation.period.start = 0;
+                    rep.adaptation.period.duration = Number.POSITIVE_INFINITY;
+                    const manifestRep = rep.adaptation.period.mpd.manifest.Period[0].AdaptationSet[0].Representation[0];
+                    manifestRep.SegmentTemplate.SegmentTimeline = { S };
+                    streamOneMock.setRepresentation(rep);
+                    streamOneMock.setStreamInfo({
+                        start: 0,
+                        duration: Number.POSITIVE_INFINITY
+                    });
+                    streamOneMock.setRegularPeriods([{
+                        mpd: {
+                            availabilityStartTime: new Date(new Date().getTime() - 100 * 1000),
+                            timeShiftBufferDepth: 30
+                        }
+                    }]);
+                    streams.push(streamOneMock);
+                }
+
+                it('with a negative repeat count on the last S element, which repeats until now', function () {
+                    const clock = sinon.useFakeTimers(new Date().getTime());
+
+                    try {
+                        setUpNegativeRepeat([{ t: 0, d: 180000, r: -1 }]);
+
+                        const range = timelineConverter.calcTimeShiftBufferWindow(streams, true);
+                        expect(range.start).to.be.equal(70);
+                        expect(range.end).to.be.equal(100);
+                    } finally {
+                        clock.restore();
+                    }
+                });
+
+                it('with a negative repeat count that repeats until the next S@t', function () {
+                    const clock = sinon.useFakeTimers(new Date().getTime());
+
+                    try {
+                        // 2 s segments up to 20 s, then one more 2 s segment
+                        setUpNegativeRepeat([{ t: 0, d: 180000, r: -1 }, { t: 1800000, d: 180000 }]);
+
+                        const range = timelineConverter.calcTimeShiftBufferWindow(streams, true);
+                        expect(range.start).to.be.equal(0);
+                        expect(range.end).to.be.equal(22);
+                    } finally {
+                        clock.restore();
+                    }
+                });
+
                 it('with single period and period covering whole tsbd', function () {
                     const clock = sinon.useFakeTimers(new Date().getTime());
                     const tsbd = 30;
