@@ -129,7 +129,7 @@ For more details please refer to the DASH-IF IOP guidelines [1].
 
 ### dash.js requirements
 
-In order to use dash.js in low latency mode the following requirements have to be fullfilled:
+In order to use dash.js in low latency mode the following requirements have to be fulfilled:
 
 #### Client requirements
 
