@@ -367,7 +367,33 @@ describe('ManifestLoader', () => {
             expect(debug.log.warn).toMatch(/Media presentation duration greater than duration of all periods/);
         });
 
+        it('sets the duration to the end of the last period when there is a gap between the periods', () => {
+            const manifest = loadManifest({
+                mediaPresentationDuration: 100,
+                Period: [{ start: 0, duration: 30 }, { start: 50, duration: 40 }]
+            });
+
+            expect(manifest.mediaPresentationDuration).toBe(90);
+        });
+
+        it('sets the duration to the end of the last period when a period without a duration is followed by a period with a start', () => {
+            const manifest = loadManifest({
+                mediaPresentationDuration: 100,
+                Period: [{ start: 0 }, { start: 30, duration: 40 }]
+            });
+
+            expect(manifest.mediaPresentationDuration).toBe(70);
+        });
+
         [
+            {
+                name: 'the last period ends at the manifest duration after a gap',
+                manifest: {
+                    mediaPresentationDuration: 90,
+                    Period: [{ start: 0, duration: 30 }, { start: 50, duration: 40 }]
+                },
+                expected: 90
+            },
             {
                 name: 'the manifest duration is not longer than the periods',
                 manifest: { mediaPresentationDuration: 70, Period: [{ duration: 30 }, { duration: 40 }] },
