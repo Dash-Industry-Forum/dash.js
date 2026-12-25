@@ -20,6 +20,9 @@ class PlaybackControllerMock {
     initialize() {
     }
 
+    onMediaSourceAttached() {
+    }
+
     getTimeToStreamEnd() {
         return 0;
     }

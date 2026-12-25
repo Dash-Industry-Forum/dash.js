@@ -150,6 +150,21 @@ function PlaybackController() {
     }
 
     /**
+     * To be called right after the MediaSource has been attached to the video element. The element fires "play" only
+     * when it leaves the paused state. If play() was called on the element itself before our listeners were attached,
+     * that event is gone and no later play() call produces another one. PLAYBACK_STARTED would never be dispatched
+     * and the ManifestUpdater would stay paused: a dynamic manifest would be loaded once and never refreshed.
+     * We check after the MediaSource has been attached because setting the source pauses an element that had another
+     * source before, or whose play() was called in the same task, like the one requested via playOnceInitialized.
+     * In these cases the "play" event is still to come.
+     */
+    function onMediaSourceAttached() {
+        if (streamInfo && videoModel && videoModel.isPaused() === false) {
+            _onPlaybackStart();
+        }
+    }
+
+    /**
      * Returns stalled state
      * @return {boolean}
      */
@@ -979,6 +994,7 @@ function PlaybackController() {
         isProgressing,
         isSeeking,
         isStalled,
+        onMediaSourceAttached,
         pause,
         play,
         reset,

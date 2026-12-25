@@ -660,6 +660,7 @@ describe('StreamController', () => {
             time = 0;
             playbackController = {
                 initialize: vi.fn(),
+                onMediaSourceAttached: vi.fn(),
                 seek: vi.fn(),
                 play: vi.fn(),
                 getTime: vi.fn(() => time),
@@ -753,6 +754,21 @@ describe('StreamController', () => {
                 expect(streamController.getProtectionData()).toEqual({ 'com.widevine.alpha': {} });
             });
 
+            [true, false].forEach((autoPlay) => {
+                it(`tells the PlaybackController once the MediaSource has been attached to the video element with autoPlay ${autoPlay}`, async () => {
+                    streamController.initialize(autoPlay);
+
+                    await start();
+
+                    expect(playbackController.onMediaSourceAttached).toHaveBeenCalledOnce();
+                    const initialized = playbackController.initialize.mock.invocationCallOrder[0];
+                    const attached = mediaSourceController.attachMediaSource.mock.invocationCallOrder[0];
+                    const notified = playbackController.onMediaSourceAttached.mock.invocationCallOrder[0];
+                    expect(initialized).toBeLessThan(attached);
+                    expect(attached).toBeLessThan(notified);
+                });
+            });
+
             it('getProtectionData returns null without a protection controller', () => {
                 streamController.initialize(false);
 
@@ -804,6 +820,7 @@ describe('StreamController', () => {
                     await flush();
 
                     expect(mediaSourceController.createMediaSource).not.toHaveBeenCalled();
+                    expect(playbackController.onMediaSourceAttached).not.toHaveBeenCalled();
                     expect(streamFor('p0').activate).toHaveBeenCalledWith(undefined, new Map(), []);
                 });
 

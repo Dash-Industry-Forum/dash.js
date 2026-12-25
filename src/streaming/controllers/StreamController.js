@@ -564,6 +564,7 @@ function StreamController() {
             mediaSource.addEventListener('sourceopen', _onMediaSourceOpen, false);
             mediaSource.addEventListener('webkitsourceopen', _onMediaSourceOpen, false);
             sourceUrl = mediaSourceController.attachMediaSource(videoModel);
+            playbackController.onMediaSourceAttached();
             logger.debug('MediaSource attached to element.  Waiting on open...');
         }
 

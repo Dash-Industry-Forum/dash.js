@@ -92,6 +92,104 @@ describe('PlaybackController', () => {
         });
     });
 
+    describe('when the MediaSource has been attached', () => {
+        // Setting the source pauses an element whose play() was called in the same task. That is the case for the
+        // play() that initialize() calls when it was requested before. The element then starts via autoplay.
+        function attachMediaSource({ pausesElement = false } = {}) {
+            if (pausesElement) {
+                videoModelMock.ispaused = true;
+            }
+            playbackController.onMediaSourceAttached();
+        }
+
+        function startViaAutoplay() {
+            videoModelMock.ispaused = false;
+            videoModelMock.fireEvent('play');
+        }
+
+        beforeEach(() => {
+            videoModelMock.ispaused = true;
+        });
+
+        it('does nothing before initialize', () => {
+            videoModelMock.ispaused = false;
+            const listener = listenTo(Events.PLAYBACK_STARTED);
+
+            playbackController.onMediaSourceAttached();
+
+            expect(listener).not.toHaveBeenCalled();
+        });
+
+        it('triggers PLAYBACK_STARTED once when play() was called on the video element before initialize', () => {
+            videoModelMock.ispaused = false;
+            videoModelMock.time = 10;
+            const playSpy = vi.spyOn(videoModelMock, 'play');
+            const listener = listenTo(Events.PLAYBACK_STARTED);
+
+            initialize();
+            expect(listener).not.toHaveBeenCalled();
+            attachMediaSource();
+
+            expect(listener).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ startTime: 10 }));
+            expect(playSpy).not.toHaveBeenCalled();
+        });
+
+        it('leaves PLAYBACK_STARTED to the play event when play() was requested before initialize', () => {
+            playbackController.play();
+            const playSpy = vi.spyOn(videoModelMock, 'play');
+            const listener = listenTo(Events.PLAYBACK_STARTED);
+
+            initialize();
+            attachMediaSource({ pausesElement: true });
+
+            expect(playSpy).toHaveBeenCalledOnce();
+            expect(listener).not.toHaveBeenCalled();
+
+            startViaAutoplay();
+
+            expect(listener).toHaveBeenCalledOnce();
+        });
+
+        it('triggers PLAYBACK_STARTED once when play() was both requested and called on the video element before initialize', () => {
+            videoModelMock.ispaused = false;
+            playbackController.play();
+            const playSpy = vi.spyOn(videoModelMock, 'play');
+            const listener = listenTo(Events.PLAYBACK_STARTED);
+
+            initialize();
+            attachMediaSource({ pausesElement: true });
+
+            expect(playSpy).toHaveBeenCalledOnce();
+            expect(listener).not.toHaveBeenCalled();
+
+            startViaAutoplay();
+
+            expect(listener).toHaveBeenCalledOnce();
+        });
+
+        it('does not trigger PLAYBACK_STARTED when the video element is paused and play() was not requested', () => {
+            const playSpy = vi.spyOn(videoModelMock, 'play');
+            const listener = listenTo(Events.PLAYBACK_STARTED);
+
+            initialize();
+            attachMediaSource();
+
+            expect(playSpy).not.toHaveBeenCalled();
+            expect(listener).not.toHaveBeenCalled();
+        });
+
+        it('does not trigger PLAYBACK_STARTED when the MediaSource is attached again for a paused video element', () => {
+            initialize();
+            attachMediaSource();
+            const listener = listenTo(Events.PLAYBACK_STARTED);
+
+            playbackController.initialize(createStreamInfo(), true);
+            attachMediaSource({ pausesElement: true });
+
+            expect(listener).not.toHaveBeenCalled();
+        });
+    });
+
     describe('after initialize', () => {
         beforeEach(() => {
             initialize();
