@@ -257,10 +257,12 @@ function Stream(config) {
             logger.info(`[startPreloading] Preloading next stream with id ${getId()}`);
             _setPreloaded(true);
 
+            // A preload overtaken by deactivate() must not touch the flag when it settles: deactivate() has cleared it,
+            // and by then it can belong to a newer preload of this stream.
+            const epoch = activationEpoch;
             _commonMediaInitialization(mediaSource, previousBuffers, representationsFromPreviousPeriod)
                 .then((result) => {
                     if (result && result.cancelled) {
-                        _setPreloaded(false);
                         resolve({ cancelled: true });
                         return;
                     }
@@ -271,7 +273,9 @@ function Stream(config) {
                     resolve();
                 })
                 .catch(() => {
-                    _setPreloaded(false);
+                    if (epoch === activationEpoch) {
+                        _setPreloaded(false);
+                    }
                     reject();
                 });
         });

@@ -467,6 +467,20 @@ describe('Stream', () => {
                 expect(stream.getPreloaded()).toBe(false);
             });
 
+            it('stays preloaded when a cancelled preloading settles after it was preloaded again', async () => {
+                const cancelledPreload = stream.startPreloading(new MediaSourceMock(), new Map());
+                stream.deactivate(true);
+                const preload = stream.startPreloading(new MediaSourceMock(), new Map());
+
+                await expect(cancelledPreload).resolves.toEqual({ cancelled: true });
+                await preload;
+                expect(stream.getPreloaded()).toBe(true);
+
+                // Not initialized a second time on top of the preload
+                await stream.activate(new MediaSourceMock(), new Map());
+                expect(stream.getStreamProcessors()).toHaveLength(3);
+            });
+
             it('does nothing when the stream is already active', async () => {
                 await stream.activate(new MediaSourceMock(), new Map());
 

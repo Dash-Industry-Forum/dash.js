@@ -1097,6 +1097,37 @@ describe('StreamController', () => {
                         expect(streamFor('p1').deactivate).toHaveBeenCalledWith(true);
                     });
 
+                    it('does not deactivate a playing period on a seek because its preloading had failed', async () => {
+                        streamFor('p1').startPreloading.mockRejectedValue(undefined);
+                        streamFor('p0').getHasFinishedBuffering.mockReturnValue(true);
+                        eventBus.trigger(Events.STREAM_BUFFERING_COMPLETED, { streamInfo: streamsInfo[0] });
+                        await flush();
+                        eventBus.trigger(Events.PLAYBACK_ENDED, { isLast: false });
+                        await flush();
+                        expect(streamController.getActiveStream()).toBe(streamFor('p1'));
+
+                        eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { seekTime: 15 });
+
+                        expect(streamFor('p1').deactivate).not.toHaveBeenCalled();
+                    });
+
+                    it('stops the second preloading of a period when the cancelled first one has settled in between', async () => {
+                        const settle = [];
+                        streamFor('p1').startPreloading.mockImplementation(() => new Promise((resolve) => {
+                            settle.push(resolve);
+                        }));
+                        streamFor('p0').getHasFinishedBuffering.mockReturnValue(true);
+                        eventBus.trigger(Events.STREAM_BUFFERING_COMPLETED, { streamInfo: streamsInfo[0] });
+                        eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { seekTime: 5 });
+                        eventBus.trigger(Events.STREAM_BUFFERING_COMPLETED, { streamInfo: streamsInfo[0] });
+                        settle[0]({ cancelled: true });
+                        await flush();
+
+                        eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { seekTime: 5 });
+
+                        expect(streamFor('p1').deactivate).toHaveBeenCalledTimes(2);
+                    });
+
                     it('switches to the next period when playback of the active one has ended', async () => {
                         eventBus.trigger(Events.PLAYBACK_ENDED, { isLast: false });
                         await flush();

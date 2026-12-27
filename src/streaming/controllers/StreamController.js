@@ -67,7 +67,7 @@ function StreamController() {
         initialPlayback, initialSteeringRequest, playbackEndedTimerInterval, preloadingStreams, settings,
         waitForPlaybackStartTimeout, providedStartTime, errorInformation,
         pendingDynamicToStaticUpdate, expectedSourceDetach, lastKnownPlaybackTime,
-        boundVideoElement, pendingSourceOpenHandler, pendingPreloadStream;
+        boundVideoElement, pendingSourceOpenHandler, pendingPreload;
 
     function setup() {
         logger = Debug(context).getInstance().getLogger(instance);
@@ -764,9 +764,9 @@ function StreamController() {
         // A preload still in flight is not in preloadingStreams yet (it is
         // pushed on resolve); deactivating it bumps its activation epoch, so
         // its initialization cancels itself and never reports preloaded.
-        if (pendingPreloadStream) {
-            pendingPreloadStream.deactivate(true);
-            pendingPreloadStream = null;
+        if (pendingPreload) {
+            pendingPreload.stream.deactivate(true);
+            pendingPreload = null;
         }
         if (preloadingStreams && preloadingStreams.length > 0) {
             preloadingStreams.forEach((s) => {
@@ -904,17 +904,23 @@ function StreamController() {
 
         const representationsFromPreviousPeriod = _getRepresentationsFromPreviousPeriod(previousStream);
         const previousSourceBufferSinks = _getSourceBufferSinksFromPreviousPeriod(previousStream);
-        pendingPreloadStream = nextStream;
+        // One object per attempt: the same stream can be preloaded again before a cancelled attempt has settled
+        const preload = { stream: nextStream };
+        const clearPendingPreload = () => {
+            if (pendingPreload === preload) {
+                pendingPreload = null;
+            }
+        };
+        pendingPreload = preload;
         nextStream.startPreloading(mediaSource, previousSourceBufferSinks, representationsFromPreviousPeriod)
             .then((result) => {
-                if (pendingPreloadStream === nextStream) {
-                    pendingPreloadStream = null;
-                }
+                clearPendingPreload();
                 if (result && result.cancelled) {
                     return;
                 }
                 preloadingStreams.push(nextStream);
-            });
+            })
+            .catch(clearPendingPreload);
     }
 
     /**
@@ -2005,7 +2011,7 @@ function StreamController() {
         lastKnownPlaybackTime = NaN;
         boundVideoElement = null;
         pendingSourceOpenHandler = null;
-        pendingPreloadStream = null;
+        pendingPreload = null;
         preloadingStreams = [];
         waitForPlaybackStartTimeout = null;
         errorInformation = {
