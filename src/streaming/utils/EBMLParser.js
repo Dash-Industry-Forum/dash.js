@@ -196,16 +196,19 @@ function EBMLParser(config) {
     /**
      * Returns and consumes a float from the bitstream.
      *
-     * @param {number} size 4 or 8 byte floats are supported
+     * @param {number} size 0, 4 or 8 bytes, a 0 byte float is read as 0
      * @return {number} the decoded number
-     * @throws will throw an exception if the bit stream is malformed or there is
-     * not enough data
+     * @throws will throw an exception if the size is not 0, 4 or 8, the bit stream
+     * is malformed or there is not enough data
      * @memberof EBMLParser
      */
     function getMatroskaFloat(size) {
         let outFloat;
 
         switch (size) {
+            case 0:
+                outFloat = 0;
+                break;
             case 4:
                 outFloat = data.getFloat32(pos);
                 pos += 4;
@@ -214,6 +217,8 @@ function EBMLParser(config) {
                 outFloat = data.getFloat64(pos);
                 pos += 8;
                 break;
+            default:
+                throw new Error('Invalid float size ' + size);
         }
         return outFloat;
     }

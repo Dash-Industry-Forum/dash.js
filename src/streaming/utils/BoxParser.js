@@ -32,6 +32,7 @@
 import Debug from '../../core/Debug.js';
 import IsoFile from './IsoFile.js';
 import FactoryMaker from '../../core/FactoryMaker.js';
+import Utils from '../../core/Utils.js';
 import ISOBoxer from 'codem-isoboxer';
 
 import IsoBoxSearchInfo from '../vo/IsoBoxSearchInfo.js';
@@ -87,7 +88,7 @@ function BoxParser(/*config*/) {
             return new IsoBoxSearchInfo({ found: false });
         }
 
-        const data = (buffer instanceof ArrayBuffer) ? new Uint8Array(buffer) : buffer;
+        const data = Utils.isArrayBuffer(buffer) ? new Uint8Array(buffer) : buffer;
         let boxInfo;
         let startOffsetOfLastCompletedBox = 0;
         let sizeOfLastCompletedBox = 0;
@@ -140,6 +141,14 @@ function BoxParser(/*config*/) {
         // exactly one mfhd per moof
         let mfhdBoxes = isoFile.getBoxes('mfhd');
 
+        // Not every buffer reaching this function is ISOBMFF. WebM media
+        // segments contain no moof or mfhd at all, and reading
+        // mfhdBoxes[mfhdBoxes.length - 1] below then throws. Return the same
+        // empty shape used for an empty buffer above.
+        if (moofBoxes.length === 0 || mfhdBoxes.length === 0) {
+            return { sampleList: [], lastSequenceNumber: NaN, totalDuration: NaN, numSequences: NaN };
+        }
+
         let sampleDuration,
             sampleCompositionTimeOffset,
             sampleCount,
@@ -182,9 +191,15 @@ function BoxParser(/*config*/) {
 
                     for (i = 0; i < sampleCount; i++) {
                         sample = trunBox.samples[i];
-                        sampleDuration = (sample.sample_duration !== undefined) ? sample.sample_duration : tfhdBox.default_sample_duration;
-                        sampleSize = (sample.sample_size !== undefined) ? sample.sample_size : tfhdBox.default_sample_size;
-                        sampleCompositionTimeOffset = (sample.sample_composition_time_offset !== undefined) ? sample.sample_composition_time_offset : 0;
+                        sampleDuration = (sample.sample_duration !== undefined)
+                            ? sample.sample_duration
+                            : tfhdBox.default_sample_duration;
+                        sampleSize = (sample.sample_size !== undefined)
+                            ? sample.sample_size
+                            : tfhdBox.default_sample_size;
+                        sampleCompositionTimeOffset = (sample.sample_composition_time_offset !== undefined)
+                            ? sample.sample_composition_time_offset
+                            : 0;
                         let sampleData = {
                             'dts': sampleDts,
                             'cts': (sampleDts + sampleCompositionTimeOffset),

@@ -149,7 +149,7 @@ function Protection() {
 
         if ((!videoElement || videoElement.onencrypted !== undefined) &&
             (!videoElement || videoElement.mediaKeys !== undefined)) {
-            logger.info('EME detected on this user agent! (DefaultProtectionModel');
+            logger.info('EME detected on this user agent! (DefaultProtectionModel)');
             return DefaultProtectionModel(context).create({
                 debug: debug,
                 eventBus: eventBus,

@@ -155,6 +155,7 @@
       "name": "Shaka Demo Assets: Angel-One Widevine",
       "type": "vod",
       "url": "https://storage.googleapis.com/shaka-demo-assets/angel-one-widevine/dash.mpd",
+      "includedTestfiles": ["all", "playback-advanced/segment-base-lazy-sidx"],
       "drm": {
         "com.widevine.alpha": {
           "serverURL": "https://cwip-shaka-proxy.appspot.com/no_auth"
@@ -213,6 +214,33 @@
       "includedTestfiles": [
         "playback/*",
         "drm/keep-media-key-sessions"
+      ],
+      "excludedPlatforms": [
+        {
+          "browser": "safari"
+        }
+      ]
+    },
+    {
+      "name": "Channel switch with multiperiod encrypted to unencrypted to encrypted",
+      "type": "vod",
+      "url": "/base/test/functional/content/multi-period/enc-unenc-enc.mpd",
+      "drm": {
+        "com.widevine.alpha": {
+          "serverURL": "https://cwip-shaka-proxy.appspot.com/no_auth"
+        }
+      },
+      "testdata": {
+        "periods": {
+          "waitingTimeForPeriodSwitches": 40000,
+          "numberOfPeriodSwitches": 2
+        },
+        "secondChannel": {
+          "url": "/base/test/functional/content/drm/sintel-widevine.mpd"
+        }
+      },
+      "includedTestfiles": [
+        "drm/keep-media-key-sessions-multiperiod"
       ],
       "excludedPlatforms": [
         {

@@ -1,3 +1,4 @@
+import { describe, it, beforeEach, expect, vi } from 'vite-plus/test';
 import MetricsModel from '../../../../src/streaming/models/MetricsModel.js';
 import Events from '../../../../src/core/events/Events.js';
 import EventBus from '../../../../src/core/EventBus.js';
@@ -5,117 +6,161 @@ import Settings from '../../../../src/core/Settings.js';
 import Constants from '../../../../src/streaming/constants/Constants.js';
 import MetricsConstants from '../../../../src/streaming/constants/MetricsConstants.js';
 
-import chai from 'chai';
-const expect = chai.expect;
+describe('MetricsModel', () => {
+    let context;
+    let eventBus;
+    let metricsModel;
 
-describe('MetricsModel', function () {
-    const context = {};
-    const settings = Settings(context).getInstance();
-    const metricsModel = MetricsModel(context).getInstance({settings: settings});
-    const eventBus = EventBus(context).getInstance();
+    function listenTo(event) {
+        const listener = vi.fn();
+        eventBus.on(event, listener);
+        return listener;
+    }
 
-    beforeEach(function () {
-        metricsModel.clearAllCurrentMetrics();
+    beforeEach(() => {
+        context = {};
+        eventBus = EventBus(context).getInstance();
+        metricsModel = MetricsModel(context).getInstance({ settings: Settings(context).getInstance() });
     });
 
-    it('should return null when getMetricsFor is called and type is undefined', function () {
-        const metrics = metricsModel.getMetricsFor();
+    describe('getMetricsFor', () => {
+        it('returns null when the type is undefined', () => {
+            expect(metricsModel.getMetricsFor()).toBeNull();
+        });
 
-        expect(metrics).to.be.null;
+        it('returns an empty MetricsList for a type without metrics', () => {
+            const metrics = metricsModel.getMetricsFor(Constants.VIDEO);
+
+            expect(metrics.TcpList).toEqual([]);
+        });
+
+        it('returns null for a type without metrics when readOnly is true', () => {
+            expect(metricsModel.getMetricsFor(Constants.VIDEO, true)).toBeNull();
+        });
     });
 
-    it('should return an empty MetricsList when getMetricsFor is called and type is defined', function () {
-        const metrics = metricsModel.getMetricsFor(Constants.VIDEO);
+    describe('addDroppedFrames', () => {
+        it('does not trigger METRIC_ADDED when the quality is undefined', () => {
+            const onMetricAdded = listenTo(Events.METRIC_ADDED);
 
-        expect(metrics.TcpList).to.be.instanceOf(Array);
-        expect(metrics.TcpList).to.be.empty;
+            metricsModel.addDroppedFrames(Constants.VIDEO);
+
+            expect(onMetricAdded).not.toHaveBeenCalled();
+        });
+
+        it('triggers METRIC_ADDED when the quality is defined', () => {
+            const onMetricAdded = listenTo(Events.METRIC_ADDED);
+
+            metricsModel.addDroppedFrames(Constants.VIDEO, {});
+
+            expect(onMetricAdded).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                mediaType: Constants.VIDEO,
+                metric: MetricsConstants.DROPPED_FRAMES
+            }));
+        });
     });
 
-    it('should return null when getMetricsFor is called and type is defined and readOnly is true', function () {
-        const metrics = metricsModel.getMetricsFor(Constants.VIDEO, true);
+    describe('clearCurrentMetricsForType', () => {
+        it('triggers METRIC_CHANGED when the type is undefined', () => {
+            const onMetricChanged = listenTo(Events.METRIC_CHANGED);
 
-        expect(metrics).to.be.null;
+            metricsModel.clearCurrentMetricsForType();
+
+            expect(onMetricChanged).toHaveBeenCalledOnce();
+        });
     });
 
-    it('should not trigger METRIC_ADDED event when addDroppedFrames is called and quality is undefined', function () {
-        let spy = chai.spy();
-        eventBus.on(Events.METRIC_ADDED, spy);
+    describe('clearAllCurrentMetrics', () => {
+        it('removes the metrics of all types and triggers METRICS_CHANGED', () => {
+            metricsModel.addBufferLevel(Constants.VIDEO, 50, 25);
+            metricsModel.addBufferLevel(Constants.AUDIO, 50, 25);
+            const onMetricsChanged = listenTo(Events.METRICS_CHANGED);
 
-        metricsModel.addDroppedFrames(Constants.VIDEO);
-        expect(spy).to.have.not.been.called;
+            metricsModel.clearAllCurrentMetrics();
 
-        eventBus.off(Events.METRIC_ADDED, spy);
+            expect(metricsModel.getMetricsFor(Constants.VIDEO, true)).toBeNull();
+            expect(metricsModel.getMetricsFor(Constants.AUDIO, true)).toBeNull();
+            expect(onMetricsChanged).toHaveBeenCalledOnce();
+        });
     });
 
-    it('should trigger METRIC_ADDED event when addDroppedFrames is called and quality is defined', function () {
-        let spy = chai.spy();
-        eventBus.on(Events.METRIC_ADDED, spy);
+    describe('addBufferLevel', () => {
+        it('triggers METRIC_ADDED with the buffer level', () => {
+            const onMetricAdded = listenTo(Events.METRIC_ADDED);
 
-        metricsModel.addDroppedFrames(Constants.VIDEO, {});
-        expect(spy).to.have.been.called.exactly(1);
+            metricsModel.addBufferLevel(Constants.VIDEO, 50, 25);
 
-        eventBus.off(Events.METRIC_ADDED, spy);
+            expect(onMetricAdded).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                mediaType: Constants.VIDEO,
+                metric: MetricsConstants.BUFFER_LEVEL,
+                value: expect.objectContaining({ t: 50, level: 25 })
+            }));
+        });
     });
 
-    it('should trigger METRIC_CHANGED event when clearCurrentMetricsForType is called and type is undefined', function () {
-        let spy = chai.spy();
-        eventBus.on(Events.METRIC_CHANGED, spy);
+    describe('addManifestUpdateRepresentationInfo', () => {
+        it('triggers METRIC_UPDATED with the manifest update', () => {
+            const onMetricUpdated = listenTo(Events.METRIC_UPDATED);
+            const manifestUpdate = { representationInfo: [], mediaType: Constants.VIDEO };
 
-        metricsModel.clearCurrentMetricsForType();
-        expect(spy).to.have.been.called.exactly(1);
+            metricsModel.addManifestUpdateRepresentationInfo(manifestUpdate);
 
-        eventBus.off(Events.METRIC_CHANGED, spy);
+            expect(onMetricUpdated).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                mediaType: Constants.VIDEO,
+                metric: MetricsConstants.MANIFEST_UPDATE_TRACK_INFO,
+                value: manifestUpdate
+            }));
+            expect(manifestUpdate.representationInfo).toHaveLength(1);
+        });
     });
 
-    it('should trigger conform METRIC_ADDED event when addBufferLevel is called with correct parameters', function (done) {
-        let onMetricAdded = function (e) {
+    describe('addRepresentationSwitch', () => {
+        it('triggers METRIC_ADDED with a track switch without lto when none is given', () => {
+            const onMetricAdded = listenTo(Events.METRIC_ADDED);
 
-            let type = e.mediaType;
-            let metric_type = e.metric;
-            let vo = e.value;
+            metricsModel.addRepresentationSwitch(Constants.VIDEO, '', '', '');
 
-            expect(type).to.equal(Constants.VIDEO);
-            expect(metric_type).to.equal(MetricsConstants.BUFFER_LEVEL);
-            expect(vo.t).to.equal(50);
-            expect(vo.level).to.equal(25);
-
-            eventBus.off(Events.METRIC_ADDED, onMetricAdded);
-            done();
-        };
-        eventBus.on(Events.METRIC_ADDED, onMetricAdded, this);
-        metricsModel.addBufferLevel(Constants.VIDEO, 50, 25);
+            expect(onMetricAdded).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                mediaType: Constants.VIDEO,
+                metric: MetricsConstants.TRACK_SWITCH
+            }));
+            expect(onMetricAdded.mock.calls[0][0].value).not.toHaveProperty('lto');
+        });
     });
 
-    it('should trigger conform METRIC_UPDATED event when addManifestUpdateRepresentationInfo is called with correct parameters', function (done) {
-        let onMetricUpdated = function (e) {
+    describe('addHttpRequest', () => {
+        const cmsd = { static: {}, dynamic: { etp: 5000 } };
+        const request = { mediaType: Constants.VIDEO, type: 'MediaSegment', url: 'http://a/seg.m4s' };
 
-            let type = e.mediaType;
-            let metric_type = e.metric;
+        it('stores CMSD data in the private _cmsd field and not as part of the HttpList entry', () => {
+            metricsModel.addHttpRequest(request, { url: request.url, status: 200, headers: {} }, null, cmsd);
 
-            expect(type).to.equal(Constants.VIDEO);
-            expect(metric_type).to.equal(MetricsConstants.MANIFEST_UPDATE_TRACK_INFO);
+            const entry = metricsModel.getMetricsFor(Constants.VIDEO).HttpList[0];
+            expect(entry._cmsd).toBe(cmsd);
+            expect(Object.hasOwn(entry, 'cmsd')).toBe(false);
+        });
 
-            eventBus.off(Events.METRIC_UPDATED, onMetricUpdated);
-            done();
-        };
-        eventBus.on(Events.METRIC_UPDATED, onMetricUpdated, this);
-        metricsModel.addManifestUpdateRepresentationInfo({representationInfo: [], mediaType: Constants.VIDEO});
-    });
+        it('sets _cmsd to null when no CMSD data is provided', () => {
+            metricsModel.addHttpRequest(request, { url: request.url, status: 200, headers: {} }, null);
 
-    it('should trigger conform METRIC_ADDED event when addRepresentationSwitch is called with correct parameters', function (done) {
-        let onMetricAdded = function (e) {
+            const entry = metricsModel.getMetricsFor(Constants.VIDEO).HttpList[0];
+            expect(entry._cmsd).toBeNull();
+        });
 
-            let type = e.mediaType;
-            let metric_type = e.metric;
+        it('exposes CMSD data via the deprecated cmsd getter', () => {
+            metricsModel.addHttpRequest(request, { url: request.url, status: 200, headers: {} }, null, cmsd);
 
-            expect(type).to.equal(Constants.VIDEO);
-            expect(metric_type).to.equal(MetricsConstants.TRACK_SWITCH);
-            expect(e.value.lto).to.be.undefined;
+            const entry = metricsModel.getMetricsFor(Constants.VIDEO).HttpList[0];
+            expect(entry.cmsd).toBe(cmsd);
+        });
 
-            eventBus.off(Events.METRIC_ADDED, onMetricAdded);
-            done();
-        };
-        eventBus.on(Events.METRIC_ADDED, onMetricAdded, this);
-        metricsModel.addRepresentationSwitch(Constants.VIDEO, '', '', '');
+        it('does not attach CMSD data to the redirect record', () => {
+            metricsModel.addHttpRequest(request, { url: 'http://b/seg.m4s', status: 200, headers: {} }, null, cmsd);
+
+            const httpList = metricsModel.getMetricsFor(Constants.VIDEO).HttpList;
+            expect(httpList).toHaveLength(2);
+            expect(httpList[0]._cmsd).toBeNull();
+            expect(httpList[1]._cmsd).toBe(cmsd);
+        });
     });
 });

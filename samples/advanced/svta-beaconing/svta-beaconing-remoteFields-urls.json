@@ -1,0 +1,66 @@
+{
+    "version": 2,
+    "type": "trackingEvent",
+    "payload": [
+        {
+            "type": "impression",
+            "urls": [
+                "https://httpbin.org/anything/svta/beacon/slot-1/impression?ts=[TIMESTAMP]&cb=[CACHEBUSTING]&adph=[ADPLAYHEAD]"
+            ]
+        },
+        {
+            "type": "start",
+            "urls": [
+                "https://httpbin.org/anything/svta/beacon/slot-1/start?ts=[TIMESTAMP]&cb=[CACHEBUSTING]&adph=[ADPLAYHEAD]"
+            ]
+        },
+        {
+            "type": "firstQuartile",
+            "urls": [
+                "https://httpbin.org/anything/svta/beacon/slot-1/firstQuartile?ts=[TIMESTAMP]&cb=[CACHEBUSTING]&adph=[ADPLAYHEAD]"
+            ]
+        },
+        {
+            "type": "midpoint",
+            "urls": [
+                "https://httpbin.org/anything/svta/beacon/slot-1/midpoint?ts=[TIMESTAMP]&cb=[CACHEBUSTING]&adph=[ADPLAYHEAD]"
+            ]
+        },
+        {
+            "type": "thirdQuartile",
+            "urls": [
+                "https://httpbin.org/anything/svta/beacon/slot-1/thirdQuartile?ts=[TIMESTAMP]&cb=[CACHEBUSTING]&adph=[ADPLAYHEAD]"
+            ]
+        },
+        {
+            "type": "complete",
+            "urls": [
+                "https://httpbin.org/anything/svta/beacon/slot-1/complete?ts=[TIMESTAMP]&cb=[CACHEBUSTING]&adph=[ADPLAYHEAD]"
+            ]
+        },
+        {
+            "type": "pause",
+            "urls": [
+                "https://httpbin.org/anything/svta/beacon/slot-1/pause?ts=[TIMESTAMP]&cb=[CACHEBUSTING]&adph=[ADPLAYHEAD]"
+            ]
+        },
+        {
+            "type": "resume",
+            "urls": [
+                "https://httpbin.org/anything/svta/beacon/slot-1/resume?ts=[TIMESTAMP]&cb=[CACHEBUSTING]&adph=[ADPLAYHEAD]"
+            ]
+        },
+        {
+            "type": "mute",
+            "urls": [
+                "https://httpbin.org/anything/svta/beacon/slot-1/mute?ts=[TIMESTAMP]&cb=[CACHEBUSTING]&adph=[ADPLAYHEAD]"
+            ]
+        },
+        {
+            "type": "unmute",
+            "urls": [
+                "https://httpbin.org/anything/svta/beacon/slot-1/unmute?ts=[TIMESTAMP]&cb=[CACHEBUSTING]&adph=[ADPLAYHEAD]"
+            ]
+        }
+    ]
+}

@@ -4,6 +4,8 @@ import DescriptorType from '../../../../src/dash/vo/DescriptorType.js';
 
 import {expect} from 'chai';
 import Constants from '../../../../src/streaming/constants/Constants.js';
+import ProtectionConstants from '../../../../src/streaming/constants/ProtectionConstants.js';
+import sinon from 'sinon';
 
 let settings;
 let capabilities;
@@ -271,285 +273,33 @@ describe('Capabilities', function () {
     });
 
     describe('supportsCodec', function () {
-        /*
-        describe('MediaSourceExtensions.isTypeSupported', function () {
-            it('should return true for supported codec using MediaSource.isTypeSupported', function (done) {
-                const config = {
-                    codec: 'video/mp4;codecs="avc1.64001f"',
-                    width: 320,
-                    height: 180
-                }
-                settings.update({
-                    streaming: {
-                        capabilities: {
-                            useMediaCapabilitiesApi: false
-                        }
-                    }
+        it.skipIf(!navigator.mediaCapabilities)('should test all default PlayReady system strings with the Media Capabilities API', function () {
+            settings.update({ streaming: { capabilities: { useMediaCapabilitiesApi: true } } });
+            const stub = sinon.stub(navigator.mediaCapabilities, 'decodingInfo').callsFake((cfg) => {
+                const keySystem = cfg.keySystemConfiguration.keySystem;
+                return Promise.resolve({
+                    supported: keySystem === ProtectionConstants.PLAYREADY_RECOMMENDATION_KEYSTEM_STRING
                 });
-
-                capabilities.runCodecSupportCheck(config, 'video')
-                    .then(() => {
-                        const result = capabilities.isCodecSupportedBasedOnTestedConfigurations(config, 'video');
-                        expect(result).to.be.true
-                        done()
-                    })
-                    .catch((e) => {
-                        done(e)
-                    })
-            })
-
-            it('should filter unsupported codec using MediaSource.isTypeSupported', function (done) {
-                const config = {
-                    codec: 'video/mp4;codecs="vvvvc1.64001f"',
-                    width: 320,
-                    height: 180
-                }
-
-                settings.update({
-                    streaming: {
-                        capabilities: {
-                            useMediaCapabilitiesApi: false
-                        }
-                    }
-                });
-
-                capabilities.runCodecSupportCheck(config, 'video')
-                    .then(() => {
-                        const result = capabilities.isCodecSupportedBasedOnTestedConfigurations(config, 'video');
-                        expect(result).to.be.false
-                        done()
-                    })
-                    .catch((e) => {
-                        done(e)
-                    })
-            })
-        })
-        */
-
-
-        /*
-        describe('MediaCapabilitiesAPI.decodingInfo()', function () {
-
-            before(function () {
-                if (isLinuxFirefox) {
-                    this.skip();
-                }
             });
+            const config = {
+                codec: 'video/mp4;codecs="avc1.64001f"',
+                width: 1280,
+                height: 720,
+                bitrate: 5000000,
+                framerate: '24',
+                keySystemsMetadata: [{ ks: { systemString: ProtectionConstants.PLAYREADY_KEYSTEM_STRING } }]
+            };
 
-            it('should return true for supported codec using Media Capabilities API', function (done) {
-                const config = {
-                    codec: 'video/mp4;codecs="avc1.4D4028"',
-                    width: 320,
-                    height: 180,
-                    bitrate: 5000000,
-                    framerate: '25/1',
-                    isSupported: true
-                }
-                settings.update({
-                    streaming: {
-                        capabilities: {
-                            useMediaCapabilitiesApi: true
-                        }
-                    }
-                });
-
-                capabilities.runCodecSupportCheck(config, 'video')
-                    .then(() => {
-                        const result = capabilities.isCodecSupportedBasedOnTestedConfigurations(config, 'video');
-                        expect(result).to.be.true
-                        done()
-                    })
-                    .catch((e) => {
-                        done(e)
-                    })
-            })
-
-            it('should return true when a valid codec string is provided but no other parameters. In this case isTypeSupported shall be used instead of the MediaCapabilitiesAPI', function (done) {
-                const config = {
-                    codec: 'video/mp4;codecs="avc1.4D4028"',
-                }
-                settings.update({
-                    streaming: {
-                        capabilities: {
-                            useMediaCapabilitiesApi: true
-                        }
-                    }
-                });
-
-                capabilities.runCodecSupportCheck(config, 'video')
-                    .then(() => {
-                        const result = capabilities.isCodecSupportedBasedOnTestedConfigurations(config, 'video');
-                        expect(result).to.be.true
-                        done()
-                    })
-                    .catch((e) => {
-                        done(e)
-                    })
-            })
-
-            it('should return true when a valid codec string is provided but no width. In this case isTypeSupported shall be used instead of the MediaCapabilitiesAPI', function (done) {
-                const config = {
-                    codec: 'video/mp4;codecs="avc1.4D4028"',
-                    height: 180,
-                    bitrate: 5000000,
-                    framerate: '25/1',
-                    isSupported: true
-                }
-                settings.update({
-                    streaming: {
-                        capabilities: {
-                            useMediaCapabilitiesApi: true
-                        }
-                    }
-                });
-
-                capabilities.runCodecSupportCheck(config, 'video')
-                    .then(() => {
-                        const result = capabilities.isCodecSupportedBasedOnTestedConfigurations(config, 'video');
-                        expect(result).to.be.true
-                        done()
-                    })
-                    .catch((e) => {
-                        done(e)
-                    })
-            })
-
-            it('should return true when a valid codec string is provided but no height. In this case isTypeSupported shall be used instead of the MediaCapabilitiesAPI', function (done) {
-                const config = {
-                    codec: 'video/mp4;codecs="avc1.4D4028"',
-                    width: 180,
-                    bitrate: 5000000,
-                    framerate: '25/1',
-                    isSupported: true
-                }
-                settings.update({
-                    streaming: {
-                        capabilities: {
-                            useMediaCapabilitiesApi: true
-                        }
-                    }
-                });
-
-                capabilities.runCodecSupportCheck(config, 'video')
-                    .then(() => {
-                        const result = capabilities.isCodecSupportedBasedOnTestedConfigurations(config, 'video');
-                        expect(result).to.be.true
-                        done()
-                    })
-                    .catch((e) => {
-                        done(e)
-                    })
-            })
-
-            it('should return true when a valid codec string is provided but no bitrate. In this case isTypeSupported shall be used instead of the MediaCapabilitiesAPI', function (done) {
-                const config = {
-                    codec: 'video/mp4;codecs="avc1.4D4028"',
-                    height: 180,
-                    width: 320,
-                    framerate: '25/1',
-                    isSupported: true
-                }
-                settings.update({
-                    streaming: {
-                        capabilities: {
-                            useMediaCapabilitiesApi: true
-                        }
-                    }
-                });
-
-                capabilities.runCodecSupportCheck(config, 'video')
-                    .then(() => {
-                        const result = capabilities.isCodecSupportedBasedOnTestedConfigurations(config, 'video');
-                        expect(result).to.be.true
-                        done()
-                    })
-                    .catch((e) => {
-                        done(e)
-                    })
-            })
-
-            it('should return true when a valid codec string is provided but no framerate. In this case isTypeSupported shall be used instead of the MediaCapabilitiesAPI', function (done) {
-                const config = {
-                    codec: 'video/mp4;codecs="avc1.4D4028"',
-                    height: 180,
-                    bitrate: 5000000,
-                    width: 320,
-                    isSupported: true
-                }
-                settings.update({
-                    streaming: {
-                        capabilities: {
-                            useMediaCapabilitiesApi: true
-                        }
-                    }
-                });
-
-                capabilities.runCodecSupportCheck(config, 'video')
-                    .then(() => {
-                        const result = capabilities.isCodecSupportedBasedOnTestedConfigurations(config, 'video');
-                        expect(result).to.be.true
-                        done()
-                    })
-                    .catch((e) => {
-                        done(e)
-                    })
-            })
-
-            it('should return false when no valid codec string is provided', function (done) {
-                const config = {
-                    height: 180,
-                    bitrate: 5000000,
-                    framerate: '25/1',
-                    isSupported: true
-                }
-                settings.update({
-                    streaming: {
-                        capabilities: {
-                            useMediaCapabilitiesApi: true
-                        }
-                    }
-                });
-
-                capabilities.runCodecSupportCheck(config, 'video')
-                    .then(() => {
-                        const result = capabilities.isCodecSupportedBasedOnTestedConfigurations(config, 'video');
-                        expect(result).to.be.false
-                        done()
-                    })
-                    .catch((e) => {
-                        done(e)
-                    })
-            })
-
-            it('should filter unsupported codec using Media Capabilities API', function (done) {
-                const config = {
-                    codec: 'video/mp4;codecs="vvvvc1.64001f"',
-                    width: 320,
-                    height: 180,
-                    bitrate: 5000000,
-                    framerate: '25/1',
-                    isSupported: true
-                }
-
-                settings.update({
-                    streaming: {
-                        capabilities: {
-                            useMediaCapabilitiesApi: true
-                        }
-                    }
+            return capabilities.runCodecSupportCheck(config, Constants.VIDEO)
+                .then(() => {
+                    const keySystems = stub.getCalls().map((call) => call.args[0].keySystemConfiguration.keySystem);
+                    const defaults = ProtectionConstants.DEFAULT_SYSTEM_STRING_PRIORITY;
+                    expect(keySystems).to.deep.equal(defaults[ProtectionConstants.PLAYREADY_KEYSTEM_STRING]);
+                    expect(capabilities.isCodecSupportedBasedOnTestedConfigurations(config, Constants.VIDEO))
+                        .to.be.true;
                 })
-                capabilities.runCodecSupportCheck(config, 'video')
-                    .then(() => {
-                        const result = capabilities.isCodecSupportedBasedOnTestedConfigurations(config, 'video');
-                        expect(result).to.be.false
-                        done()
-                    })
-                    .catch((e) => {
-                        done(e)
-                    })
-            })
-        })
-        */
+                .finally(() => stub.restore());
+        });
 
         it('should return true for enhancement codecs', function () {
             settings.update({ streaming: { enhancement: { enabled: true } } });

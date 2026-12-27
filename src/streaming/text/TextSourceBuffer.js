@@ -39,6 +39,7 @@ import EmbeddedTextHtmlRender from './EmbeddedTextHtmlRender.js';
 import ISOBoxer from 'codem-isoboxer';
 import EventBus from '../../core/EventBus.js';
 import Events from '../../core/events/Events.js';
+import MediaPlayerEvents from '../MediaPlayerEvents.js';
 import DashJSError from '../vo/DashJSError.js';
 import Errors from '../../core/errors/Errors.js';
 import { Cta608Parser, extractCta608DataFromSample } from '@svta/cml-608';
@@ -60,6 +61,8 @@ function TextSourceBuffer(config) {
     const context = this.context;
     const eventBus = EventBus(context).getInstance();
     let embeddedInitialized = false;
+    // The stream info is not updated when a dynamic stream becomes static
+    let isDynamic = !!streamInfo?.manifestInfo?.isDynamic;
 
     let instance,
         logger,
@@ -124,7 +127,8 @@ function TextSourceBuffer(config) {
         if (type === Constants.TEXT && mInfos[0].isFragmented && !mInfos[0].isEmbedded) {
             fragmentModel = fModel;
             instance.buffered = CustomTimeRanges(context).create();
-            fragmentedTracks = mediaController.getTracksFor(Constants.TEXT, streamInfo.id).filter(track => track.isFragmented);
+            fragmentedTracks = mediaController.getTracksFor(Constants.TEXT, streamInfo.id)
+                .filter(track => track.isFragmented);
             const currFragTrack = mediaController.getCurrentTrackFor(Constants.TEXT, streamInfo.id);
             for (let i = 0; i < fragmentedTracks.length; i++) {
                 if (fragmentedTracks[i] === currFragTrack) {
@@ -197,11 +201,13 @@ function TextSourceBuffer(config) {
 
         eventBus.on(Events.VIDEO_CHUNK_RECEIVED, _onVideoChunkReceived, instance);
         eventBus.on(Events.BUFFER_CLEARED, onVideoBufferCleared, instance);
+        eventBus.on(MediaPlayerEvents.DYNAMIC_TO_STATIC, _onDynamicToStatic, instance);
     }
 
     function resetEmbedded() {
         eventBus.off(Events.VIDEO_CHUNK_RECEIVED, _onVideoChunkReceived, instance);
         eventBus.off(Events.BUFFER_CLEARED, onVideoBufferCleared, instance);
+        eventBus.off(MediaPlayerEvents.DYNAMIC_TO_STATIC, _onDynamicToStatic, instance);
         if (textTracks) {
             textTracks.deleteAllTextTracks();
         }
@@ -243,15 +249,45 @@ function TextSourceBuffer(config) {
     }
 
     function setCurrentFragmentedTrackIdx(idx) {
+        if (idx === currFragmentedTrackIdx) {
+            return;
+        }
+        // Only the loaded fragmented track is pruned, so the cues of the previous one are deleted when another one
+        // is loaded. This does not depend on the track shown in between, e.g. none while text was disabled.
+        const previousTrackIdx = _getTextTrackIdxOfCurrentFragmentedTrack();
+        if (previousTrackIdx >= 0) {
+            textTracks.deleteCuesFromTrackIdx(previousTrackIdx);
+        }
         currFragmentedTrackIdx = idx;
     }
 
+    /*
+     * currFragmentedTrackIdx is the index in fragmentedTracks, whereas TextTracks addresses a track by its
+     * index in all text tracks of the period. Those also contain the non fragmented and the embedded tracks,
+     * so the two indexes differ as soon as a non fragmented track precedes a fragmented one.
+     */
+    function _getTextTrackIdxOfCurrentFragmentedTrack() {
+        const mediaInfo = fragmentedTracks[currFragmentedTrackIdx];
+
+        if (!mediaInfo) {
+            return -1;
+        }
+
+        return textTracks.getTextTrackInfos().findIndex((textTrackInfo) => {
+            return textTrackInfo.isFragmented && !textTrackInfo.isEmbedded &&
+                (mediaInfo.id ? textTrackInfo.id === mediaInfo.id : textTrackInfo.index === mediaInfo.index);
+        });
+    }
+
     function _checkTtml(mediaInfo) {
-        return (mediaInfo.codec && mediaInfo.codec.search(Constants.STPP) >= 0) || (mediaInfo.mimeType && mediaInfo.mimeType.search(Constants.TTML) >= 0);
+        return (mediaInfo.codec && mediaInfo.codec.search(Constants.STPP) >= 0) ||
+            (mediaInfo.mimeType && mediaInfo.mimeType.search(Constants.TTML) >= 0);
     }
 
     function _getKind(mediaInfo, trackKindMap) {
-        let kind = (mediaInfo.roles && mediaInfo.roles.length > 0) ? trackKindMap[mediaInfo.roles[0].value] : trackKindMap.caption;
+        let kind = (mediaInfo.roles && mediaInfo.roles.length > 0)
+            ? trackKindMap[mediaInfo.roles[0].value]
+            : trackKindMap.caption;
 
         kind = Object.values(trackKindMap).includes(kind) ? kind : trackKindMap.caption;
 
@@ -327,14 +363,22 @@ function TextSourceBuffer(config) {
             try {
                 const manifest = manifestModel.getValue();
 
-                // Only used for Microsoft Smooth Streaming support - caption time is relative to sample time. In this case, we apply an offset.
+                // Only used for Microsoft Smooth Streaming support - caption time is relative to sample time. In this
+                // case, we apply an offset.
                 const offsetTime = manifest.ttmlTimeIsRelative ? sampleStart / timescale : 0;
-                const result = parser.parse(ccContent, offsetTime, (sampleStart / timescale), ((sampleStart + sample.duration) / timescale), images);
-                textTracks.addCaptions(currFragmentedTrackIdx, timestampOffset, result);
+                const result = parser.parse(
+                    ccContent,
+                    offsetTime,
+                    (sampleStart / timescale),
+                    ((sampleStart + sample.duration) / timescale),
+                    images
+                );
+                textTracks.addCaptions(_getTextTrackIdxOfCurrentFragmentedTrack(), timestampOffset, result);
 
             } catch (e) {
                 fragmentModel.removeExecutedRequestsBeforeTime();
-                remove();
+                // Only this sample failed. Deleted cues are not parsed again, so keep the cues of the other samples.
+                instance.buffered.remove(start, end);
                 logger.error('TTML parser error: ' + e);
             }
         }
@@ -396,7 +440,7 @@ function TextSourceBuffer(config) {
         if (captionArray.length > 0) {
             // Cue times are period-local media times; the MSE timestamp offset (Period@start - presentationTimeOffset)
             // maps them to presentation time. Required for multiperiod content, see #5087.
-            textTracks.addCaptions(currFragmentedTrackIdx, timestampOffset, captionArray);
+            textTracks.addCaptions(_getTextTrackIdxOfCurrentFragmentedTrack(), timestampOffset, captionArray);
         }
     }
 
@@ -414,12 +458,23 @@ function TextSourceBuffer(config) {
                 instance.buffered.add(chunk.start, chunk.end);
             }
         } catch (e) {
-            errHandler.error(new DashJSError(Errors.TIMED_TEXT_ERROR_ID_PARSE_CODE, Errors.TIMED_TEXT_ERROR_MESSAGE_PARSE + e.message, ccContent));
+            errHandler.error(new DashJSError(
+                Errors.TIMED_TEXT_ERROR_ID_PARSE_CODE,
+                Errors.TIMED_TEXT_ERROR_MESSAGE_PARSE + e.message,
+                ccContent
+            ));
         }
     }
 
-    function _isDiscontinuityOfChunks(embeddedLastSequenceNumber, sequenceNumber, numSequences, lastChunkEnd, chunkStart) {
-        if (embeddedLastSequenceNumber === null || sequenceNumber === null || lastChunkEnd === null || chunkStart === null) {
+    function _isDiscontinuityOfChunks(
+        embeddedLastSequenceNumber,
+        sequenceNumber,
+        numSequences,
+        lastChunkEnd,
+        chunkStart
+    ) {
+        if (embeddedLastSequenceNumber === null || sequenceNumber === null || lastChunkEnd === null ||
+            chunkStart === null) {
             return false
         }
         // Sequence number is always 1 for low latency streams
@@ -459,7 +514,13 @@ function TextSourceBuffer(config) {
             }
 
             if (embeddedTimescale) {
-                if (_isDiscontinuityOfChunks(embeddedLastSequenceNumber, sequenceNumber, samplesInfo.numSequences, lastChunkEnd, chunkStart)) {
+                if (_isDiscontinuityOfChunks(
+                    embeddedLastSequenceNumber,
+                    sequenceNumber,
+                    samplesInfo.numSequences,
+                    lastChunkEnd,
+                    chunkStart
+                )) {
                     for (i = 0; i < embeddedCea608FieldParsers.length; i++) {
                         if (embeddedCea608FieldParsers[i]) {
                             embeddedCea608FieldParsers[i].reset();
@@ -469,12 +530,21 @@ function TextSourceBuffer(config) {
 
                 const allCcData = _extractCea608Data(bytes, samplesInfo.sampleList);
 
+                // _extractCea608Data returns null when there are no samples,
+                // which happens for any chunk that is not fragmented ISOBMFF.
+                if (!allCcData) {
+                    return;
+                }
+
                 for (let fieldNr = 0; fieldNr < embeddedCea608FieldParsers.length; fieldNr++) {
                     const ccData = allCcData.fields[fieldNr];
                     const fieldParser = embeddedCea608FieldParsers[fieldNr];
                     if (fieldParser) {
                         for (i = 0; i < ccData.length; i++) {
-                            const time = timelineConverter.calcPresentationTimeFromMediaTime(ccData[i][0] / embeddedTimescale, chunk.representation);
+                            const time = timelineConverter.calcPresentationTimeFromMediaTime(
+                                ccData[i][0] / embeddedTimescale,
+                                chunk.representation
+                            );
                             fieldParser.addData(time, ccData[i][1]);
                         }
                     }
@@ -507,7 +577,12 @@ function TextSourceBuffer(config) {
         function newCue(startTime, endTime, captionScreen) {
             let captionsArray;
             if (videoModel.getTTMLRenderingDiv()) {
-                captionsArray = embeddedTextHtmlRender.createHTMLCaptionsFromScreen(videoModel.getElement(), startTime, endTime, captionScreen);
+                captionsArray = embeddedTextHtmlRender.createHTMLCaptionsFromScreen(
+                    videoModel.getElement(),
+                    startTime,
+                    endTime,
+                    captionScreen
+                );
             } else {
                 const text = captionScreen.getDisplayText();
                 captionsArray = [{
@@ -582,7 +657,8 @@ function TextSourceBuffer(config) {
 
     function getIsDefault(mediaInfo) {
         //TODO How to tag default. currently same order as listed in manifest.
-        // Is there a way to mark a text adaptation set as the default one? DASHIF meeting talk about using role which is being used for track KIND
+        // Is there a way to mark a text adaptation set as the default one? DASHIF meeting talk about using role which
+        // is being used for track KIND
         // Eg subtitles etc. You can have multiple role tags per adaptation Not defined in the spec yet.
         let isDefault = false;
         if (embeddedTracks.length > 1 && mediaInfo.isEmbedded) {
@@ -600,7 +676,9 @@ function TextSourceBuffer(config) {
     function _getParser(codecType) {
         let parser;
         if (codecType.search(Constants.VTT) >= 0) {
-            parser = settings.get().streaming.text.webvtt.customRenderingEnabled && vttCustomRenderingParser ? vttCustomRenderingParser : vttParser;
+            parser = settings.get().streaming.text.webvtt.customRenderingEnabled && vttCustomRenderingParser
+                ? vttCustomRenderingParser
+                : vttParser;
         } else if (codecType.search(Constants.TTML) >= 0 || codecType.search(Constants.STPP) >= 0) {
             parser = ttmlParser;
         }
@@ -610,18 +688,41 @@ function TextSourceBuffer(config) {
     function remove(start, end) {
         //if start and end are not defined, remove all
         if ((start === undefined) && (start === end)) {
+            // Without a buffered range, NaN boundaries would delete every cue of the track
+            if (instance.buffered.length === 0) {
+                return;
+            }
             start = instance.buffered.start(0);
             end = instance.buffered.end(instance.buffered.length - 1);
         }
         instance.buffered.remove(start, end);
-        textTracks.deleteCuesFromTrackIdx(currFragmentedTrackIdx, start, end);
+        textTracks.deleteCuesFromTrackIdx(_getTextTrackIdxOfCurrentFragmentedTrack(), start, end);
+    }
+
+    function _onDynamicToStatic() {
+        isDynamic = false;
     }
 
     function onVideoBufferCleared(e) {
+        // Embedded captions are carried in the video segments, so only a video buffer removal may delete them
+        if (e.mediaType !== Constants.VIDEO) {
+            return;
+        }
+        let from = e.from;
+        if (!isDynamic) {
+            // In static streams, the captions behind the playhead are bounded by the content duration and are kept:
+            // a 608 caption is not rebuilt if the video is appended again without the segment that started it (e.g.
+            // after a seek back). Video ahead of the playhead is appended again, e.g. from another track after a
+            // track switch, so its captions are parsed again.
+            from = Math.max(from, videoModel.getTime());
+            if (from >= e.to) {
+                return;
+            }
+        }
         embeddedTracks.forEach(function (track) {
             const trackIdx = textTracks.getTrackIdxForId(track.id);
             if (trackIdx >= 0) {
-                textTracks.deleteCuesFromTrackIdx(trackIdx, e.from, e.to);
+                textTracks.deleteCuesFromTrackIdx(trackIdx, from, e.to);
             }
         });
     }
