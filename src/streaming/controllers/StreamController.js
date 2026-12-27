@@ -456,9 +456,10 @@ function StreamController() {
      * @param {object} targetStream
      * @param {object} previousStream
      * @param {number} seekTime
+     * @param {boolean} allowKeepBuffers - false if the SourceBuffers of the previous stream must not be reused
      * @private
      */
-    function _switchStream(targetStream, previousStream, seekTime) {
+    function _switchStream(targetStream, previousStream, seekTime, allowKeepBuffers = true) {
         try {
             if (isStreamSwitchingInProgress || !targetStream ||
                 (previousStream === targetStream && targetStream.getIsActive())) {
@@ -485,7 +486,7 @@ function StreamController() {
             activeStream = targetStream;
 
             if (previousStream) {
-                keepBuffers = _canSourceBuffersBeKept(targetStream, previousStream);
+                keepBuffers = allowKeepBuffers && _canSourceBuffersBeKept(targetStream, previousStream);
                 if (keepBuffers) {
                     sourceBufferSinksFromPreviousPeriod = _getSourceBufferSinksFromPreviousPeriod(previousStream);
                 }
@@ -1671,7 +1672,22 @@ function StreamController() {
      */
     function _handleMediaErrorDecode() {
         logger.error('A MEDIA_ERR_DECODE occured: Resetting the MediaSource');
-        const seekTime = _getResumeTimeInsideDvrWindow(playbackController.getTime());
+        const playbackTime = playbackController.getTime();
+        const seekTime = _getResumeTimeInsideDvrWindow(playbackTime);
+
+        // Preloaded periods have their segments in the MediaSource that failed. If they stayed marked as preloaded,
+        // they would not be loaded again and playback would stand still at the start of the next period.
+        _deactivateAllPreloadingStreams();
+
+        // A resume time that was moved into the DVR window can lie in another period than the playback time. Only the
+        // stream of that period can request its segments.
+        const targetStream = seekTime !== playbackTime ? getStreamForTime(seekTime) : null;
+        if (targetStream && targetStream !== activeStream && !isStreamSwitchingInProgress) {
+            logger.info(`MediaSource has been resetted. Resuming playback from time ${seekTime} in stream ${targetStream.getId()}`);
+            _switchStream(targetStream, activeStream, seekTime, false);
+            return;
+        }
+
         // Deactivate the current stream.
         activeStream.deactivate(false);
 
@@ -1686,9 +1702,11 @@ function StreamController() {
      * the reset of the MediaSource removes that buffer. The segments of such a time are not available, so none would
      * be requested, and the resume seek is internal, so PlaybackController ignores the seeking event with which the
      * element moves itself to the nearest seekable time. Playback would stand still. Such a time is replaced by the
-     * time at which a dynamic stream is joined: the end of the DVR window minus the original live delay, but not
-     * before the start of the window. The current live delay does not serve here, since play() after a pause sets it
-     * to the latency of the paused position.
+     * time at which a dynamic stream is joined: the end of the DVR window minus the original live delay. In a window
+     * not longer than that delay it stays a little after the start of the window: the element reports the start of its
+     * live seekable range as its position without having seeked there, so a seek to exactly that time is not carried
+     * out by VideoModel.setCurrentTime(). The current live delay does not serve here, since play() after a pause sets
+     * it to the latency of the paused position.
      * @param {number} time
      * @return {number}
      * @private
@@ -1703,7 +1721,8 @@ function StreamController() {
             return time;
         }
 
-        return Math.max(range.end - playbackController.getOriginalLiveDelay(), range.start);
+        const startOffset = Math.min(0.1, (range.end - range.start) / 2);
+        return Math.max(range.end - playbackController.getOriginalLiveDelay(), range.start + startOffset);
     }
 
     function getActiveStreamInfo() {

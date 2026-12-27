@@ -1321,7 +1321,9 @@ describe('StreamController', () => {
                     expect(onSeekTarget).toHaveBeenCalledWith(expect.objectContaining({ time: 120 }));
                 });
 
-                it('resumes a dynamic stream at the start of a DVR window shorter than the live delay after a MEDIA_ERR_DECODE outside it', async () => {
+                // Not at the start itself: the element reports that time without having seeked there, and
+                // VideoModel.setCurrentTime() skips a seek to the time the element already reports.
+                it('resumes a dynamic stream just after the start of a DVR window shorter than the live delay after a MEDIA_ERR_DECODE outside it', async () => {
                     adapter.getIsDynamic.mockReturnValue(true);
                     dvrRange = { start: 100, end: 104 };
                     time = 62;
@@ -1329,8 +1331,50 @@ describe('StreamController', () => {
                     eventBus.trigger(MediaPlayerEvents.PLAYBACK_ERROR, { error: { code: 3 } });
                     await openMediaSource();
 
-                    // max(end - original live delay, start) = max(104 - 10, 100)
-                    expect(playbackController.seek).toHaveBeenCalledWith(100, false, true);
+                    // max(end - original live delay, start + 0.1) = max(104 - 10, 100.1)
+                    expect(playbackController.seek).toHaveBeenCalledWith(100.1, false, true);
+                });
+
+                it('loads a preloaded period again after a MEDIA_ERR_DECODE, since its segments were in the failed MediaSource', async () => {
+                    streamFor('p0').getHasFinishedBuffering.mockReturnValue(true);
+                    eventBus.trigger(Events.STREAM_BUFFERING_COMPLETED, { streamInfo: streamsInfo[0] });
+                    await flush();
+                    expect(streamFor('p1').getPreloaded()).toBe(true);
+                    time = 6;
+
+                    eventBus.trigger(MediaPlayerEvents.PLAYBACK_ERROR, { error: { code: 3 } });
+                    await openMediaSource();
+
+                    expect(streamFor('p1').getPreloaded()).toBe(false);
+                    expect(streamController.getActiveStream()).toBe(streamFor('p0'));
+                    expect(playbackController.seek).toHaveBeenCalledWith(6, false, true);
+                });
+
+                it('switches to the period of the resume time after a MEDIA_ERR_DECODE outside the DVR window, without the failed buffers', async () => {
+                    adapter.getIsDynamic.mockReturnValue(true);
+                    streamFor('p0').getHasFinishedBuffering.mockReturnValue(true);
+                    eventBus.trigger(Events.STREAM_BUFFERING_COMPLETED, { streamInfo: streamsInfo[0] });
+                    await flush();
+                    expect(streamFor('p1').getPreloaded()).toBe(true);
+                    dvrRange = { start: 12, end: 28 };
+                    time = 6;
+                    const onSeekTarget = onEvent(Events.SEEK_TARGET);
+                    const onSwitchCompleted = onEvent(Events.PERIOD_SWITCH_COMPLETED);
+
+                    eventBus.trigger(MediaPlayerEvents.PLAYBACK_ERROR, { error: { code: 3 } });
+
+                    expect(streamFor('p0').deactivate).toHaveBeenCalledWith(false);
+                    expect(streamFor('p1').getPreloaded()).toBe(false);
+                    expect(mediaSourceController.detachMediaSource).toHaveBeenCalledWith(videoModel);
+
+                    await openMediaSource();
+
+                    // end - original live delay = 28 - 10, in p1
+                    expect(streamController.getActiveStream()).toBe(streamFor('p1'));
+                    expect(streamFor('p1').activate.mock.calls[0][1].size).toBe(0);
+                    expect(playbackController.seek).toHaveBeenCalledWith(18, false, true);
+                    expect(onSeekTarget).toHaveBeenCalledWith(expect.objectContaining({ time: 18, streamId: 'p1' }));
+                    expect(onSwitchCompleted).toHaveBeenCalled();
                 });
 
                 it('resumes a dynamic stream at its own time after a MEDIA_ERR_DECODE inside the DVR window', async () => {
