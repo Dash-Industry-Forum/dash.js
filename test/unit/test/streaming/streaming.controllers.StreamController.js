@@ -1288,6 +1288,116 @@ describe('StreamController', () => {
                     expect(playbackController.seek).toHaveBeenCalledWith(6, false, true);
                 });
 
+                // A live stream paused for longer than its time shift buffer and played again from the buffer: the
+                // time of the element lies before the start of the DVR window. Resumed there, no segment would be
+                // requested, because the segments of that time are not available any more, and playback would
+                // stand still.
+                it('resumes a dynamic stream at the live position after a MEDIA_ERR_DECODE before the start of the DVR window', async () => {
+                    adapter.getIsDynamic.mockReturnValue(true);
+                    dvrRange = { start: 100, end: 130 };
+                    time = 62;
+                    // play() after the pause has set the live delay to the latency of the paused position
+                    playbackController.getLiveDelay.mockReturnValue(68);
+                    const onSeekTarget = onEvent(Events.SEEK_TARGET);
+
+                    eventBus.trigger(MediaPlayerEvents.PLAYBACK_ERROR, { error: { code: 3 } });
+                    await openMediaSource();
+
+                    // end - original live delay = 130 - 10
+                    expect(playbackController.seek).toHaveBeenCalledWith(120, false, true);
+                    expect(onSeekTarget).toHaveBeenCalledWith(expect.objectContaining({ time: 120 }));
+                });
+
+                it('resumes a dynamic stream at the live position after a MEDIA_ERR_DECODE past the end of the DVR window', async () => {
+                    adapter.getIsDynamic.mockReturnValue(true);
+                    dvrRange = { start: 100, end: 130 };
+                    time = 400;
+                    const onSeekTarget = onEvent(Events.SEEK_TARGET);
+
+                    eventBus.trigger(MediaPlayerEvents.PLAYBACK_ERROR, { error: { code: 3 } });
+                    await openMediaSource();
+
+                    expect(playbackController.seek).toHaveBeenCalledWith(120, false, true);
+                    expect(onSeekTarget).toHaveBeenCalledWith(expect.objectContaining({ time: 120 }));
+                });
+
+                // Not at the start itself: the element reports that time without having seeked there, and
+                // VideoModel.setCurrentTime() skips a seek to the time the element already reports.
+                it('resumes a dynamic stream just after the start of a DVR window shorter than the live delay after a MEDIA_ERR_DECODE outside it', async () => {
+                    adapter.getIsDynamic.mockReturnValue(true);
+                    dvrRange = { start: 100, end: 104 };
+                    time = 62;
+
+                    eventBus.trigger(MediaPlayerEvents.PLAYBACK_ERROR, { error: { code: 3 } });
+                    await openMediaSource();
+
+                    // max(end - original live delay, start + 0.1) = max(104 - 10, 100.1)
+                    expect(playbackController.seek).toHaveBeenCalledWith(100.1, false, true);
+                });
+
+                it('loads a preloaded period again after a MEDIA_ERR_DECODE, since its segments were in the failed MediaSource', async () => {
+                    streamFor('p0').getHasFinishedBuffering.mockReturnValue(true);
+                    eventBus.trigger(Events.STREAM_BUFFERING_COMPLETED, { streamInfo: streamsInfo[0] });
+                    await flush();
+                    expect(streamFor('p1').getPreloaded()).toBe(true);
+                    time = 6;
+
+                    eventBus.trigger(MediaPlayerEvents.PLAYBACK_ERROR, { error: { code: 3 } });
+                    await openMediaSource();
+
+                    expect(streamFor('p1').getPreloaded()).toBe(false);
+                    expect(streamController.getActiveStream()).toBe(streamFor('p0'));
+                    expect(playbackController.seek).toHaveBeenCalledWith(6, false, true);
+                });
+
+                it('switches to the period of the resume time after a MEDIA_ERR_DECODE outside the DVR window, without the failed buffers', async () => {
+                    adapter.getIsDynamic.mockReturnValue(true);
+                    streamFor('p0').getHasFinishedBuffering.mockReturnValue(true);
+                    eventBus.trigger(Events.STREAM_BUFFERING_COMPLETED, { streamInfo: streamsInfo[0] });
+                    await flush();
+                    expect(streamFor('p1').getPreloaded()).toBe(true);
+                    dvrRange = { start: 12, end: 28 };
+                    time = 6;
+                    const onSeekTarget = onEvent(Events.SEEK_TARGET);
+                    const onSwitchCompleted = onEvent(Events.PERIOD_SWITCH_COMPLETED);
+
+                    eventBus.trigger(MediaPlayerEvents.PLAYBACK_ERROR, { error: { code: 3 } });
+
+                    expect(streamFor('p0').deactivate).toHaveBeenCalledWith(false);
+                    expect(streamFor('p1').getPreloaded()).toBe(false);
+                    expect(mediaSourceController.detachMediaSource).toHaveBeenCalledWith(videoModel);
+
+                    await openMediaSource();
+
+                    // end - original live delay = 28 - 10, in p1
+                    expect(streamController.getActiveStream()).toBe(streamFor('p1'));
+                    expect(streamFor('p1').activate.mock.calls[0][1].size).toBe(0);
+                    expect(playbackController.seek).toHaveBeenCalledWith(18, false, true);
+                    expect(onSeekTarget).toHaveBeenCalledWith(expect.objectContaining({ time: 18, streamId: 'p1' }));
+                    expect(onSwitchCompleted).toHaveBeenCalled();
+                });
+
+                it('resumes a dynamic stream at its own time after a MEDIA_ERR_DECODE inside the DVR window', async () => {
+                    adapter.getIsDynamic.mockReturnValue(true);
+                    dvrRange = { start: 100, end: 130 };
+                    time = 105;
+
+                    eventBus.trigger(MediaPlayerEvents.PLAYBACK_ERROR, { error: { code: 3 } });
+                    await openMediaSource();
+
+                    expect(playbackController.seek).toHaveBeenCalledWith(105, false, true);
+                });
+
+                it('resumes a static stream at its own time after a MEDIA_ERR_DECODE outside the DVR window', async () => {
+                    dvrRange = { start: 0, end: 3.5 };
+                    time = 6;
+
+                    eventBus.trigger(MediaPlayerEvents.PLAYBACK_ERROR, { error: { code: 3 } });
+                    await openMediaSource();
+
+                    expect(playbackController.seek).toHaveBeenCalledWith(6, false, true);
+                });
+
                 it('adds the message and the extended code to a playback error', () => {
                     eventBus.trigger(MediaPlayerEvents.PLAYBACK_ERROR, {
                         error: { code: 4, message: 'unsupported', msExtendedCode: -1072875851 }
