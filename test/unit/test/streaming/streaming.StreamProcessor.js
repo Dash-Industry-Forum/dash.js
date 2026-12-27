@@ -67,6 +67,8 @@ describe('StreamProcessor', () => {
     });
 
     describe('SegmentBase segment lists', () => {
+        let segmentsControllerConfig;
+        let streamProcessorDashMetrics;
         const TEST_TYPE = 'video';
         const STREAM_ID = 'streamId';
         const FILTER = { streamId: STREAM_ID, mediaType: TEST_TYPE };
@@ -158,7 +160,7 @@ describe('StreamProcessor', () => {
                 baseURLController: objectsHelper.getDummyBaseURLController(),
                 boxParser: BoxParser(context).getInstance(),
                 capabilities: new CapabilitiesMock(),
-                dashMetrics: new DashMetricsMock(),
+                dashMetrics: streamProcessorDashMetrics,
                 errHandler,
                 fragmentModel: {
                     getRequests: (filter) => {
@@ -205,6 +207,14 @@ describe('StreamProcessor', () => {
                 })
             };
 
+            streamProcessorDashMetrics = new DashMetricsMock();
+            // Keeps the real SegmentsController and records the config it was created with
+            segmentsControllerConfig = null;
+            FactoryMaker.extend('SegmentsController', function (config) {
+                segmentsControllerConfig = config;
+                return {};
+            }, true, context);
+
             streamProcessor = createUnderTest();
             streamProcessor.initialize(new MediaSourceMock(), true, true);
 
@@ -224,6 +234,12 @@ describe('StreamProcessor', () => {
 
         afterEach(() => {
             streamProcessor.reset();
+        });
+
+        it('hands dashMetrics to the SegmentsController', () => {
+            // TimelineSegmentsGetter reads the DVR window from it to expand a negative @r on the last S element
+            expect(segmentsControllerConfig.dashMetrics).toBeDefined();
+            expect(segmentsControllerConfig.dashMetrics).toBe(streamProcessorDashMetrics);
         });
 
         it('seeds with only the selected Representation having fetched its segment list', () => {

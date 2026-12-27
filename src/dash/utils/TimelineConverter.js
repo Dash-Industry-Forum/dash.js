@@ -382,6 +382,18 @@ function TimelineConverter() {
             if (segment.hasOwnProperty('r')) {
                 repeat = segment.r;
             }
+            if (repeat < 0) {
+                // A negative @r repeats @d until the next S@t or, for the last S element, until the end of the
+                // Period or the next MPD update (ISO/IEC 23009-1, 5.3.9.6)
+                const nextSegment = segments[i + 1];
+                if (nextSegment && !isNaN(nextSegment.t)) {
+                    d = nextSegment.t - enhancedSegmentTime;
+                    continue;
+                }
+                const period = voRepresentation.adaptation.period;
+                range.end = isFinite(period.duration) ? period.start + period.duration : Number.POSITIVE_INFINITY;
+                return range;
+            }
             d += segment.d * (1 + repeat);
         }
 

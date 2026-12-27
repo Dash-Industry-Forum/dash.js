@@ -320,8 +320,8 @@ function TimelineSegmentsGetter(config, isDynamic) {
                         representation.adaptation.period.duration;
                 } else {
                     // use DVR window
-                    const dvrWindow = dashMetrics.getCurrentDVRInfo();
-                    availabilityEnd = !isNaN(dvrWindow.end) ? dvrWindow.end : 0;
+                    const dvrInfo = dashMetrics.getCurrentDVRInfo();
+                    availabilityEnd = dvrInfo && dvrInfo.range && !isNaN(dvrInfo.range.end) ? dvrInfo.range.end : 0;
                 }
                 repeatEndTime = timelineConverter.calcMediaTimeFromPresentationTime(availabilityEnd, representation);
                 representation.segmentDuration = frag.d / fTimescale;

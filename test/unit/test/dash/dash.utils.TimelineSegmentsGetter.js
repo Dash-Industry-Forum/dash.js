@@ -2,6 +2,7 @@ import TimelineConverter from '../../../../src/dash/utils/TimelineConverter.js';
 import TimelineSegmentsGetter from '../../../../src/dash/utils/TimelineSegmentsGetter.js';
 import Constants from '../../../../src/streaming/constants/Constants.js';
 import VoHelper from '../../helpers/VOHelper.js';
+import DashMetricsMock from '../../mocks/DashMetricsMock.js';
 import {expect} from 'chai';
 
 const segments = [
@@ -105,6 +106,38 @@ describe('TimelineSegmentsGetter', () => {
             expect(info.numberOfSegments).to.equal(51);
             // mediaTimeOfLastSignaledSegment should be 51 seconds (since last S adds another second)
             expect(info.mediaTimeOfLastSignaledSegment).to.equal(51);
+        });
+
+        it('should repeat a negative repeat count on the last S element until the end of the DVR window', () => {
+            const dashMetricsMock = new DashMetricsMock();
+            // DashMetrics.getCurrentDVRInfo() returns a DVRInfo, whose window is in range
+            dashMetricsMock.currentDVRInfo = { time: 0, range: { start: 0, end: 20 }, manifestInfo: {} };
+            const getter = TimelineSegmentsGetter(context).create({
+                timelineConverter: timelineConverter,
+                dashMetrics: dashMetricsMock
+            }, true);
+            const voHelper = new VoHelper();
+            const representation = voHelper.getDummyRepresentation(Constants.VIDEO);
+            representation.timescale = 100;
+            representation.presentationTimeOffset = 0;
+            representation.adaptation.period.start = 0;
+            representation.adaptation.period.duration = Infinity; // an open live Period
+            representation.SegmentTemplate = {
+                timescale: 100,
+                initialization: 'init-$RepresentationID$.m4s',
+                SegmentTimeline: {
+                    S: [
+                        { t: 0, d: 100, r: -1 }
+                    ]
+                },
+                media: 'seg-$Number$.m4s'
+            };
+            representation.adaptation.period.mpd.manifest.Period[0].AdaptationSet[0].Representation[0] = representation;
+
+            const info = getter.getMediaFinishedInformation(representation);
+            // 1 s segments from 0 to the end of the DVR window at 20 s
+            expect(info.numberOfSegments).to.equal(20);
+            expect(info.mediaTimeOfLastSignaledSegment).to.equal(20);
         });
 
 
