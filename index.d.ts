@@ -3472,6 +3472,8 @@ export interface PlaybackController {
 
     isStalled(): boolean | null;
 
+    onMediaSourceAttached(): void;
+
     pause(): void;
 
     play(): void;
