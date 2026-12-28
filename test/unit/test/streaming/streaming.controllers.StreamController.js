@@ -922,6 +922,27 @@ describe('StreamController', () => {
                 expect(playbackController.seek).toHaveBeenCalledExactlyOnceWith(0, false, true);
             });
 
+            describe('with a start time provided by the application', () => {
+                [
+                    { title: 'a static stream', isDynamic: false },
+                    { title: 'a dynamic stream', isDynamic: true }
+                ].forEach(({ title, isDynamic }) => {
+                    it(`starts ${title} there when the element is emptied from outside before the MediaSource has opened`, async () => {
+                        adapter.getIsDynamic.mockReturnValue(isDynamic);
+                        playbackController.getIsDynamic.mockReturnValue(isDynamic);
+                        dvrRange = { start: 0, end: 19 };
+                        streamController.loadWithManifest({}, 5);
+                        eventBus.trigger(Events.TIME_SYNCHRONIZATION_COMPLETED);
+                        await flush();
+
+                        emptyElement();
+                        await reopenMediaSource();
+
+                        expect(playbackController.seek).toHaveBeenCalledExactlyOnceWith(5, false, true);
+                    });
+                });
+            });
+
             describe('with an active stream', () => {
                 beforeEach(async () => {
                     await start();

@@ -595,6 +595,12 @@ function StreamController() {
             logger.debug('MediaSource attached to element.  Waiting on open...');
         }
 
+        // Until the MediaSource has opened and the stream is initialized, no event reports the position to play from.
+        // When the element is emptied from outside in the meantime, _onVideoElementEmptied() resumes here.
+        if (!isNaN(inputParameters.seekTime)) {
+            lastKnownPlaybackTime = inputParameters.seekTime;
+        }
+
         if (!mediaSource) {
             mediaSource = mediaSourceController.createMediaSource();
             _open();
