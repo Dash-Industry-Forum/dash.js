@@ -81,7 +81,7 @@ function XlinkController(config) {
             elements = getElementsToResolve(manifest.Period, manifest, DashConstants.PERIOD, RESOLVE_TYPE_ONLOAD);
             resolve(elements, DashConstants.PERIOD, RESOLVE_TYPE_ONLOAD);
         } else {
-            eventBus.trigger(Events.XLINK_READY, {manifest: manifest});
+            eventBus.trigger(Events.XLINK_READY, { manifest: manifest, sender: instance });
         }
     }
 
@@ -152,7 +152,7 @@ function XlinkController(config) {
 
         mergeElementsBack(resolveObject);
         if (resolveObject.resolveType === RESOLVE_TYPE_ONACTUATE) {
-            eventBus.trigger(Events.XLINK_READY, { manifest: manifest });
+            eventBus.trigger(Events.XLINK_READY, { manifest: manifest, sender: instance });
         }
         if (resolveObject.resolveType === RESOLVE_TYPE_ONLOAD) {
             switch (resolveObject.type) {
@@ -181,7 +181,7 @@ function XlinkController(config) {
                     break;
                 case DashConstants.ADAPTATION_SET:
                     // TODO: Resolve SegmentList here
-                    eventBus.trigger(Events.XLINK_READY, { manifest: manifest });
+                    eventBus.trigger(Events.XLINK_READY, { manifest: manifest, sender: instance });
                     break;
             }
         }
