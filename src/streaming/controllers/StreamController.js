@@ -507,6 +507,10 @@ function StreamController() {
             preloadingStreams = preloadingStreams.filter((s) => {
                 return s.getId() !== activeStream.getId();
             });
+            // The same for a preload that has not settled yet: from here on the stream is the active one
+            if (pendingPreload && pendingPreload.stream === activeStream) {
+                pendingPreload = null;
+            }
             playbackController.initialize(getActiveStreamInfo(), !!previousStream);
 
             // If we have a video element we are not preloading into a virtual buffer
@@ -918,7 +922,8 @@ function StreamController() {
         nextStream.startPreloading(mediaSource, previousSourceBufferSinks, representationsFromPreviousPeriod)
             .then((result) => {
                 clearPendingPreload();
-                if (result && result.cancelled) {
+                // The playback can have switched to the stream before its preload has settled
+                if ((result && result.cancelled) || nextStream === activeStream) {
                     return;
                 }
                 preloadingStreams.push(nextStream);
@@ -1819,7 +1824,16 @@ function StreamController() {
         if (!element) {
             return false;
         }
-        return !!element.srcObject || (!!element.src && element.src !== attachedSourceUrl);
+        if (element.srcObject) {
+            return true;
+        }
+        if (element.src) {
+            return element.src !== attachedSourceUrl;
+        }
+        // Without a src attribute the element selects one of its source children, and skips those it can not play. The
+        // manifest that MediaPlayerFactory reads from a source child is such a case.
+        return !element.hasAttribute('src') && Array.from(element.querySelectorAll(':scope > source[src]'))
+            .some((source) => !source.type || element.canPlayType(source.type) !== '');
     }
 
     /**

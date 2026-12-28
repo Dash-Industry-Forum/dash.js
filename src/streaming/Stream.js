@@ -262,7 +262,7 @@ function Stream(config) {
             const epoch = activationEpoch;
             _commonMediaInitialization(mediaSource, previousBuffers, representationsFromPreviousPeriod)
                 .then((result) => {
-                    if (result && result.cancelled) {
+                    if ((result && result.cancelled) || epoch !== activationEpoch) {
                         resolve({ cancelled: true });
                         return;
                     }
@@ -348,6 +348,12 @@ function Stream(config) {
                         logger.fatal(msg);
                     } else {
                         _initializationCompleted();
+                    }
+
+                    // A listener of STREAM_INITIALIZED can have deactivated the stream
+                    if (epoch !== activationEpoch) {
+                        resolve({ cancelled: true });
+                        return;
                     }
 
                     if (mediaSource) {

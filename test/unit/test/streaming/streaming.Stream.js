@@ -467,6 +467,19 @@ describe('Stream', () => {
                 expect(stream.getPreloaded()).toBe(false);
             });
 
+            it('reports a cancelled preloading when it is deactivated by a listener of STREAM_INITIALIZED', async () => {
+                vi.spyOn(videoModel, 'getReadyState').mockReturnValue(1);
+                const deactivate = () => stream.deactivate(true);
+                eventBus.on(Events.STREAM_INITIALIZED, deactivate);
+
+                const result = await stream.startPreloading(new MediaSourceMock(), new Map());
+                eventBus.off(Events.STREAM_INITIALIZED, deactivate);
+
+                expect(result).toEqual({ cancelled: true });
+                expect(stream.getPreloaded()).toBe(false);
+                expect(textController.createTracks).not.toHaveBeenCalled();
+            });
+
             it('stays preloaded when a cancelled preloading settles after it was preloaded again', async () => {
                 const cancelledPreload = stream.startPreloading(new MediaSourceMock(), new Map());
                 stream.deactivate(true);

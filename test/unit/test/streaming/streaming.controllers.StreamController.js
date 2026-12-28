@@ -1111,6 +1111,31 @@ describe('StreamController', () => {
                         expect(streamFor('p1').deactivate).not.toHaveBeenCalled();
                     });
 
+                    [
+                        { title: 'is still in progress', settles: false },
+                        { title: 'settled after the switch', settles: true }
+                    ].forEach(({ title, settles }) => {
+                        it(`does not deactivate a playing period on a seek when its preloading ${title}`, async () => {
+                            let settlePreload;
+                            streamFor('p1').startPreloading.mockImplementation(() => new Promise((resolve) => {
+                                settlePreload = resolve;
+                            }));
+                            streamFor('p0').getHasFinishedBuffering.mockReturnValue(true);
+                            eventBus.trigger(Events.STREAM_BUFFERING_COMPLETED, { streamInfo: streamsInfo[0] });
+                            eventBus.trigger(Events.PLAYBACK_ENDED, { isLast: false });
+                            await flush();
+                            expect(streamController.getActiveStream()).toBe(streamFor('p1'));
+                            if (settles) {
+                                settlePreload();
+                                await flush();
+                            }
+
+                            eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { seekTime: 15 });
+
+                            expect(streamFor('p1').deactivate).not.toHaveBeenCalled();
+                        });
+                    });
+
                     it('stops the second preloading of a period when the cancelled first one has settled in between', async () => {
                         const settle = [];
                         streamFor('p1').startPreloading.mockImplementation(() => new Promise((resolve) => {
@@ -1553,6 +1578,34 @@ describe('StreamController', () => {
 
                             expect(mediaSourceController.detachMediaSource).not.toHaveBeenCalled();
                         });
+                    });
+
+                    it('leaves the media element to an application that assigned its own source element', () => {
+                        const element = videoModel.getElement();
+                        element.innerHTML = '<source src="https://example.com/ad.mp4">';
+
+                        emptyElement();
+
+                        expect(streamFor('p0').deactivate).not.toHaveBeenCalled();
+                        expect(mediaSourceController.detachMediaSource).not.toHaveBeenCalled();
+                    });
+
+                    it('recovers when the only source element is the manifest that MediaPlayerFactory has read', () => {
+                        videoModel.getElement().innerHTML = '<source src="https://example.com/live.mpd" type="application/dash+xml">';
+
+                        emptyElement();
+
+                        expect(mediaSourceController.detachMediaSource).toHaveBeenCalledOnce();
+                    });
+
+                    it('recovers when the src attribute of dash.js takes precedence over a source element', () => {
+                        const element = videoModel.getElement();
+                        element.innerHTML = '<source src="https://example.com/fallback.mp4">';
+                        element.setAttribute('src', 'blob:media-source');
+
+                        emptyElement();
+
+                        expect(mediaSourceController.detachMediaSource).toHaveBeenCalledOnce();
                     });
 
                     it('recovers when the media element still holds the URL assigned by dash.js', () => {
