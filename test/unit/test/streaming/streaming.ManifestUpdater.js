@@ -200,16 +200,25 @@ describe('ManifestUpdater', function () {
         afterEach(function () {
             manifestUpdater.reset();
             manifestUpdater.initialize();
+            manifestModelMock.setValue(null);
         });
 
-        it('should not update the stream with it', function () {
-            const spy = sinon.spy();
-            eventBus.on(Events.MANIFEST_UPDATED, spy);
+        it('should not replace the playing stream\'s manifest with it', function () {
+            const playing = { type: 'dynamic', loadedTime: new Date() };
+            const retrieved = { type: 'static', loadedTime: new Date() };
+            manifestModelMock.setValue(playing);
+            const updated = sinon.spy();
+            const toStatic = sinon.spy();
+            eventBus.on(Events.MANIFEST_UPDATED, updated);
+            eventBus.on(Events.DYNAMIC_TO_STATIC, toStatic);
 
-            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { sender: otherLoader, manifest: { type: 'static' } });
+            eventBus.trigger(Events.INTERNAL_MANIFEST_LOADED, { sender: otherLoader, manifest: retrieved });
 
-            eventBus.off(Events.MANIFEST_UPDATED, spy);
-            expect(spy.called).to.be.false;
+            eventBus.off(Events.MANIFEST_UPDATED, updated);
+            eventBus.off(Events.DYNAMIC_TO_STATIC, toStatic);
+            expect(manifestModelMock.getValue()).to.equal(playing);
+            expect(updated.called).to.be.false;
+            expect(toStatic.called).to.be.false;
         });
 
         it('should not report its parsing error', function () {
