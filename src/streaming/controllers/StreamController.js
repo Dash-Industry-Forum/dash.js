@@ -67,7 +67,7 @@ function StreamController() {
         initialPlayback, initialSteeringRequest, playbackEndedTimerInterval, preloadingStreams, settings,
         waitForPlaybackStartTimeout, providedStartTime, errorInformation,
         pendingDynamicToStaticUpdate, expectedSourceDetach, lastKnownPlaybackTime,
-        boundVideoElement, pendingSourceOpenHandler, pendingPreload;
+        boundVideoElement, pendingSourceOpenHandler, pendingPreload, attachedSourceUrl;
 
     function setup() {
         logger = Debug(context).getInstance().getLogger(instance);
@@ -583,7 +583,10 @@ function StreamController() {
             if (element && element.networkState !== 0) {
                 expectedSourceDetach = true;
             }
+            // The application may have taken the element over in the meantime, which removes the listener
+            _bindVideoElementEmptied();
             sourceUrl = mediaSourceController.attachMediaSource(videoModel);
+            attachedSourceUrl = sourceUrl;
             pendingSourceOpenHandler.url = sourceUrl;
             logger.debug('MediaSource attached to element.  Waiting on open...');
         }
@@ -1793,9 +1796,36 @@ function StreamController() {
     }
 
     /**
+     * @private
+     */
+    function _unbindVideoElementEmptied() {
+        if (boundVideoElement) {
+            boundVideoElement.removeEventListener('emptied', _onVideoElementEmptied);
+            boundVideoElement = null;
+        }
+        if (videoModel) {
+            videoModel.removeEventListener('emptied', _onVideoElementEmptied);
+        }
+    }
+
+    /**
+     * Whether the media element holds a source that was not assigned by dash.js.
+     * An element without any source does not count: that is the state after removeAttribute('src') and load().
+     * @return {boolean}
+     * @private
+     */
+    function _hasForeignSource() {
+        const element = videoModel.getElement();
+        if (!element) {
+            return false;
+        }
+        return !!element.srcObject || (!!element.src && element.src !== attachedSourceUrl);
+    }
+
+    /**
      * Fired by the media element whenever the resource selection algorithm empties it.
      * When that was not caused by dash.js itself, the MediaSource has been detached
-     * from outside (an external element.load(), a src write, or a UA-driven reload).
+     * from outside (an external element.load(), a removed src, or a UA-driven reload).
      * A detached ManagedMediaSource is permanently closed and emits a final
      * endstreaming, so without intervention the player silently never requests
      * another byte. Recover the same way _handleMediaErrorDecode() does.
@@ -1810,6 +1840,13 @@ function StreamController() {
             return;
         }
         if (mediaSource.readyState === 'open') {
+            return;
+        }
+        if (_hasForeignSource()) {
+            // The application plays something else on this element, an ad for instance. Leave the element to it, also
+            // when it clears that source again, until dash.js attaches a MediaSource the next time.
+            logger.info('The application assigned another source to the media element: Not attaching the MediaSource again');
+            _unbindVideoElementEmptied();
             return;
         }
         // Deliberately no isStreamSwitchingInProgress bail-out: a switch that is
@@ -2010,6 +2047,7 @@ function StreamController() {
         expectedSourceDetach = false;
         lastKnownPlaybackTime = NaN;
         boundVideoElement = null;
+        attachedSourceUrl = null;
         pendingSourceOpenHandler = null;
         pendingPreload = null;
         preloadingStreams = [];
@@ -2054,13 +2092,7 @@ function StreamController() {
             mediaSourceController.detachMediaSource(videoModel);
             mediaSource = null;
         }
-        if (boundVideoElement) {
-            boundVideoElement.removeEventListener('emptied', _onVideoElementEmptied);
-            boundVideoElement = null;
-        }
-        if (videoModel) {
-            videoModel.removeEventListener('emptied', _onVideoElementEmptied);
-        }
+        _unbindVideoElementEmptied();
         videoModel = null;
         if (protectionController) {
             protectionController = null;

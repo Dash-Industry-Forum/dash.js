@@ -1534,6 +1534,50 @@ describe('StreamController', () => {
                         expect(onSwitchCompleted).not.toHaveBeenCalled();
                     });
 
+                    [
+                        { title: 'src', property: 'src', value: 'https://example.com/ad.mp4' },
+                        { title: 'srcObject', property: 'srcObject', value: {} }
+                    ].forEach(({ title, property, value }) => {
+                        it(`leaves the media element to an application that assigned its own ${title}`, () => {
+                            const element = videoModel.getElement();
+                            Object.defineProperty(element, property, { value, configurable: true, writable: true });
+
+                            emptyElement();
+
+                            expect(streamFor('p0').deactivate).not.toHaveBeenCalled();
+                            expect(mediaSourceController.detachMediaSource).not.toHaveBeenCalled();
+
+                            // The application clears its source again
+                            element[property] = '';
+                            emptyElement();
+
+                            expect(mediaSourceController.detachMediaSource).not.toHaveBeenCalled();
+                        });
+                    });
+
+                    it('recovers when the media element still holds the URL assigned by dash.js', () => {
+                        Object.defineProperty(videoModel.getElement(), 'src', { value: 'blob:media-source' });
+
+                        emptyElement();
+
+                        expect(mediaSourceController.detachMediaSource).toHaveBeenCalledOnce();
+                    });
+
+                    it('recovers again after the media element was attached anew', () => {
+                        const element = videoModel.getElement();
+                        Object.defineProperty(element, 'src', { value: 'https://example.com/ad.mp4', configurable: true, writable: true });
+                        emptyElement();
+                        element.src = '';
+                        streamController.switchToVideoElement(4);
+                        // The own detach of the switch, then the one from outside
+                        emptyElement();
+                        mediaSourceController.detachMediaSource.mockClear();
+
+                        emptyElement();
+
+                        expect(mediaSourceController.detachMediaSource).toHaveBeenCalledOnce();
+                    });
+
                     it('stops listening to a media element that was replaced', () => {
                         const removeEventListener = vi.spyOn(videoModel.getElement(), 'removeEventListener');
                         videoModel.element = document.createElement('video');
