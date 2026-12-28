@@ -75,10 +75,10 @@ describe('MediaSourceController', () => {
             let managedMediaSource;
 
             beforeEach(() => {
-                vi.stubGlobal('ManagedMediaSource', class extends EventTarget {});
+                vi.stubGlobal('ManagedMediaSource', class extends FakeMediaSource {});
                 videoModel = new VideoModelMock();
                 videoModel.setDisableRemotePlayback = vi.fn();
-                managedMediaSource = mediaSourceController.createMediaSource();
+                managedMediaSource = createOpenMediaSource();
                 mediaSourceController.attachMediaSource(videoModel);
             });
 
@@ -87,16 +87,51 @@ describe('MediaSourceController', () => {
                 expect(videoModel.setDisableRemotePlayback).toHaveBeenCalledExactlyOnceWith(true);
             });
 
-            it.each([
+            describe.each([
                 ['startstreaming', MediaPlayerEvents.MANAGED_MEDIA_SOURCE_START_STREAMING],
                 ['endstreaming', MediaPlayerEvents.MANAGED_MEDIA_SOURCE_END_STREAMING]
-            ])('triggers the player event for %s', (type, playerEvent) => {
-                const listener = vi.fn();
-                EventBus(context).getInstance().on(playerEvent, listener);
+            ])('on %s', (type, playerEvent) => {
+                let listener;
 
-                managedMediaSource.dispatchEvent(new Event(type));
+                beforeEach(() => {
+                    listener = vi.fn();
+                    EventBus(context).getInstance().on(playerEvent, listener);
+                });
 
-                expect(listener).toHaveBeenCalledOnce();
+                it('triggers the player event', () => {
+                    managedMediaSource.dispatchEvent(new Event(type));
+
+                    expect(listener).toHaveBeenCalledOnce();
+                });
+
+                it('does not trigger the player event while the source is not open', () => {
+                    managedMediaSource.readyState = 'closed';
+
+                    managedMediaSource.dispatchEvent(new Event(type));
+
+                    expect(listener).not.toHaveBeenCalled();
+                });
+
+                it('triggers the player event for the current source only, once the source has been replaced', () => {
+                    const newSource = createOpenMediaSource();
+                    mediaSourceController.attachMediaSource(videoModel);
+
+                    managedMediaSource.dispatchEvent(new Event(type));
+
+                    expect(listener).not.toHaveBeenCalled();
+
+                    newSource.dispatchEvent(new Event(type));
+
+                    expect(listener).toHaveBeenCalledOnce();
+                });
+
+                it('triggers the player event once when the same source is attached again', () => {
+                    mediaSourceController.attachMediaSource(videoModel);
+
+                    managedMediaSource.dispatchEvent(new Event(type));
+
+                    expect(listener).toHaveBeenCalledOnce();
+                });
             });
         });
     });

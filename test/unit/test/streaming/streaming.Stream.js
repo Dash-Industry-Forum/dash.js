@@ -433,6 +433,67 @@ describe('Stream', () => {
                 });
             });
 
+            it('does not become active when it is deactivated before its initialization has settled', async () => {
+                const onActivated = onEvent(Events.STREAM_ACTIVATED);
+                const pendingActivation = stream.activate(new MediaSourceMock(), new Map());
+
+                stream.deactivate(false);
+
+                await expect(pendingActivation).resolves.toEqual({ cancelled: true });
+                expect(stream.getIsActive()).toBe(false);
+                expect(onActivated).not.toHaveBeenCalled();
+                expect(textController.createTracks).not.toHaveBeenCalled();
+                expect(errHandlerMock.errorCode).toBeUndefined();
+            });
+
+            it('initializes again when it is activated after a cancelled activation', async () => {
+                const pendingActivation = stream.activate(new MediaSourceMock(), new Map());
+                stream.deactivate(false);
+                await pendingActivation;
+                const created = processors.length;
+
+                await stream.activate(new MediaSourceMock(), new Map());
+
+                expect(processors).toHaveLength(created + 3);
+                expect(stream.getIsActive()).toBe(true);
+            });
+
+            it('does not count as preloaded when it is deactivated before its preloading has settled', async () => {
+                const pendingPreload = stream.startPreloading(new MediaSourceMock(), new Map());
+
+                stream.deactivate(true);
+
+                await expect(pendingPreload).resolves.toEqual({ cancelled: true });
+                expect(stream.getPreloaded()).toBe(false);
+            });
+
+            it('reports a cancelled preloading when it is deactivated by a listener of STREAM_INITIALIZED', async () => {
+                vi.spyOn(videoModel, 'getReadyState').mockReturnValue(1);
+                const deactivate = () => stream.deactivate(true);
+                eventBus.on(Events.STREAM_INITIALIZED, deactivate);
+
+                const result = await stream.startPreloading(new MediaSourceMock(), new Map());
+                eventBus.off(Events.STREAM_INITIALIZED, deactivate);
+
+                expect(result).toEqual({ cancelled: true });
+                expect(stream.getPreloaded()).toBe(false);
+                expect(textController.createTracks).not.toHaveBeenCalled();
+            });
+
+            it('stays preloaded when a cancelled preloading settles after it was preloaded again', async () => {
+                const cancelledPreload = stream.startPreloading(new MediaSourceMock(), new Map());
+                stream.deactivate(true);
+                const preload = stream.startPreloading(new MediaSourceMock(), new Map());
+
+                await expect(cancelledPreload).resolves.toEqual({ cancelled: true });
+                await preload;
+                expect(stream.getPreloaded()).toBe(true);
+
+                // Not initialized a second time on top of the preload
+                await stream.activate(new MediaSourceMock(), new Map());
+                expect(stream.getStreamProcessors()).toHaveLength(3);
+            });
+
             it('does nothing when the stream is already active', async () => {
                 await stream.activate(new MediaSourceMock(), new Map());
 

@@ -617,6 +617,17 @@ describe('StreamController', () => {
             return listener;
         }
 
+        // The load algorithm of the media element ran: the MediaSource is detached, which closes it
+        function emptyElement() {
+            mediaSource.readyState = 'closed';
+            videoModel.fireEvent('emptied');
+        }
+
+        async function reopenMediaSource() {
+            mediaSource.readyState = 'open';
+            await openMediaSource();
+        }
+
         async function openMediaSource() {
             mediaSource.listeners.sourceopen();
             await flush();
@@ -669,6 +680,7 @@ describe('StreamController', () => {
                 getLiveDelay: vi.fn().mockReturnValue(10),
                 getOriginalLiveDelay: vi.fn().mockReturnValue(10),
                 computeAndSetLiveDelay: vi.fn(),
+                getIsDynamic: vi.fn().mockReturnValue(false),
                 getPlaybackRate: vi.fn().mockReturnValue(1),
                 isProgressing: vi.fn().mockResolvedValue(true)
             };
@@ -871,6 +883,66 @@ describe('StreamController', () => {
                 });
             });
 
+            describe('on a media element that already has a source', () => {
+                // Assigning the object URL runs the load algorithm, which fires emptied for dash.js's own assignment
+                beforeEach(async () => {
+                    Object.defineProperty(videoModel.getElement(), 'networkState', { value: 2 });
+                    eventBus.trigger(Events.TIME_SYNCHRONIZATION_COMPLETED);
+                    await flush();
+                    emptyElement();
+                });
+
+                it('ignores the emptied event of its own initial attachment', () => {
+                    expect(mediaSourceController.attachMediaSource).toHaveBeenCalledOnce();
+                    expect(mediaSourceController.detachMediaSource).not.toHaveBeenCalled();
+                });
+
+                it('recovers when the element is emptied from outside afterwards', () => {
+                    emptyElement();
+
+                    expect(mediaSourceController.detachMediaSource).toHaveBeenCalledExactlyOnceWith(videoModel);
+                    expect(mediaSourceController.attachMediaSource).toHaveBeenCalledTimes(2);
+                });
+            });
+
+            it('starts once when the element is emptied from outside before the MediaSource has opened', async () => {
+                const revokeObjectURL = vi.spyOn(window.URL, 'revokeObjectURL');
+                eventBus.trigger(Events.TIME_SYNCHRONIZATION_COMPLETED);
+                await flush();
+                const firstListener = mediaSource.listeners.sourceopen;
+
+                emptyElement();
+
+                expect(mediaSource.removeEventListener).toHaveBeenCalledWith('sourceopen', firstListener);
+                expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:media-source');
+
+                await reopenMediaSource();
+
+                expect(streamFor('p0').activate).toHaveBeenCalledOnce();
+                expect(playbackController.seek).toHaveBeenCalledExactlyOnceWith(0, false, true);
+            });
+
+            describe('with a start time provided by the application', () => {
+                [
+                    { title: 'a static stream', isDynamic: false },
+                    { title: 'a dynamic stream', isDynamic: true }
+                ].forEach(({ title, isDynamic }) => {
+                    it(`starts ${title} there when the element is emptied from outside before the MediaSource has opened`, async () => {
+                        adapter.getIsDynamic.mockReturnValue(isDynamic);
+                        playbackController.getIsDynamic.mockReturnValue(isDynamic);
+                        dvrRange = { start: 0, end: 19 };
+                        streamController.loadWithManifest({}, 5);
+                        eventBus.trigger(Events.TIME_SYNCHRONIZATION_COMPLETED);
+                        await flush();
+
+                        emptyElement();
+                        await reopenMediaSource();
+
+                        expect(playbackController.seek).toHaveBeenCalledExactlyOnceWith(5, false, true);
+                    });
+                });
+            });
+
             describe('with an active stream', () => {
                 beforeEach(async () => {
                     await start();
@@ -1044,6 +1116,62 @@ describe('StreamController', () => {
                         eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { seekTime: 5 });
 
                         expect(streamFor('p1').deactivate).toHaveBeenCalledWith(true);
+                    });
+
+                    it('does not deactivate a playing period on a seek because its preloading had failed', async () => {
+                        streamFor('p1').startPreloading.mockRejectedValue(undefined);
+                        streamFor('p0').getHasFinishedBuffering.mockReturnValue(true);
+                        eventBus.trigger(Events.STREAM_BUFFERING_COMPLETED, { streamInfo: streamsInfo[0] });
+                        await flush();
+                        eventBus.trigger(Events.PLAYBACK_ENDED, { isLast: false });
+                        await flush();
+                        expect(streamController.getActiveStream()).toBe(streamFor('p1'));
+
+                        eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { seekTime: 15 });
+
+                        expect(streamFor('p1').deactivate).not.toHaveBeenCalled();
+                    });
+
+                    [
+                        { title: 'is still in progress', settles: false },
+                        { title: 'settled after the switch', settles: true }
+                    ].forEach(({ title, settles }) => {
+                        it(`does not deactivate a playing period on a seek when its preloading ${title}`, async () => {
+                            let settlePreload;
+                            streamFor('p1').startPreloading.mockImplementation(() => new Promise((resolve) => {
+                                settlePreload = resolve;
+                            }));
+                            streamFor('p0').getHasFinishedBuffering.mockReturnValue(true);
+                            eventBus.trigger(Events.STREAM_BUFFERING_COMPLETED, { streamInfo: streamsInfo[0] });
+                            eventBus.trigger(Events.PLAYBACK_ENDED, { isLast: false });
+                            await flush();
+                            expect(streamController.getActiveStream()).toBe(streamFor('p1'));
+                            if (settles) {
+                                settlePreload();
+                                await flush();
+                            }
+
+                            eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { seekTime: 15 });
+
+                            expect(streamFor('p1').deactivate).not.toHaveBeenCalled();
+                        });
+                    });
+
+                    it('stops the second preloading of a period when the cancelled first one has settled in between', async () => {
+                        const settle = [];
+                        streamFor('p1').startPreloading.mockImplementation(() => new Promise((resolve) => {
+                            settle.push(resolve);
+                        }));
+                        streamFor('p0').getHasFinishedBuffering.mockReturnValue(true);
+                        eventBus.trigger(Events.STREAM_BUFFERING_COMPLETED, { streamInfo: streamsInfo[0] });
+                        eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { seekTime: 5 });
+                        eventBus.trigger(Events.STREAM_BUFFERING_COMPLETED, { streamInfo: streamsInfo[0] });
+                        settle[0]({ cancelled: true });
+                        await flush();
+
+                        eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { seekTime: 5 });
+
+                        expect(streamFor('p1').deactivate).toHaveBeenCalledTimes(2);
                     });
 
                     it('switches to the next period when playback of the active one has ended', async () => {
@@ -1304,6 +1432,245 @@ describe('StreamController', () => {
                     expect(playbackController.seek).toHaveBeenCalledWith(4, true, true);
                     expect(streamFor('p0').setMediaSource).toHaveBeenCalledWith(mediaSource);
                     expect(streamFor('p0').initializeForTextWithMediaSource).toHaveBeenCalledWith(mediaSource);
+                });
+
+                describe('media element emptied from outside', () => {
+                    function playTo(playbackTime) {
+                        time = playbackTime;
+                        eventBus.trigger(MediaPlayerEvents.PLAYBACK_TIME_UPDATED);
+                        // The load algorithm sets the time of the element back before it fires emptied
+                        time = 0;
+                        eventBus.trigger(MediaPlayerEvents.PLAYBACK_TIME_UPDATED);
+                    }
+
+                    it('attaches the MediaSource again and resumes at the last playback time', async () => {
+                        playTo(6);
+
+                        emptyElement();
+
+                        expect(streamFor('p0').deactivate).toHaveBeenCalledWith(false);
+                        expect(mediaSourceController.detachMediaSource).toHaveBeenCalledExactlyOnceWith(videoModel);
+                        expect(mediaSourceController.attachMediaSource).toHaveBeenCalledTimes(2);
+
+                        await reopenMediaSource();
+
+                        expect(streamFor('p0').activate).toHaveBeenCalledTimes(2);
+                        expect(playbackController.seek).toHaveBeenCalledExactlyOnceWith(6, false, true);
+                        expect(streamFor('p0').startScheduleControllers).toHaveBeenCalledTimes(2);
+                    });
+
+                    it('does not recover while the MediaSource is open', () => {
+                        videoModel.fireEvent('emptied');
+
+                        expect(streamFor('p0').deactivate).not.toHaveBeenCalled();
+                        expect(mediaSourceController.detachMediaSource).not.toHaveBeenCalled();
+                    });
+
+                    it('ignores the emptied event of its own detach and recovers from the next one', () => {
+                        emptyElement();
+
+                        emptyElement();
+
+                        expect(mediaSourceController.detachMediaSource).toHaveBeenCalledOnce();
+
+                        emptyElement();
+
+                        expect(mediaSourceController.detachMediaSource).toHaveBeenCalledTimes(2);
+                    });
+
+                    it('resumes at the target of the last seek, zero included', async () => {
+                        playTo(6);
+                        eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { seekTime: 0 });
+
+                        emptyElement();
+                        await reopenMediaSource();
+
+                        expect(playbackController.seek).toHaveBeenCalledExactlyOnceWith(0, false, true);
+                    });
+
+                    it('resumes at the start of the active period when the last playback time lies in another one', async () => {
+                        settings.update({ streaming: { buffer: { reuseExistingSourceBuffers: false } } });
+                        playTo(6);
+                        eventBus.trigger(Events.PLAYBACK_ENDED, { isLast: false });
+                        await flush();
+
+                        // The own detach of the period switch, then the one from outside
+                        emptyElement();
+                        emptyElement();
+                        await reopenMediaSource();
+
+                        expect(streamFor('p1').activate).toHaveBeenCalledOnce();
+                        expect(playbackController.seek).toHaveBeenCalledExactlyOnceWith(10, false, true);
+                    });
+
+                    [
+                        { title: 'at the last playback time inside the DVR window', start: 0, expected: 6 },
+                        // end - live delay = 19 - 10
+                        { title: 'at the live edge when the last playback time has left the DVR window', start: 8, expected: 9 }
+                    ].forEach(({ title, start, expected }) => {
+                        it(`resumes a dynamic stream ${title}`, async () => {
+                            adapter.getIsDynamic.mockReturnValue(true);
+                            playbackController.getIsDynamic.mockReturnValue(true);
+                            playTo(6);
+                            dvrRange = { start, end: 19 };
+
+                            emptyElement();
+                            await reopenMediaSource();
+
+                            expect(playbackController.seek).toHaveBeenCalledExactlyOnceWith(expected, false, true);
+                        });
+                    });
+
+                    it('resumes a dynamic stream without DVR information for its media type at the initial start time', async () => {
+                        adapter.getIsDynamic.mockReturnValue(true);
+                        playbackController.getIsDynamic.mockReturnValue(true);
+                        playbackController.getOriginalLiveDelay.mockReturnValue(12);
+                        dvrRange = { start: 0, end: 20 };
+                        dashMetrics.getCurrentDVRInfo.mockImplementation((type) => type ? null : { range: dvrRange });
+
+                        emptyElement();
+                        await reopenMediaSource();
+
+                        // live edge - original live delay = 20 - 12
+                        expect(playbackController.seek).toHaveBeenCalledExactlyOnceWith(8, false, true);
+                    });
+
+                    it('drops a preloaded period, since it was initialized with the detached MediaSource', async () => {
+                        streamFor('p0').getHasFinishedBuffering.mockReturnValue(true);
+                        eventBus.trigger(Events.STREAM_BUFFERING_COMPLETED, { streamInfo: streamsInfo[0] });
+                        await flush();
+
+                        emptyElement();
+
+                        expect(streamFor('p1').deactivate).toHaveBeenCalledExactlyOnceWith(true);
+                        expect(streamFor('p1').getPreloaded()).toBe(false);
+                    });
+
+                    it('drops a period whose preloading is still in progress', async () => {
+                        let settlePreload;
+                        streamFor('p1').startPreloading.mockImplementation(() => new Promise((resolve) => {
+                            settlePreload = resolve;
+                        }));
+                        streamFor('p0').getHasFinishedBuffering.mockReturnValue(true);
+                        eventBus.trigger(Events.STREAM_BUFFERING_COMPLETED, { streamInfo: streamsInfo[0] });
+
+                        emptyElement();
+
+                        expect(streamFor('p1').deactivate).toHaveBeenCalledExactlyOnceWith(true);
+
+                        // The cancelled preload is not kept as a preloaded period
+                        settlePreload({ cancelled: true });
+                        await flush();
+                        eventBus.trigger(MediaPlayerEvents.PLAYBACK_SEEKING, { seekTime: 5 });
+
+                        expect(streamFor('p1').deactivate).toHaveBeenCalledOnce();
+                    });
+
+                    it('neither seeks nor starts scheduling for a cancelled activation', async () => {
+                        const onSwitchCompleted = onEvent(Events.PERIOD_SWITCH_COMPLETED);
+                        streamFor('p0').startScheduleControllers.mockClear();
+                        streamFor('p0').activate.mockResolvedValue({ cancelled: true });
+
+                        emptyElement();
+                        await reopenMediaSource();
+
+                        expect(streamFor('p0').activate).toHaveBeenCalledTimes(2);
+                        expect(playbackController.seek).not.toHaveBeenCalled();
+                        expect(streamFor('p0').startScheduleControllers).not.toHaveBeenCalled();
+                        expect(onSwitchCompleted).not.toHaveBeenCalled();
+                    });
+
+                    [
+                        { title: 'src', property: 'src', value: 'https://example.com/ad.mp4' },
+                        { title: 'srcObject', property: 'srcObject', value: {} }
+                    ].forEach(({ title, property, value }) => {
+                        it(`leaves the media element to an application that assigned its own ${title}`, () => {
+                            const element = videoModel.getElement();
+                            Object.defineProperty(element, property, { value, configurable: true, writable: true });
+
+                            emptyElement();
+
+                            expect(streamFor('p0').deactivate).not.toHaveBeenCalled();
+                            expect(mediaSourceController.detachMediaSource).not.toHaveBeenCalled();
+
+                            // The application clears its source again
+                            element[property] = '';
+                            emptyElement();
+
+                            expect(mediaSourceController.detachMediaSource).not.toHaveBeenCalled();
+                        });
+                    });
+
+                    it('leaves the media element to an application that assigned its own source element', () => {
+                        const element = videoModel.getElement();
+                        element.innerHTML = '<source src="https://example.com/ad.mp4">';
+
+                        emptyElement();
+
+                        expect(streamFor('p0').deactivate).not.toHaveBeenCalled();
+                        expect(mediaSourceController.detachMediaSource).not.toHaveBeenCalled();
+                    });
+
+                    it('recovers when the only source element is the manifest that MediaPlayerFactory has read', () => {
+                        videoModel.getElement().innerHTML = '<source src="https://example.com/live.mpd" type="application/dash+xml">';
+
+                        emptyElement();
+
+                        expect(mediaSourceController.detachMediaSource).toHaveBeenCalledOnce();
+                    });
+
+                    it('recovers when the src attribute of dash.js takes precedence over a source element', () => {
+                        const element = videoModel.getElement();
+                        element.innerHTML = '<source src="https://example.com/fallback.mp4">';
+                        element.setAttribute('src', 'blob:media-source');
+
+                        emptyElement();
+
+                        expect(mediaSourceController.detachMediaSource).toHaveBeenCalledOnce();
+                    });
+
+                    it('recovers when the media element still holds the URL assigned by dash.js', () => {
+                        Object.defineProperty(videoModel.getElement(), 'src', { value: 'blob:media-source' });
+
+                        emptyElement();
+
+                        expect(mediaSourceController.detachMediaSource).toHaveBeenCalledOnce();
+                    });
+
+                    it('recovers again after the media element was attached anew', () => {
+                        const element = videoModel.getElement();
+                        Object.defineProperty(element, 'src', { value: 'https://example.com/ad.mp4', configurable: true, writable: true });
+                        emptyElement();
+                        element.src = '';
+                        streamController.switchToVideoElement(4);
+                        // The own detach of the switch, then the one from outside
+                        emptyElement();
+                        mediaSourceController.detachMediaSource.mockClear();
+
+                        emptyElement();
+
+                        expect(mediaSourceController.detachMediaSource).toHaveBeenCalledOnce();
+                    });
+
+                    it('stops listening to a media element that was replaced', () => {
+                        const removeEventListener = vi.spyOn(videoModel.getElement(), 'removeEventListener');
+                        videoModel.element = document.createElement('video');
+
+                        streamController.switchToVideoElement(4);
+
+                        expect(removeEventListener).toHaveBeenCalledWith('emptied', expect.any(Function));
+                        expect(videoModel.events.emptied).toHaveLength(1);
+                    });
+
+                    it('does not recover after reset', () => {
+                        streamController.reset();
+                        configure();
+                        mediaSourceController.attachMediaSource.mockClear();
+
+                        emptyElement();
+
+                        expect(mediaSourceController.attachMediaSource).not.toHaveBeenCalled();
+                    });
                 });
 
                 it('returns the time relative to the start of a period', () => {
