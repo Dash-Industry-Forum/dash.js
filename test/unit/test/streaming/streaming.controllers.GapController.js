@@ -314,6 +314,45 @@ describe('GapController', () => {
             expect(playbackController.seek).toHaveBeenCalledExactlyOnceWith(expect.closeTo(11.45, 9), true, true);
         });
 
+        it('drops a scheduled jump when playback is past the end of the gap at the time of the jump', () => {
+            playbackController.getIsDynamic.mockReturnValue(true);
+            playbackController.getTime.mockReturnValue(9.9);
+            videoModel.getBufferRange.mockReturnValue(bufferedRanges([0, 10], [11.4, 20]));
+            vi.advanceTimersByTime(251);
+
+            // Playback crossed the gap by other means while the jump was waiting
+            playbackController.getTime.mockReturnValue(15);
+            vi.advanceTimersByTime(2000);
+
+            expect(playbackController.seek).not.toHaveBeenCalled();
+        });
+
+        it('does not seek back when the old position is reported once more right after a jump', () => {
+            settings.update({ streaming: { gaps: { jumpLargeGaps: true } } });
+            playbackController.getIsDynamic.mockReturnValue(true);
+            videoModel.getBufferRange.mockReturnValue(bufferedRanges([90, 99.5], [107.1, 120]));
+
+            // Playback runs into the gap. The check at 250 ms plans the jump, 7.6 s minus 0.1 s later
+            playbackController.getTime.mockReturnValue(99);
+            tickWallclock(10);
+            playbackController.getTime.mockReturnValue(99.5);
+            vi.advanceTimersByTime(250);
+            // The wallclock check sees that playback has moved since its last look and forgets the planned position
+            tickWallclock(10);
+            vi.advanceTimersByTime(7500);
+            expect(playbackController.seek).toHaveBeenCalledExactlyOnceWith(expect.closeTo(107.15, 9), true, true);
+
+            // The element reports the position before the seek once more, and the next check plans the same jump again
+            vi.advanceTimersByTime(250);
+            // From then on playback runs behind the gap
+            playbackController.getTime.mockReturnValue(107.4);
+            vi.advanceTimersByTime(3750);
+            playbackController.getTime.mockReturnValue(114.6);
+            vi.advanceTimersByTime(4000);
+
+            expect(playbackController.seek).toHaveBeenCalledOnce();
+        });
+
         it('cancels a scheduled jump when the user seeks and jumps later gaps again', () => {
             playbackController.getIsDynamic.mockReturnValue(true);
             playbackController.getTime.mockReturnValue(9.9);

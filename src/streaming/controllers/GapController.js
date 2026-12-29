@@ -376,12 +376,20 @@ function GapController() {
                 const timeToWait = !isDynamic ? 0 : Math.max(0, timeUntilGapEnd - GAP_JUMP_WAITING_TIME_OFFSET) * 1000;
 
                 jumpTimeoutHandler = window.setTimeout(() => {
-                    playbackController.seek(seekToPosition + seekOffset, true, true);
+                    jumpTimeoutHandler = null;
+                    // The jump was planned from the playback position at that time. In a live stream it waits, and
+                    // playback can be past the end of the gap when the wait is over. The gap is behind us then, and
+                    // the seek would move playback backwards.
+                    const seekTarget = seekToPosition + seekOffset;
+                    if (playbackController.getTime() >= seekTarget) {
+                        logger.debug(`Not jumping the gap ending at ${seekToPosition}, playback is already past it`);
+                        return;
+                    }
+                    playbackController.seek(seekTarget, true, true);
                     const activeStream = streamController.getActiveStream();
                     if (activeStream) {
-                        logger.warn(`Jumping gap occuring in period ${activeStream.getStreamId()} starting at ${start} and ending at ${seekToPosition}. Jumping by: ${(seekToPosition + seekOffset) - start}`);
+                        logger.warn(`Jumping gap occuring in period ${activeStream.getStreamId()} starting at ${start} and ending at ${seekToPosition}. Jumping by: ${seekTarget - start}`);
                     }
-                    jumpTimeoutHandler = null;
                 }, timeToWait);
             }
             lastGapJumpPosition = seekToPosition;
