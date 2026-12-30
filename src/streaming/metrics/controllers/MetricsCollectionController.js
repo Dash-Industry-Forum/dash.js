@@ -69,7 +69,10 @@ function MetricsCollectionController(config) {
                 }
             } else {
                 // we still need this controller - delete from removal list
-                controllersToRemove.splice(key, 1);
+                const keyIndex = controllersToRemove.indexOf(key);
+                if (keyIndex !== -1) {
+                    controllersToRemove.splice(keyIndex, 1);
+                }
             }
         });
 
