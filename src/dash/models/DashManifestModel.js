@@ -192,8 +192,9 @@ function DashManifestModel() {
     }
 
     function getProducerReferenceTimesForAdaptation(adaptation) {
+        // Copy the array, so that the parsed manifest is not modified below
         const prtArray = adaptation && adaptation.hasOwnProperty(DashConstants.PRODUCER_REFERENCE_TIME)
-            ? adaptation[DashConstants.PRODUCER_REFERENCE_TIME]
+            ? [...adaptation[DashConstants.PRODUCER_REFERENCE_TIME]]
             : [];
 
         // ProducerReferenceTime elements can also be contained in Representations

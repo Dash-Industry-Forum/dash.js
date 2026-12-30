@@ -1950,7 +1950,7 @@ describe('DashManifestModel', () => {
                     .toEqual([[12, true, 'captured'], [2, false, 'encoder']]);
             });
 
-            it('appends the Representation entries to the ProducerReferenceTime list of the AdaptationSet', () => {
+            it('does not modify the ProducerReferenceTime list of the AdaptationSet when called repeatedly', () => {
                 const adaptationPrts = [createPrt(1, 1)];
                 const node = {
                     [DashConstants.PRODUCER_REFERENCE_TIME]: adaptationPrts,
@@ -1961,10 +1961,8 @@ describe('DashManifestModel', () => {
                 const secondCall = dashManifestModel.getProducerReferenceTimesForAdaptation(node);
 
                 expect(firstCall).toHaveLength(2);
-                // Current behaviour, not the intended one (#5287): the Representation entries are pushed into the
-                // ProducerReferenceTime array of the AdaptationSet, so each call adds them once more.
-                expect(adaptationPrts).toHaveLength(3);
-                expect(toTuples(secondCall).map(t => t[0])).toEqual([1, 2, 2]);
+                expect(adaptationPrts).toHaveLength(1);
+                expect(toTuples(secondCall).map(t => t[0])).toEqual([1, 2]);
             });
         });
 

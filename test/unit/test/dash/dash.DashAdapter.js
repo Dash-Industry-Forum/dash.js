@@ -789,16 +789,14 @@ describe('DashAdapter', () => {
     });
 
     describe('destroy', () => {
-        it('keeps flagging embedded captions after the CEA-608 parser was released', () => {
+        it('does not flag embedded captions after the CEA-608 parser was released', () => {
             const dashAdapter = createUnderTest();
 
             dashAdapter.destroy();
             const mediaInfos = dashAdapter.getAllMediaInfoForType({ ...STREAM_INFO }, Constants.VIDEO,
                 createVideoWithEmbeddedSubtitlesManifest());
 
-            // Current behaviour, not the intended one (#5287): destroy() sets the parser to null, but the check
-            // typeof cea608parser !== 'undefined' still treats null as an available parser
-            expect(mediaInfos[0].embeddedCaptions).toBe(true);
+            expect(mediaInfos[0].embeddedCaptions).toBeUndefined();
         });
     });
 
@@ -1031,12 +1029,10 @@ describe('DashAdapter', () => {
             expect(dashAdapter.getBandwidthForRepresentation('r1', 0)).toBeNull();
         });
 
-        it('throws when an AdaptationSet of the period has no Representation', () => {
+        it('returns null when the AdaptationSets of the period have no Representation', () => {
             const dashAdapter = createLoadedAdapter(createAudioManifest());
 
-            // Current behaviour, not the intended one (#5287): findRepresentation() reads Representation.length of
-            // every AdaptationSet without checking that the AdaptationSet has Representations
-            expect(() => dashAdapter.getBandwidthForRepresentation('r1', 0)).toThrow(TypeError);
+            expect(dashAdapter.getBandwidthForRepresentation('r1', 0)).toBeNull();
         });
     });
 

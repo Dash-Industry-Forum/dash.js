@@ -1185,7 +1185,7 @@ function DashAdapter() {
         mediaInfo.viewpoint = dashManifestModel.getViewpointForAdaptation(realAdaptation);
         mediaInfo.accessibility = dashManifestModel.getAccessibilityForAdaptation(realAdaptation);
         if (mediaInfo.accessibility.filter(function (accessibility) {
-            if (accessibility.schemeIdUri && (accessibility.schemeIdUri.search('cea-608') >= 0) && typeof (cea608parser) !== 'undefined') {
+            if (accessibility.schemeIdUri && (accessibility.schemeIdUri.search('cea-608') >= 0) && cea608parser) {
                 return true;
             }
         })[0]) {
@@ -1412,7 +1412,9 @@ function DashAdapter() {
                 adaptationSetArrayIndex < adaptationSetArray.length;
                 adaptationSetArrayIndex = adaptationSetArrayIndex + 1) {
                 adaptationSet = adaptationSetArray[adaptationSetArrayIndex];
-                representationArray = adaptationSet.Representation;
+                representationArray = adaptationSet.Representation
+                    ? adaptationSet.Representation
+                    : [];
                 for (representationArrayIndex = 0;
                     representationArrayIndex < representationArray.length;
                     representationArrayIndex = representationArrayIndex + 1) {
