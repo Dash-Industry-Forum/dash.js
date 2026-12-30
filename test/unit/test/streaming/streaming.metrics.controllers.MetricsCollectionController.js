@@ -160,17 +160,25 @@ describe('MetricsCollectionController', () => {
             expect(created[2].stub.reset).not.toHaveBeenCalled();
         });
 
-        it('resets a still listed MetricsController instead of the removed one when the first entry is replaced', () => {
+        it('resets the MetricsController of a removed first entry and keeps the others', () => {
             createUnderTest();
             updateManifest([ENTRY_A, ENTRY_B]);
 
             updateManifest([ENTRY_C, ENTRY_B]);
 
-            // Current behaviour, not the intended one (#5297): splice() gets the JSON key instead of its index, so it
-            // removes the first key (A) from the removal list; B is reset although still in the manifest, A is kept
+            expect(controllerFor(ENTRY_A).reset).toHaveBeenCalledOnce();
+            expect(controllerFor(ENTRY_B).reset).not.toHaveBeenCalled();
+            expect(controllerFor(ENTRY_C).reset).not.toHaveBeenCalled();
+        });
+
+        it('resets the MetricsController of a removed entry when another entry is listed twice', () => {
+            createUnderTest();
+            updateManifest([ENTRY_A, ENTRY_B]);
+
+            updateManifest([ENTRY_A, ENTRY_A]);
+
             expect(controllerFor(ENTRY_A).reset).not.toHaveBeenCalled();
             expect(controllerFor(ENTRY_B).reset).toHaveBeenCalledOnce();
-            expect(controllerFor(ENTRY_C).reset).not.toHaveBeenCalled();
         });
     });
 
