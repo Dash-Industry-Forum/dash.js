@@ -252,13 +252,14 @@ describe('DVBReporting', () => {
             expect(requests).toHaveLength(1);
         });
 
-        it('throws when the request cannot be opened', () => {
+        it('stops being a reporting player when the request cannot be opened', () => {
             throwOnOpen = true;
             const reporting = createUnderTest();
 
-            // Current behaviour, not the intended one (#5298): the catch block calls req.onerror() before onerror is
-            // assigned, so a TypeError escapes instead of the failure handling ending the reporting.
-            expect(() => reporting.report(MetricsConstants.DVB_ERRORS, { errorcode: 'C03' })).toThrow(TypeError);
+            reporting.report(MetricsConstants.DVB_ERRORS, { errorcode: 'C03' });
+            reporting.report(MetricsConstants.DVB_ERRORS, { errorcode: 'C03' });
+
+            expect(requests).toHaveLength(1);
         });
     });
 

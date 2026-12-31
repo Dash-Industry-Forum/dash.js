@@ -91,9 +91,9 @@ function DVBReporting(config) {
         pendingRequests.push(req);
 
         try {
-            req.open('GET', url);
             req.onloadend = oncomplete;
             req.onerror = oncomplete;
+            req.open('GET', url);
             req.send();
         } catch (e) {
             req.onerror();
